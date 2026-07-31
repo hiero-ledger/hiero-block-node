@@ -12,9 +12,10 @@
 #   * JVM heap 16 GB (mainnet uses 192 GB). e2-standard-16 has ~32 GB RAM;
 #     leaving ~16 GB for the OS + other pods + PVC page cache.
 #   * Resources 8 CPU / 20 Gi (mainnet uses 24 CPU / 212 Gi).
-#   * loadBalancer disabled by default -- the previewnet single-VM setup uses
-#     kubectl port-forward for external access. Turn on `loadBalancer.enabled`
-#     + set MetalLB address-pool if the VM has a proper external IP wired up.
+#   * loadBalancer enabled + MetalLB address-pool wired to `public-address-pool`
+#     so external subscribers reach the BN at <VM-external-IP>:40840 directly.
+#     Solo Provisioner installs MetalLB during a fresh install; this Service
+#     annotation picks up the pool it configures.
 
 blockNode:
     config:
@@ -81,12 +82,16 @@ blockNode:
         health: 40983       # HEALTH_PORT       — HTTP, /healthz endpoints
         serverStatus: 40982 # SERVER_STATUS_PORT — HTTP, server-status endpoint
 
-# Disabled by default for the single-VM shape. Turn on + configure MetalLB
-# address-pool if the previewnet VM has a public IP wired up and we want
-# external subscribers to reach the BN without kubectl port-forward.
+# LoadBalancer enabled: Solo Provisioner installs MetalLB during a fresh
+# install and the previewnet VM has a public IP, so we let external
+# subscribers hit the BN at <VM-external-IP>:40840 directly (no
+# kubectl port-forward needed). The metallb.io/address-pool annotation on
+# service.annotations pairs this Service with MetalLB's public pool.
 loadBalancer:
-    enabled: false
+    enabled: true
     port: "40840"
+    annotations:
+        metallb.io/address-pool: public-address-pool
 
 resources:
     requests:
