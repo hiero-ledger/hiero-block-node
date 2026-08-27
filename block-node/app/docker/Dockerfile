@@ -10,7 +10,7 @@ ARG SOURCE_DATE_EPOCH="0"
 # Setup Builder Image
 #
 ########################################################################################################################
-FROM eclipse-temurin:25.0.5.1_2-jre-ubi10-minimal AS base-image
+FROM eclipse-temurin:25.0.5.1_2-jre-ubi10-minimal@sha256:f0805a891c26729551234c2e14ee72875bbb43219667d05835b70ab1cb598dad AS base-image
 # Define Build Arguments
 ARG SOURCE_DATE_EPOCH
 ARG UID=2000
