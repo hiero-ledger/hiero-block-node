@@ -166,13 +166,14 @@ class VerificationServicePluginTest {
         }
 
         /// This test aims to assert that an unvalidated block notification
-        /// whose source is missing, the live publisher, unknown or history is
-        /// rejected without starting verification.
+        /// whose source is missing or not allowed on the unvalidated block ring
+        /// is rejected without starting verification.
         @ParameterizedTest
         @NullSource
         @EnumSource(
                 value = BlockSource.class,
-                names = {"UNKNOWN", "PUBLISHER", "HISTORY"})
+                mode = EnumSource.Mode.EXCLUDE,
+                names = {"BACKFILL", "CLOUD_STORAGE"})
         @DisplayName("Unvalidated block notification with unsupported source is rejected")
         void testUnvalidatedNotificationWithUnsupportedSourceRejected(final BlockSource source)
                 throws NoSuchAlgorithmException {

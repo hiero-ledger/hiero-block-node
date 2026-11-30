@@ -279,7 +279,7 @@ Block Lifecycle Events (verification, persistence, etc.)
       ▼           ▼
   Subscriber   Publisher   ...  (N handlers)
 
-Backfill / Cloud Storage Download Plugins
+Backfill / Cloud Storage Download / Other Plugins
       │
       ▼  sendUnvalidatedBlock()
 ┌────────────────────────────┐

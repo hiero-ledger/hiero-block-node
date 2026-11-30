@@ -84,17 +84,16 @@ public final class BlockSessionHandler {
     }
 
     /// Process the supplied [BlockItems] based on the source.
-    /// Items supplied here must be validated beforehand. Items from the publisher
-    /// are live items, items from any other source are whole blocks. Which sources
-    /// may send whole blocks is decided by the caller before the items get here.
+    /// Items supplied here must be validated beforehand.
     ///
     /// @param blockItems the block items to process, must be validated beforehand
     /// @param blockSource the source the items were received from
     public void processBlockItems(final BlockItems blockItems, final BlockSource blockSource) {
         switch (blockSource) {
             case PUBLISHER -> processPublisherLiveItems(blockItems);
-            case null -> LOGGER.log(INFO, "Received block items without a source");
-            default -> processUnvalidatedBlockItems(blockItems, blockSource);
+            case BACKFILL, CLOUD_STORAGE -> processUnvalidatedBlockItems(blockItems, blockSource);
+            case null, default ->
+                LOGGER.log(INFO, "Received block items from unknown or unsupported source: {0}", blockSource);
         }
     }
 

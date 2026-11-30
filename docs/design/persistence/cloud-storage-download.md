@@ -101,7 +101,7 @@ from the bucket. See [Block source](#block-source).
 
 ### `UnvalidatedBlockNotification`
 
-Carries a `source` field. The backfill plugin sends `BACKFILL` and this plugin sends
+Carries a `source` field. As an example, backfill plugin sends `BACKFILL` and this plugin sends
 `CLOUD_STORAGE`.
 
 ## Design

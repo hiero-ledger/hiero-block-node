@@ -12,9 +12,7 @@ import com.hedera.pbj.runtime.ParseException;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
-import java.util.EnumSet;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -63,8 +61,6 @@ public final class VerificationServicePlugin implements BlockNodePlugin, BlockIt
     /// `SHA2_384` was the enumeration default then, so it decodes as `SHA2_256` and passes this
     /// check; the `BlockHasher` refuses it by the size of its footer hashes.
     private static final BlockHashAlgorithm DECLARED_HASH_ALGORITHM = BlockHashAlgorithm.SHA2_256;
-    private static final Set<BlockSource> REJECTED_UNVALIDATED_SOURCES =
-            EnumSet.of(BlockSource.PUBLISHER, BlockSource.UNKNOWN, BlockSource.HISTORY);
     /// The last successfully verified block.
     private final AtomicLong lastVerifiedBlock;
     /// The set of recently verified blocks.
@@ -277,9 +273,9 @@ public final class VerificationServicePlugin implements BlockNodePlugin, BlockIt
     /// We will always receive a complete block, one per notification.
     /// We can safely wrap the block as [BlockItems] which is both the start
     /// and the end of the block. We then propagate the block to the session
-    /// handler. A notification with the [BlockSource#PUBLISHER] source is
-    /// dropped without any notification, since publisher blocks arrive only
-    /// on the live items ring buffer.
+    /// handler. Only the sources allowed on the unvalidated block ring buffer
+    /// are verified, a notification from any other source is dropped without
+    /// any notification.
     ///
     /// @param notification the [UnvalidatedBlockNotification] received as an
     ///     event.
@@ -292,7 +288,7 @@ public final class VerificationServicePlugin implements BlockNodePlugin, BlockIt
                 || notification.block().blockItems().isEmpty()
                 || notification.source() == null) {
             LOGGER.log(INFO, "Received invalid unvalidated block notification: {0}", notification);
-        } else if (REJECTED_UNVALIDATED_SOURCES.contains(notification.source())) {
+        } else if (!isAllowedOnUnvalidatedRing(notification.source())) {
             LOGGER.log(
                     WARNING,
                     "Rejected unvalidated block {0} with unsupported source {1}",
@@ -309,6 +305,20 @@ public final class VerificationServicePlugin implements BlockNodePlugin, BlockIt
                 safeSendNotification(notification.blockNumber(), source, SessionFailureType.UNKNOWN_ERROR);
             }
         }
+    }
+
+    /// Whether blocks from the given source are accepted on the unvalidated
+    /// block ring buffer. This is separate from the sources the session handler
+    /// supports: here we only decide what this ring buffer lets through. A new
+    /// source must be added here explicitly before its blocks are verified.
+    ///
+    /// @param source the source of an unvalidated block
+    /// @return true if blocks from the source are accepted on this ring buffer
+    private static boolean isAllowedOnUnvalidatedRing(final BlockSource source) {
+        return switch (source) {
+            case BACKFILL, CLOUD_STORAGE -> true;
+            case null, default -> false;
+        };
     }
 
     /// {@inheritDoc}
