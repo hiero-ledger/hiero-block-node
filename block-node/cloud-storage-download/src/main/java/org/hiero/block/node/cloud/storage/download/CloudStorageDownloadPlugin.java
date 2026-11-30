@@ -174,7 +174,7 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
     public void start() {
         if (!idle) {
             awaiter = new PersistenceAwaiter();
-            downloader = context.threadPoolManager().getVirtualThreadExecutor("CloudStorageDownloadFetch");
+            downloader = context.threadPoolManager().getThreadPerTaskExecutor("CloudStorageDownloadFetch");
             metricsHolder = MetricsHolder.createMetrics(context.metricRegistry());
             // the request timeout covers only the response headers, so the body read needs a bound
             // of its own
