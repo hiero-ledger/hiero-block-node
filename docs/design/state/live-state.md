@@ -248,9 +248,10 @@ service StateService {
    `lastAppliedRound` is left unknown (`-1`) after a restore — it is not persisted (see
    §5.1) and is repopulated by the first applied block's `RoundHeader`.
 
-3. Register self as `BlockNotificationHandler` via
-   `context.blockMessaging().registerBlockNotificationHandler(this, true, "StateManagementPlugin")`.
-   `cpuIntensive=true` because state apply is CPU-bound parsing work.
+3. Register self as a verified block handler via
+   `context.blockMessaging().registerVerifiedBlockHandler(this, true, name())`, so the
+   verification results reach `handleVerification`. `cpuIntensive=true` because state apply is
+   CPU-bound parsing work.
 
 4. Start the periodic snapshot executor
    (`snapshotExecutor.scheduleWithFixedDelay(this::saveSnapshot, …)`) and a

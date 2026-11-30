@@ -9,8 +9,10 @@ public interface BlockNotificationHandler extends GatingHandler {
      * Handle a block verification notification.
      * <p>
      * This is only called for handlers registered with
-     * {@link BlockMessagingFacility#registerVerifiedBlockHandler}, always on a messaging thread of its own,
-     * separate from the thread that calls the other methods of this handler.
+     * {@link BlockMessagingFacility#registerVerifiedBlockHandler}, always on a messaging thread. That thread may
+     * be the one that calls the other methods of this handler or a separate one, so do not assume an order
+     * between a verification notification and the other notifications about the same block, and do not wait in
+     * one method of this handler for another of its methods to be called.
      *
      * @param notification the block verification notification to handle
      */

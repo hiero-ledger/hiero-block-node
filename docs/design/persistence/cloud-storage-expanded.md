@@ -201,7 +201,7 @@ Implements `BlockNodePlugin` and `BlockNotificationHandler`. Listens for
 `VerificationNotification`, builds the S3 object key, and submits one `SingleBlockStoreTask`
 per verified block to a `CompletionService` backed by a virtual-thread executor.
 
-The notification handler is always registered during `init()`. If `start()` fails to create
+The verified block handler is always registered during `init()`. If `start()` fails to create
 the S3 client (blank endpoint URL, bad credentials, unreachable endpoint), `s3Client` remains
 `null` and all `handleVerification` calls are no-ops for the duration of the process
 (`completionService` is always created regardless).
@@ -220,8 +220,8 @@ buffered here would otherwise never receive any notification at all.
 
 ### Trigger: `VerificationNotification`
 
-The plugin registers as a `BlockNotificationHandler` and reacts to `VerificationNotification`
-events. Block bytes are taken directly from `notification.block()`, eliminating any dependency
+The plugin registers as a verified block handler (`registerVerifiedBlockHandler`) and reacts to
+`VerificationNotification` events. Block bytes are taken directly from `notification.block()`, eliminating any dependency
 on the local historical block provider and allowing cloud upload to run in parallel with local
 file storage.
 

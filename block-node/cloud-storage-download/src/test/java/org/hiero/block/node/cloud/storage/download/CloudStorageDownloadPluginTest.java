@@ -24,6 +24,7 @@ import org.hiero.block.node.app.fixtures.logging.TestLogHandler;
 import org.hiero.block.node.app.fixtures.plugintest.PluginTestBase;
 import org.hiero.block.node.app.fixtures.plugintest.SimpleInMemoryHistoricalBlockFacility;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -120,6 +121,27 @@ class CloudStorageDownloadPluginTest
         assertThat(plugin.metricsHolder().blocksAlreadyStored().get()).isZero();
         assertThat(testThreadPoolManager.scheduledExecutor().getQueue()).hasSize(1);
         verifyNoInteractions(s3Client);
+    }
+
+    @Nested
+    @DisplayName("Block messaging registrations")
+    class Registrations {
+        /**
+         * This test aims to assert that a started plugin is registered as a verified block handler as well
+         * as a block notification handler, so a copy from the bucket that fails to verify ends the wait of
+         * the poller at once instead of after the persist timeout, and that stopping the plugin removes both
+         * registrations.
+         */
+        @Test
+        @DisplayName("A started plugin receives verification results and persisted notifications until stopped")
+        void startedPluginIsVerifiedAndBlockNotificationHandler() {
+            start(new CloudStorageDownloadPlugin(s3Client), new SimpleInMemoryHistoricalBlockFacility(), validConfig());
+            assertThat(blockMessaging.getVerifiedBlockHandlerCount()).isEqualTo(1);
+            assertThat(blockMessaging.getBlockNotificationHandlerCount()).isEqualTo(1);
+            plugin.stop();
+            assertThat(blockMessaging.getVerifiedBlockHandlerCount()).isZero();
+            assertThat(blockMessaging.getBlockNotificationHandlerCount()).isZero();
+        }
     }
 
     @Test

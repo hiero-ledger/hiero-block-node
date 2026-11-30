@@ -66,7 +66,10 @@ class BucketPollerTest {
         // no block is in the bucket unless a test lists it
         when(s3Client.listObjectsPage(anyString(), any(), any(), anyInt()))
                 .thenReturn(new S3Client.ListPage(List.of(), null));
-        messaging.registerBlockNotificationHandler(new AwaiterForwarder(), false, "awaiter");
+        // registered both ways, like the plugin: the verification results only reach verified block handlers
+        final AwaiterForwarder awaiterForwarder = new AwaiterForwarder();
+        messaging.registerBlockNotificationHandler(awaiterForwarder, false, "awaiter");
+        messaging.registerVerifiedBlockHandler(awaiterForwarder, false, "awaiter");
         messaging.registerUnvalidatedBlockHandler(persistence, false, "persistence");
         recordingPoller = new RecordingPoller(config(10, 90_000L), s3Client, messaging, awaiter, downloader, metrics);
     }

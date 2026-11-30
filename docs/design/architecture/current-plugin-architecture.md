@@ -132,10 +132,10 @@ Any plugin may subscribe via `registerApplicationStateNotificationHandler(Applic
 
 **Verified Blocks**: the results of block verification, carried as `VerificationNotification`; a successful result holds the whole block. They travel on a ring buffer of their own, sized by `messaging.verifiedBlockQueueSize`, so the block notification ring never holds whole blocks:
 - `sendBlockVerification(VerificationNotification)`: called by the verification plugin for every block it verifies, successfully or not. Several verification threads may send at once, and a full ring holds the sender back until the handlers catch up.
-- `registerVerifiedBlockHandler(BlockNotificationHandler, cpuIntensive, name)`: subscribe with back-pressure; the handler receives each result through `handleVerification`. The storage plugins, the state management plugin, the publisher plugin and the backfill plugin are handlers.
+- `registerVerifiedBlockHandler(BlockNotificationHandler, cpuIntensive, name)`: subscribe with back-pressure; the handler receives each result through `handleVerification`. The storage plugins, the state management plugin, the publisher plugin, the backfill plugin and the cloud storage download plugin are handlers.
 - `unregisterVerifiedBlockHandler(BlockNotificationHandler)`: stop receiving verification results.
 
-`handleVerification` is only called for handlers registered with `registerVerifiedBlockHandler`. A handler that needs both block notifications and verification results registers both ways, gets a separate thread for each ring, and must not assume that a verification result and a block notification about the same block arrive in a fixed order.
+`handleVerification` is only called for handlers registered with `registerVerifiedBlockHandler`. A handler that needs both block notifications and verification results registers both ways. It must not assume that a verification result and a block notification about the same block arrive in a fixed order, nor that they arrive on the same thread or on different threads, so it must not wait in one handler method for another to be called.
 
 ### `HistoricalBlockFacility` (interface + plugin)
 

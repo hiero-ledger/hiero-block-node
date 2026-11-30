@@ -133,8 +133,10 @@ public class CloudStorageDownloadPlugin
             metricsHolder = MetricsHolder.createMetrics(context.metricRegistry());
             poller = new BucketPoller(config, s3Client, context.blockMessaging(), awaiter, downloader, metricsHolder);
             // register once the awaiter and poller exist, since the handlers forward to them, and
-            // before reading the current state, so no update falls between the two
+            // before reading the current state, so no update falls between the two; the awaiter
+            // needs the verification results too, to end the wait for a copy that fails to verify
             context.blockMessaging().registerBlockNotificationHandler(this, false, name());
+            context.blockMessaging().registerVerifiedBlockHandler(this, false, name());
             context.blockMessaging().registerApplicationStateNotificationHandler(this, false, name());
             poller.handleStoredBlocksUpdate(new StoredBlocksNotification(
                     context.applicationStateFacility().storedBlocks()));
@@ -153,6 +155,7 @@ public class CloudStorageDownloadPlugin
         // nothing to stop when start did not get as far as scheduling the poll
         if (scheduler != null) {
             context.blockMessaging().unregisterApplicationStateNotificationHandler(this);
+            context.blockMessaging().unregisterVerifiedBlockHandler(this);
             context.blockMessaging().unregisterBlockNotificationHandler(this);
             scheduler.shutdownNow();
             awaiter.releaseAll();

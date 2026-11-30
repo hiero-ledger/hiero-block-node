@@ -167,10 +167,10 @@ public interface BlockMessagingFacility extends BlockNodePlugin {
      * Use this method to register a verified block handler. Verified blocks are the results of block verification, sent
      * with {@link #sendBlockVerification}; a successful result carries the whole block. The
      * {@link BlockNotificationHandler#handleVerification} method of the handler will be called for every one of them,
-     * on its own thread. It can consume verified blocks at its own pace, if it is too slow then it will apply back
-     * pressure to the senders of verified blocks, never to the senders of block notifications. Only handlers
-     * registered this way receive verified blocks, and a handler registered only this way receives no other block
-     * notifications.
+     * on a messaging thread, see that method. It can consume verified blocks at its own pace, if it is too slow then
+     * it will apply back pressure to the senders of verified blocks, never to the senders of block notifications.
+     * Only handlers registered this way receive verified blocks, and a handler registered only this way receives no
+     * other block notifications.
      *
      * @param handler             the verified block handler to register
      * @param cpuIntensiveHandler hint to the service that this handler is CPU intensive vs IO intensive
