@@ -14,6 +14,7 @@ import static org.mockito.Mockito.mockStatic;
 import com.hedera.hapi.node.base.NodeAddress;
 import com.hedera.hapi.node.base.NodeAddressBook;
 import com.hedera.hapi.node.base.ServiceEndpoint;
+import com.hedera.pbj.runtime.ParseException;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.config.api.ConfigurationBuilder;
@@ -262,6 +263,14 @@ class ApplicationStateFacilityPluginTest {
     }
 
     // ---- helpers ------------------------------------------------------------------------------
+
+    private static RangedTssDataHistory parseHistory(final Path file) throws IOException {
+        try {
+            return RangedTssDataHistory.JSON.parse(Bytes.wrap(Files.readAllBytes(file)));
+        } catch (final ParseException e) {
+            throw new IOException(e);
+        }
+    }
 
     private static TssData buildTssData(final long validFromBlock, final String ledgerIdHex) {
         final RosterEntry rosterEntry = RosterEntry.newBuilder()
@@ -677,8 +686,8 @@ class ApplicationStateFacilityPluginTest {
     }
 
     @Test
-    @DisplayName("the TSS history is read back when the bootstrap file is missing, and the latest entry is current")
-    void tssHistoryIsUsedWithoutTheBootstrapFile() throws IOException {
+    @DisplayName("deleting the bootstrap file resets the node: the TSS history is ignored and then replaced")
+    void tssHistoryIsIgnoredWithoutTheBootstrapFile() throws IOException {
         final Fixture first = newFixture();
         first.initAndStart();
         first.plugin.updateTssData(buildTssData(10, "040506"));
@@ -689,9 +698,76 @@ class ApplicationStateFacilityPluginTest {
         final Fixture second = newFixture();
         second.initAndStart();
 
-        assertThat(second.plugin.tssData()).isEqualTo(buildTssData(50, "040506"));
-        assertThat(second.plugin.rangedTssDataHistory().tssData()).hasSize(2);
+        assertThat(second.plugin.tssData()).isNull();
+        assertThat(second.plugin.rangedTssDataHistory()).isNull();
+        // the new network's data replaces the old history on disk as well
+        final TssData newNetwork = buildTssData(5, "0a0b0c");
+        second.plugin.updateTssData(newNetwork);
         second.plugin.stop();
+        final RangedTssDataHistory onDisk = parseHistory(second.config.tssHistoryFilePath());
+        assertThat(onDisk.tssData()).extracting(RangedTssData::tssData).containsExactly(newNetwork);
+    }
+
+    @Test
+    @DisplayName("replacing the bootstrap file with another ledger's data drops the history of the old ledger")
+    void tssHistoryOfAnotherLedgerIsDropped() throws IOException {
+        final Fixture first = newFixture();
+        first.initAndStart();
+        first.plugin.updateTssData(buildTssData(10, "040506"));
+        first.plugin.updateTssData(buildTssData(50, "040506"));
+        first.plugin.stop();
+        // a new network starts near block 0, so its data is valid from a lower block than the old history's
+        final TssData newNetwork = buildTssData(3, "0a0b0c");
+        Files.write(
+                first.config.tssBootstrapFilePath(),
+                TssData.JSON.toBytes(newNetwork).toByteArray());
+
+        final Fixture second = newFixture();
+        second.initAndStart();
+
+        assertThat(second.plugin.tssData()).isEqualTo(newNetwork);
+        assertThat(second.plugin.rangedTssDataHistory().tssData())
+                .extracting(RangedTssData::tssData)
+                .containsExactly(newNetwork);
+        second.plugin.stop();
+        assertThat(parseHistory(second.config.tssHistoryFilePath()).tssData())
+                .extracting(RangedTssData::tssData)
+                .containsExactly(newNetwork);
+    }
+
+    @Test
+    @DisplayName("a newer history entry of the same ledger becomes current when the bootstrap file is older")
+    void newerTssHistoryEntryWinsOverAnOlderBootstrapFile() throws IOException {
+        final Fixture first = newFixture();
+        first.initAndStart();
+        first.plugin.updateTssData(buildTssData(10, "040506"));
+        first.plugin.updateTssData(buildTssData(50, "040506"));
+        first.plugin.updateTssData(buildTssData(200, "040506"));
+        first.plugin.stop();
+        Files.write(
+                first.config.tssBootstrapFilePath(),
+                TssData.JSON.toBytes(buildTssData(50, "040506")).toByteArray());
+
+        final Fixture second = newFixture();
+        second.initAndStart();
+
+        assertThat(second.plugin.tssData()).isEqualTo(buildTssData(200, "040506"));
+        assertThat(second.plugin.rangedTssDataHistory().tssData()).hasSize(3);
+        second.plugin.stop();
+        assertThat(parseHistory(second.config.tssHistoryFilePath()).tssData()).hasSize(3);
+    }
+
+    @Test
+    @DisplayName("the parent directory of a TSS history file that does not exist yet is created")
+    void tssHistoryParentDirectoryIsCreated() {
+        final Fixture f = new Fixture(tempDir.resolve("not/yet/there"));
+        fixtures.add(f);
+        f.initAndStart();
+
+        f.plugin.updateTssData(buildTssData(10, "040506"));
+        f.plugin.stop();
+
+        assertThat(f.config.tssHistoryFilePath()).exists();
     }
 
     @Test
@@ -715,6 +791,7 @@ class ApplicationStateFacilityPluginTest {
         Files.write(
                 f.config.tssHistoryFilePath(),
                 RangedTssDataHistory.JSON.toBytes(onDisk).toByteArray());
+        Files.write(f.config.tssBootstrapFilePath(), TssData.JSON.toBytes(valid).toByteArray());
 
         f.initAndStart();
 

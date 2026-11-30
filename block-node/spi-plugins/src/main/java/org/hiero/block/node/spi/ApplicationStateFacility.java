@@ -71,8 +71,10 @@ public interface ApplicationStateFacility extends BlockNodePlugin {
 
     /**
      * The history of the TSS data held by the application: every TSS data it has installed, by the block range it is
-     * valid for, ordered from oldest to newest. The last entry is open ended (end block {@code -1}). Later changes are
-     * also dispatched as {@link org.hiero.block.node.spi.blockmessaging.TssDataNotification} for the latest value.
+     * valid for, ordered from oldest to newest. The last entry is open ended (end block {@code -1}). The history is
+     * what this node has installed, in the order it saw it, so a range can be wider than the blocks its data really
+     * applied to when data was first seen out of order. Later changes are also dispatched as
+     * {@link org.hiero.block.node.spi.blockmessaging.TssDataNotification} for the latest value.
      *
      * <p>The default implementation reports no history.
      *
