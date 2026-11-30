@@ -56,12 +56,12 @@ All `grpcurl` commands below assume you are running from `~/bn-proto`.
 Each Block Node service listens on its own dedicated port. All three public networks (previewnet,
 testnet, and mainnet) are deployed with per-service ports.
 
-|                          Service                          | Port  |  Protocol  |
-|-----------------------------------------------------------|-------|------------|
-| `BlockStreamSubscribeService` (`subscribeBlockStream`)    | 40980 | gRPC (h2c) |
-| `BlockAccessService` (`getBlock`)                         | 40981 | gRPC (h2c) |
+|                                          Service                                          | Port  |  Protocol  |
+|-------------------------------------------------------------------------------------------|-------|------------|
+| `BlockStreamSubscribeService` (`subscribeBlockStream`)                                    | 40980 | gRPC (h2c) |
+| `BlockAccessService` (`getBlock`)                                                         | 40981 | gRPC (h2c) |
 | `BlockNodeService` (`serverStatus`, `serverStatusDetail`, `getAddressBook`, `getTssData`) | 40982 | gRPC (h2c) |
-| Health (`/healthz/livez`, `/healthz/readyz`)              | 40983 | HTTP       |
+| Health (`/healthz/livez`, `/healthz/readyz`)                                              | 40983 | HTTP       |
 
 Connect with `-plaintext` for all public endpoints - TLS is terminated upstream at the load balancer.
 

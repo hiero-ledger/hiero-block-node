@@ -230,10 +230,10 @@ The `server.status.port` and `server.status.heartbeatPeriodSeconds` settings are
 
 ## Metrics
 
-|  Type   |                 Name                  |               Description               |
-|---------|---------------------------------------|-----------------------------------------|
-| Counter | `server_status_requests`              | Number of `serverStatus` requests       |
-| Counter | `server_status_details_requests`      | Number of `serverStatusDetail` requests |
+|  Type   |               Name               |               Description               |
+|---------|----------------------------------|-----------------------------------------|
+| Counter | `server_status_requests`         | Number of `serverStatus` requests       |
+| Counter | `server_status_details_requests` | Number of `serverStatusDetail` requests |
 
 `getAddressBook` and `getTssData` have no request counters of their own.
 
