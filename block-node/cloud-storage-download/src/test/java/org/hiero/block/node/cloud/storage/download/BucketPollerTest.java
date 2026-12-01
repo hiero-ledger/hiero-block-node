@@ -38,6 +38,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.hiero.block.api.BlockRange;
 import org.hiero.block.api.RangedAddressBookHistory;
 import org.hiero.block.api.RangedNodeAddressBook;
@@ -64,8 +65,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.mockito.InOrder;
 
+@Timeout(value = 30, unit = TimeUnit.SECONDS)
 class BucketPollerTest {
 
     private static final String PREFIX = "blocks";
@@ -84,7 +87,7 @@ class BucketPollerTest {
     private long downloadDeadlineMs = 60_000L;
 
     /// The consensus timestamp in the header of the blocks put in the bucket; none when `null`.
-    private Timestamp consensusTimestamp;
+    private Timestamp consensusTimestamp = Timestamp.newBuilder().seconds(1L).build();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -690,6 +693,18 @@ class BucketPollerTest {
         poller.poll();
         assertFallbackForBlock7Only();
         assertThat(metrics.copiesRejected().get()).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("A source copy whose header has no timestamp is taken from another folder without being submitted")
+    void noTimestampSourceCopyFallsBack() throws Exception {
+        final BucketPoller poller = sourceNode3WithBlock7InNode4();
+        consensusTimestamp = null;
+        blockPresent(3L, 7L, 7L);
+        poller.poll();
+        assertFallbackForBlock7Only();
+        assertThat(metrics.copiesRejected().get()).isEqualTo(1L);
+        assertThat(metrics.blocksVerificationFailed().get()).isZero();
     }
 
     @Test

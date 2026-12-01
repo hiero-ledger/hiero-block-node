@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import com.hedera.bucky.S3Client;
 import com.hedera.hapi.block.stream.output.BlockHeader;
 import com.hedera.hapi.node.base.SemanticVersion;
+import com.hedera.hapi.node.base.Timestamp;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
 import java.io.InputStream;
@@ -165,6 +166,7 @@ class CloudStorageDownloadIntegrationTest
                 .number(blockNumber)
                 .softwareVersion(
                         SemanticVersion.newBuilder().major((int) nodeId).build())
+                .blockTimestamp(Timestamp.newBuilder().seconds(1L).build())
                 .build();
         final BlockUnparsed block = BlockUnparsed.newBuilder()
                 .blockItems(BlockItemUnparsed.newBuilder()
