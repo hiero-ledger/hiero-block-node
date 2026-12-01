@@ -440,7 +440,8 @@ class BucketPoller implements Runnable {
         } else if (outcome == Outcome.PERSISTED_BY_OTHER) {
             progress.alreadyStored(blockNumber);
             progress.persisted(blockNumber, copy);
-        } else if ((outcome == Outcome.VERIFICATION_FAILED || outcome == Outcome.FAILED) && isStored(blockNumber)) {
+        } else if ((outcome == Outcome.VERIFICATION_FAILED || outcome == Outcome.PERSISTENCE_FAILED)
+                && isStored(blockNumber)) {
             // our copy failed, but another source stored the block meanwhile
             progress.alreadyStored(blockNumber);
         } else if (outcome == Outcome.VERIFICATION_FAILED) {
@@ -455,10 +456,9 @@ class BucketPoller implements Runnable {
             } else {
                 next = replacement(blockNumber, copy.untriedNodes(), progress);
             }
-        } else if (outcome == Outcome.FAILED && Thread.currentThread().isInterrupted()) {
-            // on stop, the wait is released as failed after this thread is interrupted
+        } else if (outcome == Outcome.INTERRUPTED) {
             progress.end("interrupted");
-        } else if (outcome == Outcome.FAILED) {
+        } else if (outcome == Outcome.PERSISTENCE_FAILED) {
             // the copy verified, so another copy would not persist any better
             progress.end("block " + blockNumber + " failed to persist");
         } else if (outcome == Outcome.TIMED_OUT) {
@@ -523,7 +523,7 @@ class BucketPoller implements Runnable {
         /// Sets the probe block latency when the submitted block is the probe block and its
         /// persisted notification has just arrived.
         private void persisted(final long blockNumber, final Copy copy) {
-            if (blockNumber == target && copy.consensusTime() != null) {
+            if (blockNumber == target) {
                 metrics.probeBlockLatencyMs()
                         .set(Duration.between(copy.consensusTime(), Instant.now())
                                 .toMillis());
@@ -573,7 +573,7 @@ class BucketPoller implements Runnable {
     /// @param nodeId the node whose folder the copy came from, [#NO_NODE] when there is no copy
     /// @param present whether any folder had the object, usable or not
     /// @param consensusTime the consensus timestamp in the block header, `null` when there is no
-    ///     copy or the header has none
+    ///     copy
     /// @param untriedNodes the node folders the download did not read, because it stopped at
     ///     this copy
     private record Copy(
@@ -676,9 +676,12 @@ class BucketPoller implements Runnable {
             if (header.number() != blockNumber) {
                 throw new UnusableBlockException("its header has block number " + header.number());
             }
+            // verification rejects a header without a timestamp, so do not submit such a copy
             final Timestamp timestamp = header.blockTimestamp();
-            final Instant consensusTime =
-                    timestamp == null ? null : Instant.ofEpochSecond(timestamp.seconds(), timestamp.nanos());
+            if (timestamp == null) {
+                throw new UnusableBlockException("its header has no timestamp");
+            }
+            final Instant consensusTime = Instant.ofEpochSecond(timestamp.seconds(), timestamp.nanos());
             return new Copy(block, nodeId, true, consensusTime, List.of());
         }
     }

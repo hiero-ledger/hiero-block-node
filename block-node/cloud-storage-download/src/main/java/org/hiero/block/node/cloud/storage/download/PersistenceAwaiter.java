@@ -27,8 +27,10 @@ class PersistenceAwaiter {
         PERSISTED_BY_OTHER,
         /// The block this plugin submitted failed verification.
         VERIFICATION_FAILED,
-        /// Failed to persist, or the wait was abandoned.
-        FAILED,
+        /// The block this plugin submitted passed verification but failed to persist.
+        PERSISTENCE_FAILED,
+        /// No outcome will come: the wait was interrupted, or every wait was released on stop.
+        INTERRUPTED,
         /// No outcome before the timeout.
         TIMED_OUT
     }
@@ -48,9 +50,10 @@ class PersistenceAwaiter {
     ///
     /// @param blockNumber the tracked block
     /// @param timeoutMs how long to wait, in milliseconds
-    /// @return the outcome; [Outcome#FAILED] when the block is not tracked or the wait is interrupted
+    /// @return the outcome; [Outcome#INTERRUPTED] when the block is not tracked or the wait is
+    ///     interrupted
     Outcome await(final long blockNumber, final long timeoutMs) {
-        Outcome outcome = Outcome.FAILED;
+        Outcome outcome = Outcome.INTERRUPTED;
         final Pending tracked = pending.get(blockNumber);
         if (tracked != null) {
             try {
@@ -79,7 +82,7 @@ class PersistenceAwaiter {
         if (tracked != null && (notification.succeeded() || ours)) {
             final Outcome outcome;
             if (!notification.succeeded()) {
-                outcome = Outcome.FAILED;
+                outcome = Outcome.PERSISTENCE_FAILED;
             } else if (ours) {
                 outcome = Outcome.PERSISTED_BY_PULL;
             } else {
@@ -102,10 +105,10 @@ class PersistenceAwaiter {
         }
     }
 
-    /// Ends every wait as failed and stops tracking. Called on stop.
+    /// Ends every wait as interrupted and stops tracking. Called on stop.
     void releaseAll() {
         for (final Pending tracked : pending.values()) {
-            tracked.complete(Outcome.FAILED);
+            tracked.complete(Outcome.INTERRUPTED);
         }
         pending.clear();
     }
