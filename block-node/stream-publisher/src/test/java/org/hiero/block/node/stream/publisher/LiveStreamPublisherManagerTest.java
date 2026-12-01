@@ -13,10 +13,13 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
@@ -417,11 +420,16 @@ class LiveStreamPublisherManagerTest {
                 assertThat(testApplicationState.nextExpectedBlock()).isEqualTo(11L);
             }
 
-            /// A failed persist resets next-unstreamed to the failed block; the reset must be
-            /// published too, otherwise serverStatus keeps the value from before the failure.
+            /// A failed persist of a streamed block resets next-unstreamed to the failed block; the
+            /// reset must be published too, otherwise serverStatus keeps the value from before the
+            /// failure.
             @Test
             @DisplayName("Persistence failure publishes the reset next expected block")
             void persistenceFailurePublishesResetNextExpectedBlock() {
+                for (long blockNumber = 0L; blockNumber <= 10L; blockNumber++) {
+                    assertThat(toTest.getActionForBlock(blockNumber, null, publisherHandlerId))
+                            .isEqualTo(BlockAction.ACCEPT);
+                }
                 toTest.handlePersisted(new PersistedNotification(10L, false, 0, BlockSource.PUBLISHER));
                 assertThat(testApplicationState.nextExpectedBlock()).isEqualTo(10L);
             }
@@ -2122,6 +2130,115 @@ class LiveStreamPublisherManagerTest {
         }
 
         /// Tests for [LiveStreamPublisherManager#handlePersisted(PersistedNotification)].
+        /// Tests for clear-outs of all tracking that follow one another or overlap. A clear-out lowers
+        /// the next expected block to the block it is about; the node must always end up expecting the
+        /// lowest such block, the earliest one that is not stored.
+        @Nested
+        @DisplayName("Clear-out of all tracking Tests")
+        class ClearOutTests {
+            /// The number of times the race between two clear-outs is run.
+            private static final int RACE_ATTEMPTS = 1_000;
+            /// The longest random delay before each racing call, in nanoseconds.
+            private static final int MAX_RACE_DELAY_NANOS = 50_000;
+
+            /// This test aims to assert that a persistence failure of a later block, handled after the
+            /// persistence failure of an earlier block, leaves the node expecting the earlier block.
+            /// Both failures clear all tracking, and the earliest block that is not stored is the one
+            /// the publishers must stream again. If the later clear-out moved the next expected block
+            /// past it, a reconnecting publisher would be told to skip the earlier block and the
+            /// acknowledgement of a later block would cover a block that was never stored. By default
+            /// both notifications reach the manager on one thread in this order, for example when two
+            /// writes in a row fail.
+            @Test
+            @DisplayName("A later persistence failure does not move the next expected block past an earlier one")
+            void laterPersistenceFailureKeepsTheEarlierFailedBlockExpected() {
+                for (long blockNumber = 0L; blockNumber <= 2L; blockNumber++) {
+                    assertThat(toTest.getActionForBlock(blockNumber, null, publisherHandlerId))
+                            .isEqualTo(BlockAction.ACCEPT);
+                }
+                toTest.handlePersisted(new PersistedNotification(0L, true, 0, BlockSource.PUBLISHER));
+                toTest.handlePersisted(new PersistedNotification(1L, false, 0, BlockSource.PUBLISHER));
+                toTest.handlePersisted(new PersistedNotification(2L, false, 0, BlockSource.PUBLISHER));
+                assertThat(toTest.getNextUnstreamed()).isEqualTo(1L);
+                // The third handler added to the manager, after the two added in setup.
+                final long reconnectedHandlerId = 2L;
+                toTest.addHandler(new TestResponsePipeline<>(), sharedHandlerMetrics, "reconnected");
+                assertThat(toTest.getActionForBlock(1L, null, reconnectedHandlerId))
+                        .isEqualTo(BlockAction.ACCEPT);
+            }
+
+            /// This test aims to assert that a persistence failure of a block, racing a verification
+            /// failure of the next block that ends every stream, always leaves the node expecting the
+            /// block whose persistence failed. When the two notifications reach the manager on two
+            /// threads at once, the verification failure can check the next expected block before the
+            /// persistence failure lowers it and then clear all tracking itself. Whatever the
+            /// interleaving, the node must not end up expecting the later block, or the earlier one is
+            /// skipped although it was never stored. The race runs many times on real threads, each
+            /// call after a random delay.
+            @Test
+            @DisplayName("A persistence failure racing a node fault of the next block never skips the failed block")
+            void persistenceFailureRacingNodeFaultNeverSkipsTheFailedBlock() throws InterruptedException {
+                for (int attempt = 1; attempt <= RACE_ATTEMPTS; attempt++) {
+                    final LiveStreamPublisherManager manager = new LiveStreamPublisherManager(
+                            generateContext(historicalBlockFacility, threadPoolManager, messagingFacility),
+                            generateManagerMetrics(),
+                            List.of());
+                    try {
+                        // The first handler added to a new manager.
+                        final long handlerId = 0L;
+                        manager.addHandler(new TestResponsePipeline<>(), sharedHandlerMetrics, "racing");
+                        for (long blockNumber = 0L; blockNumber <= 2L; blockNumber++) {
+                            assertThat(manager.getActionForBlock(blockNumber, null, handlerId))
+                                    .isEqualTo(BlockAction.ACCEPT);
+                        }
+                        manager.handlePersisted(new PersistedNotification(0L, true, 0, BlockSource.PUBLISHER));
+                        race(
+                                () -> manager.handlePersisted(
+                                        new PersistedNotification(1L, false, 0, BlockSource.PUBLISHER)),
+                                () -> manager.handleVerification(new VerificationNotification(
+                                        false,
+                                        FailureInfo.standard(FailureType.UNKNOWN_ERROR),
+                                        2L,
+                                        null,
+                                        null,
+                                        BlockSource.PUBLISHER)));
+                        assertThat(manager.getNextUnstreamed())
+                                .as("next expected block after race attempt %d", attempt)
+                                .isEqualTo(1L);
+                    } finally {
+                        manager.shutdown();
+                    }
+                }
+            }
+
+            /// Runs two calls on two platform threads that start together, each after its own random
+            /// delay, and waits for both.
+            private static void race(final Runnable first, final Runnable second) throws InterruptedException {
+                final CyclicBarrier start = new CyclicBarrier(2);
+                final ThreadLocalRandom random = ThreadLocalRandom.current();
+                final long firstDelay = random.nextInt(MAX_RACE_DELAY_NANOS);
+                final long secondDelay = random.nextInt(MAX_RACE_DELAY_NANOS);
+                final Thread firstThread = Thread.ofPlatform().start(() -> startTogether(start, firstDelay, first));
+                final Thread secondThread = Thread.ofPlatform().start(() -> startTogether(start, secondDelay, second));
+                firstThread.join();
+                secondThread.join();
+            }
+
+            /// Waits for the other racing thread, spins for the given delay, then runs the call.
+            private static void startTogether(final CyclicBarrier start, final long delayNanos, final Runnable call) {
+                try {
+                    start.await();
+                } catch (final InterruptedException | BrokenBarrierException e) {
+                    throw new IllegalStateException(e);
+                }
+                final long end = System.nanoTime() + delayNanos;
+                while (System.nanoTime() < end) {
+                    Thread.onSpinWait();
+                }
+                call.run();
+            }
+        }
+
         @Nested
         @DisplayName("handlePersisted() Tests")
         class HandlePersistedTests {

@@ -673,8 +673,11 @@ public final class LiveStreamPublisherManager implements StreamPublisherManager 
     private void endAllHandlersAndClearTracking(final long blockNumber, final Code endStreamCode) {
         resetIsActive.compareAndSet(false, true);
         try {
-            nextUnstreamedBlockNumber.set(blockNumber);
-            publishExpectedBlock(blockNumber);
+            // A clear-out only ever lowers the next expected block. Clear-outs for different blocks,
+            // one after the other or at the same time, must leave the node expecting the lowest of
+            // them, the earliest block not stored; with a plain set the last write would win.
+            final long rewoundTo = nextUnstreamedBlockNumber.accumulateAndGet(blockNumber, Math::min);
+            publishExpectedBlock(rewoundTo);
             activeStreamHandlerByBlock.clear();
             Collection<PublisherHandler> handlersToClose = handlers.values();
             // Notify the handlers of the failure with the given code.
