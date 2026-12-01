@@ -89,12 +89,38 @@ fetch_bn_tss_data_raw() {
     # Captured separately from stderr so a connection failure (grpcurl exits
     # non-zero, empty stdout) can be told apart from "reachable but empty
     # response" — both look identical if stderr is discarded.
-    grpcurl -plaintext -emit-defaults \
+    #
+    # A Block Node older than the one that added getTssData does not have the
+    # method: a PBJ server answers NotFound, other servers Unimplemented. The
+    # test deploys its Block Nodes with BN_VERSION, which can pin an older
+    # chart, so for that case the same data is read from the deprecated field of
+    # serverStatusDetail, asking for none of the other parts. Any other
+    # failure is reported as it is.
+    local errfile resp
+    errfile="$(mktemp)"
+    if resp="$(grpcurl -plaintext -emit-defaults \
         -import-path "${PROTO_PATH}" \
         -proto block-node/api/node_service.proto \
         -d '{"excludeHistory": true}' \
         "127.0.0.1:${port}" \
-        org.hiero.block.api.BlockNodeService/getTssData
+        org.hiero.block.api.BlockNodeService/getTssData 2>"${errfile}")"; then
+        rm -f "${errfile}"
+        echo "${resp}"
+        return 0
+    fi
+    if grep -qE 'Code: (NotFound|Unimplemented)' "${errfile}"; then
+        rm -f "${errfile}"
+        grpcurl -plaintext -emit-defaults \
+            -import-path "${PROTO_PATH}" \
+            -proto block-node/api/node_service.proto \
+            -d '{"excludeVersions": true, "excludeAvailableRanges": true, "excludeStoredRanges": true}' \
+            "127.0.0.1:${port}" \
+            org.hiero.block.api.BlockNodeService/serverStatusDetail
+        return
+    fi
+    cat "${errfile}" >&2
+    rm -f "${errfile}"
+    return 1
 }
 
 # TssData is usable once it carries a non-empty ledger id. The WRAPS verification key
