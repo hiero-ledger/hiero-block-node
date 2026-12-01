@@ -24,7 +24,9 @@ All major features are implemented as plugins, allowing developers to add, modif
 
 ## Adding a New Plugin
 
-To add a new plugin:
+To write a plugin outside this repository and deploy it to a Block Node, see [Writing a Block Node Plugin](../writing-a-block-node-plugin.md).
+
+To add a new plugin to this repository:
 
 1. Implement the `BlockNodePlugin` interface in your module.
 2. Optionally, implement specialized interfaces (e.g., `BlockProviderPlugin`, `HistoricalBlockFacility` or
