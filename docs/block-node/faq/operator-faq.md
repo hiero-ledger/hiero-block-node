@@ -453,9 +453,17 @@ task reset-upgrade
 ```
 
 After a reset, `serverStatus` returns `firstAvailableBlock = lastAvailableBlock = uint64_max`
-(empty node). Configure backfill sources and enable greedy backfill to recover history.
+(empty node). Configure backfill sources to recover history. Greedy backfill (`BACKFILL_GREEDY`) is on by default from Block Node 0.46.0.
 
 > See [Resetting and Upgrading the Block Node](../operations/resetting-and-upgrading-the-block-node.md) for full details.
+
+### How do I back up and restore a Block Node, and how much storage does it use?
+
+- **Backups:** the live, archive, and application-state volumes are operator-managed and not backed up centrally; block data is reproducible from upstream (see [Backups and pre-incident hygiene](../operations/production-guide/steady-state-operations.md#backups-and-pre-incident-hygiene)). To keep a copy before a reset, copy the contents of the live and archive PVCs to off-cluster storage. For an off-cluster copy of every block, use the [Cloud Storage Expanded plugin](../operations/cloud-storage-expanded-plugin.md).
+- **Restore:** reset the Block Node and let it backfill from its backfill sources (see [How do I configure or change what Block Nodes are used as backfill sources?](#how-do-i-configure-or-change-what-block-nodes-are-used-as-backfill-sources)). For each failure case, see [Disaster Recovery](../operations/production-guide/disaster-recovery.md).
+- **Storage growth:** see [Network Throughput and Storage Growth Estimates](../operations/block-node-hardware-specifications.md#network-throughput-and-storage-growth-estimates) for growth per day and per month by TPS.
+- **Retention:** `FILES_RECENT_BLOCK_RETENTION_THRESHOLD` sets how many recent blocks the Block Node keeps, and `FILES_HISTORIC_BLOCK_RETENTION_THRESHOLD` how many historic zip files (see [Files Recent Plugin Configuration](../configuration.md#files-recent-plugin-configuration) and [Files Historic Plugin Configuration](../configuration.md#files-historic-plugin-configuration)).
+- **Moving to another host or region:** deploy the new Block Node with the old one as a backfill source.
 
 ### How do I enable or disable plugins after deployment?
 
