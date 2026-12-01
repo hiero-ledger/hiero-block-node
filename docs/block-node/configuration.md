@@ -135,7 +135,7 @@ plugins:
 >
 > **Upgrading to 0.46.0:** `facility-app-state` is now required. If you set your own `plugins.names`, add `facility-app-state` before upgrading, or the node fails at startup with `No ApplicationStateFacility provided`. If you roll back to an earlier version, remove it again, since earlier versions do not publish that plugin.
 
-To change which plugins load, edit the list. Adding a name causes that plugin to be downloaded and loaded on the next pod start. Removing a name skips it on the next start, but the previously-installed JAR remains in the plugins folder unless the folder is cleared between runs (for example, by recreating the PVC or the volume backing the plugins directory). Operators do not need to rebuild the Block Node image — the chart resolves plugins from configured sources at pod start.
+To change which plugins load, edit the list. Adding a name causes that plugin to be downloaded and loaded on the next pod start. With the default `plugins.source: maven`, removing a name removes the plugin on the next pod start: the chart deletes the JARs it downloaded for the previous list before it downloads the new one. JARs that you place in the plugins folder yourself stay there (see [Non-Maven plugins](#non-maven-plugins-manual-jar-placement)). Operators do not need to rebuild the Block Node image — the chart resolves plugins from configured sources at pod start.
 
 #### Plugin sources
 
@@ -171,19 +171,92 @@ The `hiero-block-node-plugins` image (`ghcr.io/hiero-ledger/hiero-block-node-plu
 
 ### Third-party plugins (Maven-resolvable)
 
-To add a plugin published to a Maven repository, list its full coordinates under `plugins.thirdParty`:
+To add a plugin published to a Maven repository, list its full coordinates under `plugins.thirdParty`, and add its repository to `plugins.repositories`:
 
 ```yaml
 plugins:
   thirdParty:
     - "com.example:my-custom-plugin:1.0.0"
+  repositories:
+    - id: central
+      url: https://repo1.maven.org/maven2
+    - id: example
+      url: https://maven.example.com/releases
 ```
 
-Third-party plugins are resolved alongside the default Hiero set using the repositories listed in `plugins.repositories`. To pull from a private repository, append it to `plugins.repositories` with the appropriate `id` and `url`.
+- Third-party plugins are resolved at pod start, alongside the default Hiero set, with `plugins.source: maven`.
+- `plugins.repositories` replaces the list your Block Node uses, so start from that list and add your repository. Run `helm get values <release> -n <namespace> --all` to see it. Keep Maven Central: the default Hiero plugins are downloaded from there.
+- Keep the plugin entries in the values file you always deploy with. A later upgrade or Solo Provisioner `reconfigure` with a values file that lacks them resets `plugins.thirdParty` and removes the plugin.
+- The repository must use HTTPS. Maven blocks plain HTTP repositories, and the `resolve-plugins` init container fails with `Blocked mirror for repositories`. If the coordinates or the repository are wrong, it fails with `The following artifacts could not be resolved`.
+- The chart's resolver does not send credentials, so the repository must allow reads without them.
+- If the repository's certificate is issued by a private certificate authority, build an image from `plugins.mavenImage` that trusts it, and set `plugins.mavenImage` to that image.
+- The chart skips any JAR that contains a package the Block Node already has.
+- **Update:** publish a new version and change it in `plugins.thirdParty`. The chart downloads plugins again only when `plugins.names`, `plugins.thirdParty`, `plugins.repositories`, or the Block Node version changes, so a new build under the same version is ignored.
+- **Remove:** remove the plugin from `plugins.thirdParty`, and set the list to `[]` if it was the last one (with `helm upgrade --reuse-values`, a missing key keeps the old list). The chart deletes the JAR on the next pod start.
+
+To write and publish a plugin, see [Writing a Block Node Plugin](./writing-a-block-node-plugin.md).
 
 ### Non-Maven plugins (manual JAR placement)
 
-For plugins not published to a Maven repository, add an init container under `blockNode.initContainers` that places the JAR (and its transitive dependencies) into the plugin directory at pod start. The chart's `values.yaml` carries a commented example using `wget` to download a JAR. Dependencies are **not** auto-resolved on this path — the operator must supply every JAR the plugin needs.
+For a plugin that is not in a Maven repository, add an init container under `blockNode.initContainers` that downloads the JAR into the plugins folder at pod start. The example downloads the JAR from a web server, checks its SHA-256 checksum, and saves it under a fixed name:
+
+```yaml
+blockNode:
+  initContainers:
+    - name: init-storage-dirs
+      image: busybox
+      command:
+        - sh
+        - -c
+        - |
+          mkdir -p /application-state-pvc && \
+          chown 2000:2000 /application-state-pvc && \
+          chmod 700 /application-state-pvc && \
+          mkdir -p /archive-pvc/archive-data && \
+          chown 2000:2000 /archive-pvc/archive-data && \
+          chmod 700 /archive-pvc/archive-data && \
+          mkdir -p /live-pvc/live-data && \
+          chown 2000:2000 /live-pvc/live-data && \
+          chmod 700 /live-pvc/live-data
+      volumeMounts:
+        - name: application-state-storage
+          mountPath: /application-state-pvc
+        - name: archive-storage
+          mountPath: /archive-pvc
+        - name: live-storage
+          mountPath: /live-pvc
+        - name: logging-storage
+          mountPath: /logging-pvc
+    - name: download-my-custom-plugin
+      image: busybox
+      command:
+        - sh
+        - -c
+        - |
+          wget -O /tmp/my-custom-plugin.jar https://files.example.com/my-custom-plugin-1.0.0.jar &&
+          echo "<sha256-checksum>  /tmp/my-custom-plugin.jar" | sha256sum -c - &&
+          mv /tmp/my-custom-plugin.jar /plugins/my-custom-plugin.jar
+      volumeMounts:
+        - name: plugins-storage
+          mountPath: /plugins
+```
+
+- Keep these entries in the values file you always deploy with, so that a later upgrade does not drop them.
+- `blockNode.initContainers` replaces the chart's default list, so keep the `init-storage-dirs` entry, which prepares the Block Node's storage folders. Copy it from your chart version with `helm show values oci://ghcr.io/hiero-ledger/hiero-block-node/block-node-server --version <version>`.
+- Replace `<sha256-checksum>` with the JAR's SHA-256 checksum, from `sha256sum <file>` (on macOS, `shasum -a 256 <file>`). The `wget` in `busybox` does not validate TLS certificates, so the checksum is what confirms that the Block Node gets the right JAR. If it does not match, the init container fails with `<file>: FAILED`, the JAR is not installed, and the pod stays in `Init:Error` or `Init:CrashLoopBackOff`.
+- Dependencies are not resolved on this path. Download every JAR the plugin needs.
+- This works with the default `plugins.source: maven`. With `plugins.source: image`, the chart does not mount the plugins volume into the Block Node, so provide the JARs through `blockNode.persistence.plugins.existingClaim` instead.
+- **Update:** change the URL and the checksum, and apply the values file. The new JAR replaces the old one because the file name stays the same.
+- **Remove:** removing the download container is not enough. The chart does not track JARs that you place yourself, and the plugins folder is read-only in the Block Node container. Replace the download container with one that deletes the JAR, apply the values file, and then remove that container:
+
+  ```yaml
+  - name: remove-my-custom-plugin
+    image: busybox
+    command: ["rm", "-f", "/plugins/my-custom-plugin.jar"]
+    volumeMounts:
+      - name: plugins-storage
+        mountPath: /plugins
+  ```
 
 A more robust pattern for fully operator-managed plugins is to mount a pre-populated PVC containing the JAR set; the chart supports this through standard Kubernetes volume mounts. See [Deployment with Selected Plugins](../design/deployment-with-selected-plugins.md) for the design boundary on what the chart resolves versus what the operator supplies.
 
