@@ -52,7 +52,7 @@ generate_witness() {
 
   local log_file="${out_file}.log"
   set +e
-  "${QUINT_CMD[@]}" run --mbt \
+  "${QUINT_CMD[@]}" run --backend=typescript --mbt \
     --main="${instance}" \
     --invariant="${property}" \
     --max-samples="${max_samples}" \
@@ -110,12 +110,12 @@ echo "OK"
 echo
 
 echo "--- 2. Deterministic Quint scenario tests ---"
-"${QUINT_CMD[@]}" test --main=tests "${MODEL_FILE}"
+"${QUINT_CMD[@]}" test --backend=typescript --main=tests "${MODEL_FILE}"
 echo
 
 echo "--- 3. Clean-instance invariant checks (0 faults, in-order storage) ---"
-"${QUINT_CMD[@]}" run --main=est_clean_1pub --invariant=AllContractInvariants --max-samples=2000 --max-steps=40 --seed=0x4156c001 "${MODEL_FILE}"
-"${QUINT_CMD[@]}" run --main=est_clean_2pub --invariant=AllContractInvariants --max-samples=3000 --max-steps=45 --seed=0x4156c002 "${MODEL_FILE}"
+"${QUINT_CMD[@]}" run --backend=typescript --main=est_clean_1pub --invariant=AllContractInvariants --max-samples=2000 --max-steps=40 --seed=0x4156c001 "${MODEL_FILE}"
+"${QUINT_CMD[@]}" run --backend=typescript --main=est_clean_2pub --invariant=AllContractInvariants --max-samples=3000 --max-steps=45 --seed=0x4156c002 "${MODEL_FILE}"
 echo
 
 TMP_TRACE_DIR="$(mktemp -d)"

@@ -18,7 +18,7 @@ To generate and replay fresh traces, install Node.js and npm as well, then run t
 ./block-node/stream-publisher/formal-model/run-pilot.sh
 ```
 
-The runner uses Quint 0.33.0 from the path if available, or obtains that version through `npx`. It typechecks the model, runs deterministic scenarios, and checks the contract over 2,000 single-publisher and 3,000 two-publisher simulated runs. These are bounded samples. It also searches for three examples and passes those exact traces to Java. The default seeds are repeatable. Use `--fuzz` to change the three example seeds, or `--skip-gradle` to run just the model checks and example generation. [Pinned version](quint-version.txt)
+The runner uses Quint 0.33.0 from the path if available, or obtains that version through `npx`. It uses the bundled TypeScript evaluator so local and CI runs share the same backend. It typechecks the model, runs the deterministic scenario, and checks the contract over 2,000 single-publisher and 3,000 two-publisher simulated runs. These are bounded samples. It also searches for three examples and passes those exact traces to Java. The default seeds are repeatable. Use `--fuzz` to change the three example seeds, or `--skip-gradle` to run just the model checks and example generation. [Pinned version](quint-version.txt)
 
 ## What the checks mean
 
