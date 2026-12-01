@@ -95,7 +95,7 @@ sequenceDiagram
 
     Sub->>Plugin: subscribeBlockStream(SubscribeStreamRequest)
     Plugin->>Handler: apply(request, pipeline)
-    Handler->>Session: create(clientId, request) and submit to virtual thread
+    Handler->>Session: create(clientId, request) and submit to session thread
     Note over Handler: await sessionReadyLatch
     Session->>Session: validate request and determine mode
     Session-->>Handler: sessionReadyLatch released
@@ -127,8 +127,8 @@ Detailed Steps:
    (stored as `UNKNOWN_BLOCK_NUMBER = -1L` in Java) signals "first available" for start and "indefinite" for end.
 2. `SubscriberServicePlugin` builds a server-streaming pipeline and delegates incoming requests to
    `SubscribeBlockStreamHandler`, which assigns a monotonically increasing `clientId` to the connection, constructs a
-   `SessionContext`, and submits a `BlockStreamSubscriberSession` (`Callable`) to a virtual-thread
-   `ExecutorCompletionService`.
+   `SessionContext`, and submits a `BlockStreamSubscriberSession` (`Callable`) to an
+   `ExecutorCompletionService` backed by a thread-per-task platform-thread executor.
 3. The handler waits on `sessionReadyLatch` until the session initialises. The session validates the request and
    determines one of four streaming modes:
    - **Live-only** — both `start` and `end` are `uint64_max`: attach immediately to the live block queue and stream

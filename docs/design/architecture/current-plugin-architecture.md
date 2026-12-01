@@ -78,7 +78,7 @@ An immutable record injected into every plugin. Fields:
 | `historicalBlockProvider`  | `HistoricalBlockFacility`  | Random-access read of any stored block by number.                                        |
 | `applicationStateFacility` | `ApplicationStateFacility` | Mutable node state: TssData, address books, stored and available blocks.                 |
 | `serviceLoader`            | `ServiceLoaderFunction`    | Load additional SPI extensions at runtime.                                               |
-| `threadPoolManager`        | `ThreadPoolManager`        | Create managed virtual-thread or platform-thread executors.                              |
+| `threadPoolManager`        | `ThreadPoolManager`        | Create managed platform-thread executors (thread-per-task, single-thread, scheduled).    |
 | `blockNodeVersions`        | `BlockNodeVersions`        | Version information for all loaded plugins.                                              |
 | `tssData`                  | `TssData`                  | Current threshold signature scheme data.                                                 |
 | `nodeAddressBook`          | `NodeAddressBook`          | Current RSA address book for peer communication.                                         |
@@ -210,7 +210,7 @@ Specialization of `BlockNodePlugin` for block storage backends. Each provider de
    its state from disk (TssData, address book history, stored block ranges) and
    dispatches the loaded state as application state notifications.
 
-8. Call plugin.start() for every remaining plugin (in parallel via virtual threads).
+8. Call plugin.start() for every remaining plugin (in parallel).
    Plugins launch background workers, open network connections, etc.
 
 9. Node is RUNNING. Plugins report state changes to ApplicationStateFacility,

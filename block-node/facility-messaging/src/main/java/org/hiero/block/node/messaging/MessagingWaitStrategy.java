@@ -13,15 +13,15 @@ import java.util.concurrent.TimeUnit;
 public enum MessagingWaitStrategy {
     /**
      * Yield for up to the configured yield timeout after the last message, then block on a lock. A busy stream does not
-     * pay a wake-up per batch, and an idle handler costs no CPU. There is no busy-spin phase, as a spinning handler on a
-     * virtual thread would hold a carrier thread.
+     * pay a wake-up per batch, and an idle handler costs no CPU. There is no busy-spin phase, as a spinning handler would
+     * keep a core busy.
      */
     PHASED_BACKOFF,
     /** Always block on a lock and wait for the publisher to signal. The default: lowest CPU, one wake-up per batch. */
     BLOCKING,
     /**
-     * Spin, yield, then sleep 100 ns in a loop, never blocking. Idle handlers keep the virtual thread carriers busy, so
-     * an idle node burns several cores. Kept only as a rollback option.
+     * Spin, yield, then sleep 100 ns in a loop, never blocking. Idle handlers keep their threads busy, so an idle node
+     * burns several cores. Kept only as a rollback option.
      */
     SLEEPING;
 
