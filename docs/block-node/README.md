@@ -31,6 +31,7 @@ BlockNode is a modular, event-driven network-server built on the [Helidon](https
 The system is highly extensible, allowing developers to add and remove functionality via plugins.
 
 Additional details are captured in [Architecture Overview](architecture/architecture-overview.md).
+To write your own plugin, see [Writing a Block Node Plugin](writing-a-block-node-plugin.md).
 
 ## Configuration
 
