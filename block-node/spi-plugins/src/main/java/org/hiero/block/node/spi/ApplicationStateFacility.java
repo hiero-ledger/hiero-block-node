@@ -76,13 +76,9 @@ public interface ApplicationStateFacility extends BlockNodePlugin {
      * applied to when data was first seen out of order. Later changes are also dispatched as
      * {@link org.hiero.block.node.spi.blockmessaging.TssDataNotification} for the latest value.
      *
-     * <p>The default implementation reports no history.
-     *
      * @return the history, or {@code null} if no TSS data has been loaded or reported
      */
-    default RangedTssDataHistory rangedTssDataHistory() {
-        return null;
-    }
+    RangedTssDataHistory rangedTssDataHistory();
 
     /**
      * The RSA address book history currently held by the application. Plugins that need the history

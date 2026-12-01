@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.TreeMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
@@ -102,7 +102,7 @@ public abstract class PluginTestBase<
 
     protected volatile TssData currentTssData;
     /** Every TSS data reported through {@link #updateTssData}, by the block it is valid from. */
-    private final TreeMap<Long, TssData> tssDataByStartBlock = new TreeMap<>();
+    private final ConcurrentSkipListMap<Long, TssData> tssDataByStartBlock = new ConcurrentSkipListMap<>();
 
     protected PluginTestBase(@NonNull final E executorService, @NonNull final S scheduledExecutorService) {
         testThreadPoolManager = new TestThreadPoolManager<>(executorService, scheduledExecutorService);
@@ -324,9 +324,7 @@ public abstract class PluginTestBase<
     public void updateTssData(TssData tssData) {
         if (tssData == null) return;
         this.currentTssData = tssData;
-        synchronized (tssDataByStartBlock) {
-            tssDataByStartBlock.put(tssData.validFromBlock(), tssData);
-        }
+        tssDataByStartBlock.put(tssData.validFromBlock(), tssData);
         blockMessaging.sendTssDataUpdate(new TssDataNotification(tssData));
     }
 
@@ -373,10 +371,7 @@ public abstract class PluginTestBase<
      */
     @Override
     public RangedTssDataHistory rangedTssDataHistory() {
-        final List<TssData> updates;
-        synchronized (tssDataByStartBlock) {
-            updates = List.copyOf(tssDataByStartBlock.values());
-        }
+        final List<TssData> updates = List.copyOf(tssDataByStartBlock.values());
         if (updates.isEmpty()) {
             return null;
         }

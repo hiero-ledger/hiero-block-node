@@ -808,7 +808,7 @@ public class ApplicationStateFacilityPlugin implements ApplicationStateFacility,
         }
         if (dropped > 0) {
             LOGGER.log(
-                    WARNING,
+                    INFO,
                     "Dropped {0} TSS data history entries of another ledger than the TSS bootstrap data",
                     dropped);
         }
