@@ -188,8 +188,9 @@ Notes:
   (`-1` for the open-ended last entry), the same shape as `RangedAddressBookHistory`.
 - The roster fields of `ServerStatusDetailResponse` are marked `deprecated` and are still populated in the first step of
   the rollout below. The `reserved` line above is the final state after the remove step.
-- A call whose handler is not available answers `UNIMPLEMENTED`. Clients use that status to fall back to
-  `serverStatusDetail`, because any other failure reaches the client as `INTERNAL`.
+- A call to a method the node does not have answers `NOT_FOUND` from a PBJ server, because PBJ sends an unknown
+  route to its route-not-found handler, and `UNIMPLEMENTED` from a non-PBJ server or proxy. Clients treat both as a
+  missing method and fall back to `serverStatusDetail`, because any other failure reaches the client as `INTERNAL`.
 - `ServerStatusDetailRequest` has only fields that default to `false`. An empty message is wire compatible with an empty
   `ServerStatusRequest`, so existing clients that call `serverStatusDetail` with no arguments are unaffected.
 
@@ -205,7 +206,7 @@ Sequence:
    the roster data directly. Keep populating the roster fields in `serverStatusDetail` until release 0.49, marked
    deprecated in the proto comments.
 2. **Migrate.** Move the roster bootstrap fetchers to the new RPCs. A client falls back to `serverStatusDetail` when a
-   peer answers `UNIMPLEMENTED`, so a new node can still bootstrap from an old peer.
+   peer answers `NOT_FOUND` or `UNIMPLEMENTED`, so a new node can still bootstrap from an old peer.
 3. **Remove.** From release 0.49, stop populating the roster fields and mark the field numbers `reserved`.
 
 Removing the fields in the same release as the new RPCs is simpler, but a new node could not bootstrap its roster from an

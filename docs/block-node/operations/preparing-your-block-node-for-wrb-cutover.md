@@ -288,7 +288,7 @@ grpcurl -plaintext -emit-defaults \
 ```
 
 - **Expected:** the response includes a non-empty `nodeAddressBook` field, confirming the RSA roster is loaded and active.
-- **Older Block Node:** a version without `getAddressBook` answers `UNIMPLEMENTED`; call `serverStatusDetail` instead, which returns the same `nodeAddressBook` field.
+- **Older Block Node:** a version without `getAddressBook` answers `NOT_FOUND` (or `UNIMPLEMENTED` through a non-PBJ proxy); call `serverStatusDetail` instead, which returns the same `nodeAddressBook` field.
 
 #### Configure backfill sources (if required)
 
@@ -439,7 +439,7 @@ grpcurl -plaintext -emit-defaults \
 ```
 
 - **Expected:** the response includes a non-empty `tssData` field, confirming TSS data is loaded and active.
-- **Older Block Node:** a version without `getTssData` answers `UNIMPLEMENTED`; call `serverStatusDetail` instead, which returns the same `tssData` field.
+- **Older Block Node:** a version without `getTssData` answers `NOT_FOUND` (or `UNIMPLEMENTED` through a non-PBJ proxy); call `serverStatusDetail` instead, which returns the same `tssData` field.
 
 ---
 

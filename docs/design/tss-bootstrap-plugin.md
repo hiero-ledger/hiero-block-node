@@ -96,8 +96,8 @@ We intend to create a new Block Node plugin (TSSBootstrapPlugin) that queries an
 
 ### TssBootstrapPlugin
 
-- Queries peer BNs for `TssData` via the `getTssData` gRPC call. A peer on an older version answers `UNIMPLEMENTED`, and
-  the plugin then reads the deprecated `tss_data` field of `serverStatusDetail`.
+- Queries peer BNs for `TssData` via the `getTssData` gRPC call. A peer on an older version answers `NOT_FOUND` (`UNIMPLEMENTED` from
+  a non-PBJ server), and the plugin then reads the deprecated `tss_data` field of `serverStatusDetail`.
 - `TssData` can be configured using the `TssBootstrapConfig`
 - `TssBootstrapConfig` data will override the `TssData` received during `init()`, if it has a newer validFromBlock than
   other sources.
@@ -194,7 +194,7 @@ message RosterEntry {
   - A new Block Node needs to learn the current TSS state (ledger ID and, for information, the Roster)
     - Plugin implements the existing `BlockNodePlugin` interfaces
     - The plugin queries a peer BN's `getTssData` gRPC endpoint to retrieve TSS information (falling back to the
-      deprecated field of `serverStatusDetail` when the peer answers `UNIMPLEMENTED`)
+      deprecated field of `serverStatusDetail` when the peer answers `NOT_FOUND` or `UNIMPLEMENTED`)
       - gRPC peer communication follows the same WebClient pattern used elsewhere in the codebase
     - The `ApplicationStateFacility` interface coordinates `TssData` changes between plugins
       - Handles requests to change `TssData`

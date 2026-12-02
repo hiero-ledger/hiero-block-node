@@ -279,7 +279,7 @@ final RangedAddressBookHistory history =
 When no bootstrap file is present, the plugin can query one or more configured peer block nodes via the gRPC
 `getAddressBook` RPC. This propagation model mirrors the `TssBootstrapPlugin` (issue #2296): each BN bootstraps
 from a peer, then exposes the data for others via its own `getAddressBook`. A peer on an older version answers
-`UNIMPLEMENTED`; the plugin then reads the deprecated fields of `serverStatusDetail`.
+`NOT_FOUND` (`UNIMPLEMENTED` from a non-PBJ server); the plugin then reads the deprecated fields of `serverStatusDetail`.
 
 **How it works:**
 
@@ -299,7 +299,7 @@ The `AddressBookFetcher` class manages the peer query lifecycle:
    ```
 2. At each scheduled tick `AddressBookFetcher.getRangedNodeAddressBookHistory()` iterates the peer list in order,
    issuing a gRPC `getAddressBook` call and extracting the `RangedAddressBookHistory` from the response (or, for a
-   peer that answers `UNIMPLEMENTED`, from field 6 of the `serverStatusDetail` response).
+   peer that answers `NOT_FOUND` or `UNIMPLEMENTED`, from field 6 of the `serverStatusDetail` response).
 3. Validation: a history is accepted if it contains **at least one era, and every `NodeAddress` entry in every era has
    a non-blank RSA public key**.
 4. The first peer returning a valid history wins; remaining peers are not queried for that tick.

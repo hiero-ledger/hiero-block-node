@@ -166,8 +166,8 @@ grpcurl -plaintext -emit-defaults \
 ```
 
 Use `org.hiero.block.api.BlockNodeService/getTssData` for the TSS data. If the node has no data yet the response is
-valid and the fields are empty. A node on an older version does not have these calls and answers `UNIMPLEMENTED`; call
-`serverStatusDetail` instead.
+valid and the fields are empty. A node on an older version does not have these calls and answers `NOT_FOUND` (or
+`UNIMPLEMENTED` through a non-PBJ proxy); call `serverStatusDetail` instead.
 
 ### 3. Retrieve a single block
 
