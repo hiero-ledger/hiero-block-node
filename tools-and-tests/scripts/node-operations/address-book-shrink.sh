@@ -4,8 +4,8 @@
 # address-book-shrink.sh
 #
 # Shrinks a Block Node RSA address book history file (rsa-bootstrap-roster.json, a JSON-encoded
-# RangedAddressBookHistory). The whole history is returned by the serverStatusDetail API, so a large
-# file makes every call slow (#3901).
+# RangedAddressBookHistory). The whole history is returned by getAddressBook (unless excludeHistory
+# is set) and, until 0.49, by serverStatusDetail, so a large file makes those calls slow (#3901).
 #
 # 1. Optional trim. When a block height n is given, every era ending before n is dropped. The era
 #    containing n and all later eras are kept. Given eras [0,x], [x+1,y], [y+1,z] and
