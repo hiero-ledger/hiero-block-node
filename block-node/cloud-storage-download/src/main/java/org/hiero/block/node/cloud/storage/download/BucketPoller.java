@@ -440,7 +440,9 @@ class BucketPoller implements Runnable {
         } else if (outcome == Outcome.PERSISTED_BY_OTHER) {
             progress.alreadyStored(blockNumber);
             progress.persisted(blockNumber, copy);
-        } else if ((outcome == Outcome.VERIFICATION_FAILED || outcome == Outcome.PERSISTENCE_FAILED)
+        } else if ((outcome == Outcome.VERIFICATION_FAILED
+                        || outcome == Outcome.NOT_VERIFIED
+                        || outcome == Outcome.PERSISTENCE_FAILED)
                 && isStored(blockNumber)) {
             // our copy failed, but another source stored the block meanwhile
             progress.alreadyStored(blockNumber);
@@ -456,6 +458,10 @@ class BucketPoller implements Runnable {
             } else {
                 next = replacement(blockNumber, copy.untriedNodes(), progress);
             }
+        } else if (outcome == Outcome.NOT_VERIFIED) {
+            // nothing wrong with the copy, so another copy would not verify any better; the
+            // next poll tries the block again
+            progress.end("block " + blockNumber + " was not verified");
         } else if (outcome == Outcome.INTERRUPTED) {
             progress.end("interrupted");
         } else if (outcome == Outcome.PERSISTENCE_FAILED) {

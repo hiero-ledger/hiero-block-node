@@ -336,7 +336,7 @@ Tracks the blocks recovered from the bucket the Consensus Nodes upload blocks to
 |  Type   |                  Name                   |                                                  Description                                                   |
 |---------|-----------------------------------------|----------------------------------------------------------------------------------------------------------------|
 | Counter | `cloud_download_blocks`                 | Blocks of a pull range by outcome, one increment per block, labeled `result`.                                  |
-| Counter | `cloud_download_copies_rejected`        | Copies discarded: bad zstd, parse error, wrong block number, or failed verification.                           |
+| Counter | `cloud_download_copies_rejected`        | Copies discarded: bad zstd, parse error, wrong block number, or failed verification because of their content.  |
 | Counter | `cloud_download_request_failures`       | Bucket probes and downloads that failed with an error response or a network error, or missed their deadline.   |
 | Counter | `cloud_download_copies_downloaded`      | Block copies read in full, usable or not.                                                                      |
 | Counter | `cloud_download_copy_latency_ns`        | Total time spent reading those copies, in nanoseconds.                                                         |
@@ -351,7 +351,9 @@ Tracks the blocks recovered from the bucket the Consensus Nodes upload blocks to
 | `verification_failed` | Failed verification for two copies, or for its only copy, and was not stored by another source. |
 | `persist_timeout`     | Was not persisted within `CLOUD_STORAGE_DOWNLOAD_PERSIST_WAIT_TIMEOUT_MS`.                      |
 
-The last four end the pull. Blocks a pull never reached are not counted.
+The last four end the pull. Blocks a pull never reached are not counted. A verification failure that says nothing
+about the copy, such as an evicted verification session or missing verification data, also ends the pull, without a
+count; the next poll tries the block again.
 
 `cloud_download_blocks{result="persisted"}` is the recovery signal: any increase means streaming from
 the Consensus Nodes fell behind and the bucket filled the gap. Each pull also logs one INFO line when

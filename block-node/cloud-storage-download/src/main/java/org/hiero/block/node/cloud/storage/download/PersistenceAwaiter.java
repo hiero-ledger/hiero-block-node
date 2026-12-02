@@ -4,7 +4,9 @@ package org.hiero.block.node.cloud.storage.download;
 import static java.lang.System.Logger.Level.DEBUG;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.util.EnumSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -12,6 +14,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
+import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
 
 /// Waits for the fate of each block the poller submits: track the block, submit it, then await
 /// it. A block persisted from another source, for example the publisher, also ends the wait.
@@ -19,14 +23,27 @@ import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 class PersistenceAwaiter {
     private static final System.Logger LOGGER = System.getLogger(PersistenceAwaiter.class.getName());
 
+    /// The verification failures caused by the content of the copy. Any other type, including
+    /// one added later, does not count against the copy.
+    private static final Set<FailureType> COPY_FAULTS = EnumSet.of(
+            FailureType.BAD_BLOCK_PROOF,
+            FailureType.UNABLE_TO_PARSE,
+            FailureType.MISSING_MANDATORY_ITEM,
+            FailureType.MISSING_MANDATORY_FIELD,
+            FailureType.UNRECOGNIZED_PROOF_TYPE,
+            FailureType.UNSUPPORTED_STREAM_FORMAT);
+
     /// The fate of a submitted block.
     enum Outcome {
         /// Persisted from the block this plugin submitted.
         PERSISTED_BY_PULL,
         /// Persisted from another source, such as the publisher or backfill.
         PERSISTED_BY_OTHER,
-        /// The block this plugin submitted failed verification.
+        /// The block this plugin submitted failed verification because of its content.
         VERIFICATION_FAILED,
+        /// Verification of the block this plugin submitted ended for a reason that says nothing
+        /// about the copy, so another copy would not do better.
+        NOT_VERIFIED,
         /// The block this plugin submitted passed verification but failed to persist.
         PERSISTENCE_FAILED,
         /// No outcome will come: the wait was interrupted, or every wait was released on stop.
@@ -92,7 +109,10 @@ class PersistenceAwaiter {
         }
     }
 
-    /// Ends the wait for a tracked block when our copy fails verification.
+    /// Ends the wait for a tracked block when verification of our copy fails. Only a failure
+    /// caused by the content of the copy counts against it; any other failure, such as an
+    /// evicted session, our own missing verification data, or a block already verified from
+    /// another source, is [Outcome#NOT_VERIFIED].
     ///
     /// @param notification the verification notification
     void handleVerification(@NonNull final VerificationNotification notification) {
@@ -100,7 +120,18 @@ class PersistenceAwaiter {
         if (!notification.success() && notification.source() == BlockSource.CLOUD_STORAGE) {
             final Pending tracked = pending.get(notification.blockNumber());
             if (tracked != null) {
-                tracked.complete(Outcome.VERIFICATION_FAILED);
+                final FailureInfo failure = notification.failureInfo();
+                if (!failure.isInformational() && COPY_FAULTS.contains(failure.failureType())) {
+                    tracked.complete(Outcome.VERIFICATION_FAILED);
+                } else {
+                    LOGGER.log(
+                            DEBUG,
+                            "Verification of block {0} ended without judging the copy: {1}{2}",
+                            notification.blockNumber(),
+                            failure.failureType(),
+                            failure.isInformational() ? " (informational)" : "");
+                    tracked.complete(Outcome.NOT_VERIFIED);
+                }
             }
         }
     }

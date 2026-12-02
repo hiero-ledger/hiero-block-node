@@ -66,6 +66,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InOrder;
 
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
@@ -548,6 +550,77 @@ class BucketPollerTest {
         verify(s3Client, never()).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
     }
 
+    @ParameterizedTest
+    @EnumSource(
+            value = FailureType.class,
+            names = {
+                "CANCELLED",
+                "CANCELLED_INCOMPLETE",
+                "MISSING_VERIFICATION_DATA",
+                "UNSUPPORTED_HAPI_VERSION",
+                "UNSUPPORTED_ITEM_TYPE",
+                "UNKNOWN_ERROR"
+            })
+    @DisplayName("A verification failure not caused by the copy ends the pull without rejecting it; the next poll"
+            + " pulls the block")
+    void verificationFailureNotCausedByTheCopyEndsThePull(final FailureType failureType) throws Exception {
+        persistence.verificationFailure = FailureInfo.standard(failureType);
+        assertNotVerifiedEndsThePull();
+    }
+
+    @Test
+    @DisplayName("An informational verification failure of our copy does not reject it")
+    void informationalVerificationFailureEndsThePull() throws Exception {
+        persistence.verificationFailure = FailureInfo.informational(FailureType.BAD_BLOCK_PROOF);
+        assertNotVerifiedEndsThePull();
+    }
+
+    @Test
+    @DisplayName("A verification failure not caused by the copy, of a block another source stored meanwhile, counts"
+            + " as stored and the pull goes on")
+    void notVerifiedStoredBlockGoesOn() throws Exception {
+        final BucketPoller poller = pullingPoller(10, 90_000L);
+        poller.handleTssDataUpdate(roster(3L));
+        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+        probeFinds(3L, 4 + THRESHOLD);
+        blocksPresent(3L, 5, 4 + THRESHOLD);
+        persistence.storeOnSubmit.put(6L, stored(range(0, 6)));
+        persistence.verificationFailure = FailureInfo.informational(FailureType.BAD_BLOCK_PROOF);
+        persistence.answer(6L, Answer.FAIL_VERIFICATION);
+        poller.poll();
+        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+        assertCounts(THRESHOLD - 1, 1);
+        assertThat(metrics.copiesRejected().get()).isZero();
+    }
+
+    /// Block 6 of a pull from node 3 gets the failure in [Persistence#verificationFailure]: the
+    /// pull ends there with no rejected copy and no replacement from node 4, and the next poll
+    /// submits block 6 again.
+    private void assertNotVerifiedEndsThePull() throws Exception {
+        final BucketPoller poller = pullingPoller(10, 90_000L);
+        poller.handleTssDataUpdate(roster(3L, 4L));
+        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+        probeFinds(3L, 4 + THRESHOLD);
+        blocksPresent(3L, 5, 4 + THRESHOLD);
+        blockPresent(4L, 6L, 6L);
+        persistence.answer(6L, Answer.FAIL_VERIFICATION);
+        poller.poll();
+        assertThat(persistence.submitted).containsExactly(5L, 6L);
+        assertCounts(1, 0);
+        assertThat(metrics.blocksVerificationFailed().get()).isZero();
+        assertThat(metrics.copiesRejected().get()).isZero();
+        verify(s3Client, never()).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
+        // persistence stored block 5 before the next poll
+        poller.handleStoredBlocksUpdate(stored(range(0, 5)));
+        probeFinds(3L, 5 + THRESHOLD);
+        // the first poll read the stubbed streams of its whole window
+        blocksPresent(3L, 6, 5 + THRESHOLD);
+        poller.poll();
+        assertThat(persistence.submitted.subList(2, persistence.submitted.size()))
+                .containsExactlyElementsOf(blocks(6, 5 + THRESHOLD));
+        assertThat(metrics.copiesRejected().get()).isZero();
+    }
+
     @Test
     @DisplayName("A block not persisted in time ends the pull, is not sent again and is skipped once it is stored")
     void persistTimeoutEndsThePull() throws Exception {
@@ -863,6 +936,9 @@ class BucketPollerTest {
         private final Map<Long, StoredBlocksNotification> storeOnSubmit = new HashMap<>();
         private BucketPoller poller;
 
+        /// The failure that [Answer#FAIL_VERIFICATION] reports.
+        private FailureInfo verificationFailure = FailureInfo.standard(FailureType.BAD_BLOCK_PROOF);
+
         /// Answers the next submissions of a block in the given order, then persists it.
         private void answer(final long blockNumber, final Answer... inOrder) {
             answers.put(blockNumber, new ArrayDeque<>(List.of(inOrder)));
@@ -889,12 +965,7 @@ class BucketPollerTest {
                         new PersistedNotification(blockNumber, true, 0, BlockSource.CLOUD_STORAGE));
             } else if (answer == Answer.FAIL_VERIFICATION) {
                 messaging.sendBlockVerification(new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        blockNumber,
-                        null,
-                        null,
-                        BlockSource.CLOUD_STORAGE));
+                        false, verificationFailure, blockNumber, null, null, BlockSource.CLOUD_STORAGE));
             } else if (answer == Answer.FAIL_PERSIST) {
                 messaging.sendBlockPersisted(
                         new PersistedNotification(blockNumber, false, 0, BlockSource.CLOUD_STORAGE));
