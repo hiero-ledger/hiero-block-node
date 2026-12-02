@@ -183,6 +183,41 @@ function cn_build_published {
   [[ "${code}" != "404" ]]
 }
 
+# Steps 'latest' back to the newest CN GA release that has a published build. A GitHub release
+# can exist before builds.hedera.com serves its build (v0.79.4 did), and Solo would only fail
+# late, on a 404. Only a CN requested as 'latest' is replaced; a pinned version is left as is.
+# Arguments:
+#   $1 - CN input ('latest', 'rc', 'main' or a tag)
+#   $2 - Resolved CN version
+# Returns (via stdout):
+#   The CN version to use
+function resolve_published_latest_cn {
+  local cn_input="${1}"
+  local cn_version="${2}"
+
+  if [[ "${cn_input}" != "latest" && "${cn_input}" != "LATEST" ]] || cn_build_published "${cn_version}"; then
+    echo "${cn_version}"
+    return 0
+  fi
+
+  local candidate="" tag
+  while IFS= read -r tag; do
+    [[ "${tag}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    [[ "$(compare_semver "${tag}" "${cn_version}")" == "-1" ]] || continue
+    if [[ -n "${candidate}" && "$(compare_semver "${tag}" "${candidate}")" != "1" ]]; then
+      continue
+    fi
+    if cn_build_published "${tag}"; then
+      candidate="${tag}"
+    fi
+  done < <(curl -s -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${CN_REPO}/releases?per_page=100" \
+    | grep -o '"tag_name": *"[^"]*"' | sed 's/"tag_name": *"\([^"]*\)"/\1/')
+  [[ -n "${candidate}" ]] \
+    || fail "ERROR: Consensus Node ${cn_version} (latest) has no published build on builds.hedera.com, and no older published GA release was found. Pin CN_VERSION." 1
+  log_line "WARNING: Consensus Node ${cn_version} (latest) has no published build yet; using ${candidate}"
+  echo "${candidate}"
+}
+
 # Lists the CN tags that are pre-releases of the given release, one per line (for example
 # v0.79.0-alpha.2 for 0.79.0).
 function list_cn_prerelease_tags {
@@ -505,6 +540,7 @@ function main {
   local cn_resolved mn_resolved bn_resolved relay_resolved tck_resolved
 
   cn_resolved=$(resolve_version "${cn_input}" "${CN_REPO}" "Consensus Node")
+  cn_resolved=$(resolve_published_latest_cn "${cn_input}" "${cn_resolved}") || exit $?
   mn_resolved=$(resolve_version "${mn_input}" "${MN_REPO}" "Mirror Node")
   bn_resolved=$(resolve_version "${bn_input}" "${BN_REPO}" "Block Node")
 
