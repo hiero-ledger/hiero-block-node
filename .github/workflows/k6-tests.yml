@@ -125,4 +125,5 @@ jobs:
         run: ${GRADLE_EXEC} runK6Tests
 
       - name: Display Test Logs
+        if: ${{ !cancelled() }}
         run: ${GRADLE_EXEC} printK6Logs
