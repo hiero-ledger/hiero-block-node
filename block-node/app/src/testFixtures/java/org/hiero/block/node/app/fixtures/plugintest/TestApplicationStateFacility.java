@@ -14,6 +14,7 @@ import org.hiero.block.api.NetworkConnection.IpProtocol;
 import org.hiero.block.api.NetworkData;
 import org.hiero.block.api.RangedAddressBookHistory;
 import org.hiero.block.api.RangedNodeAddressBook;
+import org.hiero.block.api.RangedTssDataHistory;
 import org.hiero.block.api.TssData;
 import org.hiero.block.node.base.ranges.ConcurrentBlockRangeSet;
 import org.hiero.block.node.spi.ApplicationStateFacility;
@@ -99,6 +100,11 @@ public class TestApplicationStateFacility implements ApplicationStateFacility {
     @Override
     public TssData tssData() {
         return tssDataUpdates.peekLast();
+    }
+
+    @Override
+    public RangedTssDataHistory rangedTssDataHistory() {
+        return null;
     }
 
     @Override

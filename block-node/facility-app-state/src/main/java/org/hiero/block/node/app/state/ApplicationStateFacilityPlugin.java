@@ -22,6 +22,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -31,6 +32,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -42,6 +44,8 @@ import org.hiero.block.api.NetworkConnection;
 import org.hiero.block.api.NetworkData;
 import org.hiero.block.api.RangedAddressBookHistory;
 import org.hiero.block.api.RangedNodeAddressBook;
+import org.hiero.block.api.RangedTssData;
+import org.hiero.block.api.RangedTssDataHistory;
 import org.hiero.block.api.TssData;
 import org.hiero.block.internal.BlockRangesState;
 import org.hiero.block.node.base.ranges.CombinedBlockRangeSet;
@@ -131,6 +135,9 @@ public class ApplicationStateFacilityPlugin implements ApplicationStateFacility,
     /// The current TSS data. Compare-and-set, not plainly assigned: verification threads and the
     /// TSS bootstrap scanner both update it, and check-then-assign lets older data win.
     final AtomicReference<TssData> currentTssData = new AtomicReference<>();
+    /// Every TSS data this node has installed, by the block it is valid from. A candidate is installed only when it
+    /// is valid from a later block than the current one, so the entries are exactly the installed values.
+    final ConcurrentSkipListMap<Long, TssData> tssDataByStartBlock = new ConcurrentSkipListMap<>();
     /// The current RSA address-book history and its lookup index, installed together so a reader
     /// never sees an index built from a different history. Compare-and-set for the same reason as
     /// currentTssData: the RSA bootstrap plugin updates it from two independent executors.
@@ -253,6 +260,7 @@ public class ApplicationStateFacilityPlugin implements ApplicationStateFacility,
         final TssData tssData = currentTssData.get();
         if (tssData != null) {
             persistTssData(tssData);
+            persistTssHistory();
         }
         final RangedAddressBookHistory history = addressBookState.get().history();
         if (history != null) {
@@ -286,6 +294,7 @@ public class ApplicationStateFacilityPlugin implements ApplicationStateFacility,
         final TssData previous =
                 currentTssData.getAndUpdate(current -> shouldInstall(tssData, current) ? tssData : current);
         if (shouldInstall(tssData, previous)) {
+            tssDataByStartBlock.put(tssData.validFromBlock(), tssData);
             dispatch(this::syncTssData);
         }
     }
@@ -327,8 +336,36 @@ public class ApplicationStateFacilityPlugin implements ApplicationStateFacility,
         final TssData tssData = currentTssData.get();
         if (tssData != null) {
             persistTssData(tssData);
+            persistTssHistory();
             context.blockMessaging().sendTssDataUpdate(new TssDataNotification(tssData));
         }
+    }
+
+    /// {@inheritDoc}
+    ///
+    /// Built from the installed TSS data: each entry is valid from its own block up to the block before the
+    /// next entry, and the last entry is open ended. Data is installed only when it is valid from a later
+    /// block than the current data, so data this node first sees out of order (for example an older range
+    /// backfilled after it caught up) is not recorded, and an entry's range can then be wider than the
+    /// blocks its data really applied to.
+    @Override
+    public RangedTssDataHistory rangedTssDataHistory() {
+        final List<TssData> installed = List.copyOf(tssDataByStartBlock.values());
+        if (installed.isEmpty()) {
+            return null;
+        }
+        final List<RangedTssData> ranges = new ArrayList<>(installed.size());
+        for (int i = 0; i < installed.size(); i++) {
+            final TssData data = installed.get(i);
+            final long endBlock =
+                    i + 1 < installed.size() ? installed.get(i + 1).validFromBlock() - 1 : -1L;
+            ranges.add(RangedTssData.newBuilder()
+                    .tssData(data)
+                    .startBlock(data.validFromBlock())
+                    .endBlock(endBlock)
+                    .build());
+        }
+        return RangedTssDataHistory.newBuilder().tssData(ranges).build();
     }
 
     @Override
@@ -670,6 +707,20 @@ public class ApplicationStateFacilityPlugin implements ApplicationStateFacility,
         return new BlockRangesState(stored, available);
     }
 
+    /// Persists every installed TSS data to the history file path specified in the ApplicationStateConfig class.
+    private void persistTssHistory() {
+        final RangedTssDataHistory history = rangedTssDataHistory();
+        if (history == null) {
+            return;
+        }
+        final Path historyFilePath = appStateConfig.tssHistoryFilePath();
+        try {
+            replaceFile(historyFilePath, RangedTssDataHistory.JSON.toBytes(history));
+        } catch (IOException e) {
+            LOGGER.log(WARNING, "Failed to persist the TSS data history to %s: %s".formatted(historyFilePath, e), e);
+        }
+    }
+
     /// Loads all ApplicationState from file paths specified in the ApplicationStateConfig class.
     /// Must be called after the BlockNodeContext is available and the messaging facility is started.
     private void loadApplicationState() {
@@ -680,9 +731,89 @@ public class ApplicationStateFacilityPlugin implements ApplicationStateFacility,
         knownPublishers.set(loadNetworkData(appStateConfig.knownPublishersFilePath()));
         inboundPartners.set(loadNetworkData(appStateConfig.inboundPartnersFilePath()));
         outboundPartners.set(loadNetworkData(appStateConfig.outboundPartnersFilePath()));
-        loadTssData();
+        loadTssDataAndHistory();
         loadAddressBookHistory();
         loadBlockRanges();
+    }
+
+    /// Loads the TSS bootstrap file and the TSS data history. The history file is read before the bootstrap data is
+    /// installed, because installing it dispatches a write of the history file from memory, and that must not
+    /// happen before the persisted entries are known.
+    private void loadTssDataAndHistory() {
+        final List<TssData> persisted = readTssHistory();
+        loadTssData();
+        mergeTssHistory(persisted);
+    }
+
+    /// Reads the TSS data history file (JSON format). Creates the parent directory for future writes when the file
+    /// does not exist. An entry that carries no ledger id is skipped, and an unreadable file is logged and ignored,
+    /// so a bad history file never stops the node.
+    ///
+    /// @return the persisted entries, empty when there are none
+    private List<TssData> readTssHistory() {
+        final Path historyFilePath = appStateConfig.tssHistoryFilePath();
+        if (!Files.exists(historyFilePath)) {
+            ensureParentDirectory(historyFilePath);
+            return List.of();
+        }
+        try {
+            final RangedTssDataHistory history =
+                    standardParse(RangedTssDataHistory.JSON, Bytes.wrap(Files.readAllBytes(historyFilePath)));
+            final List<TssData> entries = new ArrayList<>();
+            for (final RangedTssData ranged : history.tssData()) {
+                final TssData data = ranged.tssData();
+                if (data != null && data.ledgerId().length() > 0) {
+                    entries.add(data);
+                } else {
+                    LOGGER.log(WARNING, "Ignoring a TSS data entry in {0}: it carries no ledger id", historyFilePath);
+                }
+            }
+            return entries;
+        } catch (ParseException | IOException e) {
+            LOGGER.log(WARNING, "Failed to read the TSS data history file: " + historyFilePath, e);
+            return List.of();
+        }
+    }
+
+    /// Keeps the persisted history entries that belong to the ledger of the current TSS data, which came from
+    /// the bootstrap file. The bootstrap file decides which ledger the node follows, so:
+    ///
+    /// - the history is ignored when there is no bootstrap data (deleting that file resets the node, as
+    ///   documented for a TSS library change)
+    /// - the entries of any other ledger are dropped (the file was replaced with another network's TSS data)
+    /// - the newest entry becomes the current TSS data when it is newer than the bootstrap data
+    ///
+    /// The merged history is written last, after the writes dispatched while loading.
+    ///
+    /// @param persisted the entries read from the history file
+    private void mergeTssHistory(final List<TssData> persisted) {
+        if (persisted.isEmpty()) {
+            return;
+        }
+        final TssData current = currentTssData.get();
+        if (current == null) {
+            LOGGER.log(
+                    INFO,
+                    "Ignoring the TSS data history in {0}: there is no TSS bootstrap data to attach it to",
+                    appStateConfig.tssHistoryFilePath());
+            return;
+        }
+        int dropped = 0;
+        for (final TssData data : persisted) {
+            if (data.ledgerId().equals(current.ledgerId())) {
+                tssDataByStartBlock.putIfAbsent(data.validFromBlock(), data);
+            } else {
+                dropped++;
+            }
+        }
+        if (dropped > 0) {
+            LOGGER.log(
+                    INFO,
+                    "Dropped {0} TSS data history entries of another ledger than the TSS bootstrap data",
+                    dropped);
+        }
+        updateTssData(tssDataByStartBlock.lastEntry().getValue());
+        dispatch(this::persistTssHistory);
     }
 
     /// Loads the TssData (JSON format) if the file exists, otherwise creates its directory for future writes.

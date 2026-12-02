@@ -32,6 +32,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import org.hiero.block.api.BlockRange;
 import org.hiero.block.api.NetworkData;
 import org.hiero.block.api.RangedAddressBookHistory;
+import org.hiero.block.api.RangedTssDataHistory;
 import org.hiero.block.api.TssData;
 import org.hiero.block.internal.BlockItemUnparsed;
 import org.hiero.block.internal.BlockUnparsed;
@@ -733,6 +734,11 @@ class TempArchiveUploadTaskTest {
 
         @Override
         public TssData tssData() {
+            return null;
+        }
+
+        @Override
+        public RangedTssDataHistory rangedTssDataHistory() {
             return null;
         }
 
