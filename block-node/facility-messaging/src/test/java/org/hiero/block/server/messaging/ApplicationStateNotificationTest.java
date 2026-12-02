@@ -33,6 +33,8 @@ import org.hiero.block.node.spi.blockmessaging.PublisherStatusUpdateNotification
 import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
+import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -303,7 +305,8 @@ public class ApplicationStateNotificationTest {
         service.start();
 
         // Send three block-stream notifications, then one TSS as sentinel.
-        service.sendBlockVerification(new VerificationNotification(true, null, 1L, null, null, BlockSource.PUBLISHER));
+        service.sendFailedBlockVerification(new VerificationNotification(
+                FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), 1L, BlockSource.PUBLISHER));
         service.sendBlockPersisted(new PersistedNotification(1L, true, 0, BlockSource.PUBLISHER));
         service.sendPublisherStatusUpdate(new PublisherStatusUpdateNotification(UpdateType.PUBLISHER_CONNECTED, 1));
         service.sendTssDataUpdate(new TssDataNotification(null));
@@ -330,7 +333,7 @@ public class ApplicationStateNotificationTest {
         final AtomicIntegerArray counters = new AtomicIntegerArray(1);
         final BlockNotificationHandler blockHandler = new BlockNotificationHandler() {
             @Override
-            public void handleVerification(final VerificationNotification n) {
+            public void handleFailedVerification(final VerificationNotification n) {
                 counters.incrementAndGet(0);
                 verificationLatch.countDown();
             }
@@ -343,7 +346,8 @@ public class ApplicationStateNotificationTest {
 
         // Send all four application state notifications, then one verification as sentinel.
         sendAllApplicationStateNotifications(service);
-        service.sendBlockVerification(new VerificationNotification(true, null, 1L, null, null, BlockSource.PUBLISHER));
+        service.sendFailedBlockVerification(new VerificationNotification(
+                FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), 1L, BlockSource.PUBLISHER));
         threadPoolManager
                 .executor()
                 .executeAsync(false, 10_000L, true, true, () -> Executors.newSingleThreadExecutor());

@@ -415,8 +415,8 @@ class BucketPollerTest {
         }
 
         @Override
-        public void handleVerification(final VerificationNotification notification) {
-            awaiter.handleVerification(notification);
+        public void handleFailedVerification(final VerificationNotification notification) {
+            awaiter.handleFailedVerification(notification);
         }
     }
 
@@ -447,13 +447,8 @@ class BucketPollerTest {
                 messaging.sendBlockPersisted(
                         new PersistedNotification(blockNumber, true, 0, BlockSource.CLOUD_STORAGE));
             } else if (answer == Answer.FAIL_VERIFICATION) {
-                messaging.sendBlockVerification(new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        blockNumber,
-                        null,
-                        null,
-                        BlockSource.CLOUD_STORAGE));
+                messaging.sendFailedBlockVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), blockNumber, BlockSource.CLOUD_STORAGE));
             }
         }
     }

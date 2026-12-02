@@ -23,6 +23,7 @@ import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 
 /// The final stage of a [CompletableVerificationSession].
 /// This stage handles the result of the verification process of a block.
@@ -123,12 +124,7 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
                     .formatted(sessionKey.uniqueId(), blockNumber, blockSource);
             LOGGER.log(Level.WARNING, message, e);
             final VerificationNotification notification = new VerificationNotification(
-                    false,
-                    getFailureInfo(blockNumber, SessionFailureType.UNKNOWN_ERROR),
-                    blockNumber,
-                    null,
-                    null,
-                    blockSource);
+                    getFailureInfo(blockNumber, SessionFailureType.UNKNOWN_ERROR), blockNumber, blockSource);
             outbox.send(notification);
             sessionResultMetrics.verificationBlocksError().increment();
         } finally {
@@ -209,8 +205,7 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
     private VerificationNotification processCancellation() {
         final SessionFailureType cancellationType = resolveCancellationType();
         LOGGER.log(Level.INFO, CANCELLED_SESSION_MESSAGE, blockNumber, blockSource, cancellationType);
-        return new VerificationNotification(
-                false, getFailureInfo(blockNumber, cancellationType), blockNumber, null, null, blockSource);
+        return new VerificationNotification(getFailureInfo(blockNumber, cancellationType), blockNumber, blockSource);
     }
 
     /// Process a session that failed with a known failure type, reported by one of
@@ -229,11 +224,8 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
             final String message = EXCEPTIONAL_SESSION_COMPLETION_MESSAGE.formatted(blockNumber, blockSource);
             LOGGER.log(Level.WARNING, message, vfe);
             return new VerificationNotification(
-                    false,
                     getFailureInfo(vfe.getBlockNumber(), vfe.getFailureType()),
                     vfe.getBlockNumber(),
-                    null,
-                    null,
                     vfe.getBlockSource());
         }
     }
@@ -248,36 +240,33 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
         final String message = EXCEPTIONAL_SESSION_COMPLETION_MESSAGE.formatted(blockNumber, blockSource);
         LOGGER.log(Level.WARNING, message, throwable);
         return new VerificationNotification(
-                false,
-                getFailureInfo(blockNumber, SessionFailureType.UNKNOWN_ERROR),
-                blockNumber,
-                null,
-                null,
-                blockSource);
+                getFailureInfo(blockNumber, SessionFailureType.UNKNOWN_ERROR), blockNumber, blockSource);
     }
 
-    /// Handle a successful verification result. A success notification is sent,
-    /// the block is marked as recently verified, the last verified block is
-    /// advanced, and the verified metric is incremented.
+    /// Handle a successful verification result. The block is marked as recently
+    /// verified, the verified block is sent, the last verified block is advanced,
+    /// and the verified metric is incremented.
+    ///
+    /// The block is marked before it is sent: a persistence failure of the block
+    /// comes back on the notifications channel, possibly before this send returns,
+    /// and must find the mark to remove.
     ///
     /// @param verificationResult the successful result to handle
     /// @return always `false`, no unknown error can occur on the success path
     private boolean handleResult(final BlockVerificationResult verificationResult) {
         final long verifiedBlockNumber = verificationResult.blockNumber();
-        final VerificationNotification notification = new VerificationNotification(
-                true,
-                null,
+        final VerifiedBlockEvent event = new VerifiedBlockEvent(
                 verifiedBlockNumber,
                 verificationResult.rootHash(),
                 verificationResult.block(),
                 verificationResult.source());
-        // @todo safe sending of notification should return a result.
-        //    If we were unable to send a notification, we should mark unhealthy
+        markRecentlyVerified(verifiedBlockNumber);
+        // @todo safe sending of the verified block should return a result.
+        //    If we were unable to send it, we should mark unhealthy
         //    once we have the updates to health plugin
         // Sent before the last verified block advances: when messaging has no room
         // for the block, this waits, and every later block waits in ordering.
-        outbox.send(notification);
-        markRecentlyVerified(verifiedBlockNumber);
+        outbox.send(event);
         // Note that the below CAS has an interaction with the `allSourcesRequireOrdering` config.
         // If that is set to `false`, it is possible that gaps can happen, because sources, other than publisher,
         // can supply a valid block, much higher than last verified. This concern is understood and accepted.

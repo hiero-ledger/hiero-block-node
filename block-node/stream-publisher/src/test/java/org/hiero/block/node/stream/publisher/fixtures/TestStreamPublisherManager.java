@@ -198,8 +198,8 @@ public class TestStreamPublisherManager implements StreamPublisherManager {
     }
 
     @Override
-    public void handleVerification(final VerificationNotification notification) {
-        throw new UnsupportedOperationException("implement handleVerification in test fixture if needed");
+    public void handleFailedVerification(final VerificationNotification notification) {
+        throw new UnsupportedOperationException("implement handleFailedVerification in test fixture if needed");
     }
 
     /// Handle a persisted notification.

@@ -508,7 +508,7 @@
           },
           "editorMode": "code",
           "expr": "sum (rate(blocknode_messaging_block_verification_notifications_total{environment=~\"$environment\", instance=~\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "verification",
+          "legendFormat": "verification-failures",
           "range": true,
           "refId": "A"
         },
@@ -566,6 +566,17 @@
           "legendFormat": "publisher-status",
           "range": true,
           "refId": "E"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "sum (rate(blocknode_messaging_verified_block_events_total{environment=~\"$environment\", instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "verified-blocks",
+          "range": true,
+          "refId": "G"
         }
       ],
       "title": "Notifications/s (fleet)",

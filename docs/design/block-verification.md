@@ -87,8 +87,13 @@ incoming data to the correct session.</dd>
 handler that holds the running sessions in two lanes under one limit and
 applies the eviction policy when an admission exceeds it.</dd>
 <dt><code>Verification Notification</code></dt><dd>A message sent to the
-internal messaging system that conveys the result of a verification session,
-including failure details when verification did not succeed.</dd>
+internal messaging system, on the block notification ring, when a verification
+session fails. It carries the failure details, the block number and the source,
+but no block data.</dd>
+<dt><code>Verified Block Event</code></dt><dd>A message sent to the internal
+messaging system, on the verified block ring, when a verification session
+succeeds. It carries the block number, the block root hash, the whole block and
+its source.</dd>
 <dt><code>Informational Failure</code></dt><dd>A failure reported for a block
 that was recently verified successfully. It signals that the failure is not a
 new integrity problem for the chain, since a verified copy of the block already
@@ -143,9 +148,11 @@ active publisher session. Sessions never change the buffer themselves.
 
 ### VerificationOutbox
 
-The one place the plugin sends its verification notifications from. The plugin
-and its sessions build their notifications and give them to the outbox, which
-sends them on the calling thread and logs and swallows a failure to send.
+The one place the plugin sends its verification results from. The plugin and
+its sessions build their results and give them to the outbox, which sends them
+on the calling thread and logs and swallows a failure to send. A success is sent
+as a verified block event on the verified block ring; a failure is sent as a
+verification notification on the block notification ring.
 
 ### CompletableVerificationSession
 
@@ -161,7 +168,7 @@ always end in the result handling stage.
 | 1     | `BlockHasher`           | block items, in batches  | a hashing result (block root hash plus block data and proofs) |
 | 2     | `BlockVerifier`         | the hashing result       | a verification result (verified block and its root hash)      |
 | 3     | `ResultOrderingManager` | the verification result  | the same result, released in order                            |
-| 4     | `SessionResultHandler`  | the result, or a failure | a verification notification to messaging                      |
+| 4     | `SessionResultHandler`  | the result, or a failure | a verified block, or a verification notification on failure   |
 
 ### VerificationDataProvider
 
@@ -180,7 +187,7 @@ type, and purges old dumps daily.
 ### Receiving Blocks
 
 The plugin is *source agnostic*: every block is verified by the same rules, and
-the source is only carried along in the result notification. There are two
+the source is only carried along in the result it sends. There are two
 sources today:
 
 - **Publisher**: blocks arrive as a stream of item batches. The publisher
@@ -247,13 +254,14 @@ stage skips the remaining work and goes straight to result handling.
    Which results wait is decided by `OrderingRules`, the rules the eviction
    policy applies as well, so the two always agree. Failures never pass through
    this stage; they are reported immediately.
-4. **Result handling.** The `SessionResultHandler` turns the outcome into a
-   verification notification and sends it to messaging through the outbox. On
-   success it then advances the last verified block and records the block in the
-   recently verified buffer. On failure it decides whether the failure is
-   informational, optionally dumps the bad block for diagnostics, and updates
-   metrics. Once this stage has returned, the session is complete, and the next
-   admission to the active sessions buffer clears it.
+4. **Result handling.** The `SessionResultHandler` reports the outcome to
+   messaging through the outbox. On success it records the block in the
+   recently verified buffer, sends it as a verified block event on the verified
+   block ring, and then advances the last verified block. On failure it decides
+   whether the failure is informational, sends a verification notification on
+   the block notification ring, optionally dumps the bad block for diagnostics,
+   and updates metrics. Once this stage has returned, the session is complete,
+   and the next admission to the active sessions buffer clears it.
 
 ### The Active Sessions Buffer
 
@@ -379,7 +387,9 @@ react accordingly based on informational status of a failure.
 There is one important interaction with persistence. If a recently verified
 block later *fails to persist*, the plugin removes it from the buffer. The
 block will inevitably be received and verified again, and a failure on that
-retry must be treated as a standard failure, not an informational one.
+retry must be treated as a standard failure, not an informational one. A block
+is added to the buffer before it is sent as a verified block, so a persistence
+failure that arrives before that send returns still finds the block to remove.
 
 ### Ordering of Successful Results
 
@@ -410,15 +420,17 @@ whichever stage produced it.
 
 ### Sending Results
 
-Every notification goes through the `VerificationOutbox` and is sent on the
-calling thread. A success is only ever sent from a session thread, before the
-session advances the last verified block, so when messaging has no room for a
-verified block the send waits, and every later block waits in the ordering
-stage of its session, held in the active sessions buffer. Failures,
-cancellations included, can also be sent from the threads that deliver blocks
-to the plugin (an evicted or superseded session reports on the thread that
-cancelled it); they travel on the notifications channel, whose sender never
-waits, so those threads are never held up by messaging.
+Every result goes through the `VerificationOutbox` and is sent on the calling
+thread. A success is a verified block event on the verified block ring. It is
+only ever sent from a session thread, after the block is recorded in the
+recently verified buffer and before the session advances the last verified
+block, so when the verified block ring has no room for it the send waits, and
+every later block waits in the ordering stage of its session, held in the active
+sessions buffer. Failures, cancellations included, are verification
+notifications and can also be sent from the threads that deliver blocks to the
+plugin (an evicted or superseded session reports on the thread that cancelled
+it); they travel on the block notification ring, whose sender never waits, so
+those threads are never held up by messaging.
 
 ### Failure Types
 
@@ -460,7 +472,8 @@ flowchart TD
     H -- failure --> RH
     PV -- failure --> RH
     O -- cancelled --> RH
-    RH --> N2[Verification notification to messaging]
+    RH -- success --> N2[Verified block to the verified block ring]
+    RH -- failure --> N3[Verification notification to the block notification ring]
 ```
 
 The session stages and what flows between them:
@@ -659,7 +672,7 @@ Owned by the result handling stage, the final stage of every session.
 
 #### `verification_blocks_verified`
 
-Increments when a success notification is sent, after ordering. This is the
+Increments when a verified block is sent, after ordering. This is the
 count of blocks the rest of the Block Node may safely consume.
 
 #### `verification_blocks_failed`
@@ -705,8 +718,8 @@ ends in a verification notification, and the plugin keeps running.
 - **Unexpected errors.** Any unexpected error, in a stage or in the plugin's
   own handling, is reported as `UNKNOWN_ERROR` and counted in the error metric.
   The plugin logs the details and continues.
-- **Notification send failure.** If sending a notification itself fails, the
-  failure is logged and the plugin carries on. It must never throw.
+- **Send failure.** If sending a verified block or a notification itself fails,
+  the failure is logged and the plugin carries on. It must never throw.
 - **Diagnostics.** When enabled, failing blocks are dumped to disk with a
   metadata sidecar, at most once per block and failure type, so a retried bad
   block cannot flood the disk. Dump failures are logged and never affect
@@ -715,14 +728,13 @@ ends in a verification notification, and the plugin keeps running.
 ## Acceptance Tests
 
 1. **Every block gets a result.** For any received block, from any source, a
-   verification notification is eventually sent: success or failure, never
-   silence.
+   verified block event or a verification notification is eventually sent:
+   success or failure, never silence.
 2. **Stage handoff.** A block that fails hashing never reaches proof
    verification; a block that fails proof verification never reaches ordering;
    in both cases the failure notification carries the correct failure type.
-3. **Ordered successes.** With ordering enabled, successful notifications are
-   emitted strictly in order of block number, even when sessions complete out
-   of order.
+3. **Ordered successes.** With ordering enabled, verified blocks are sent
+   strictly in order of block number, even when sessions complete out of order.
 4. **First ordered block.** Blocks below `firstOrderedBlock` report success
    immediately, and blocks at or above it wait their turn.
 5. **Source ordering setting.** With `allSourcesRequireOrdering` set to

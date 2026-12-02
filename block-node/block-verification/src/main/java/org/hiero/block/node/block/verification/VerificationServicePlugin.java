@@ -262,7 +262,7 @@ public final class VerificationServicePlugin implements BlockNodePlugin, BlockIt
             }
         } catch (final RuntimeException e) {
             LOGGER.log(INFO, "Failed to handle live block items in verification ", e);
-            final long blockNumber = blockItems != null ? blockItems.blockNumber() : -1L;
+            final long blockNumber = blockItems != null ? blockItems.blockNumber() : UNKNOWN_BLOCK_NUMBER;
             safeSendNotification(blockNumber, source, SessionFailureType.UNKNOWN_ERROR);
         }
     }
@@ -355,7 +355,7 @@ public final class VerificationServicePlugin implements BlockNodePlugin, BlockIt
     private void safeSendNotification(
             final long blockNumber, final BlockSource blockSource, final SessionFailureType sessionFailureType) {
         final VerificationNotification notification = new VerificationNotification(
-                false, FailureInfo.standard(sessionFailureType.asFailureType()), blockNumber, null, null, blockSource);
+                FailureInfo.standard(sessionFailureType.asFailureType()), blockNumber, blockSource);
         outbox.send(notification);
     }
 
