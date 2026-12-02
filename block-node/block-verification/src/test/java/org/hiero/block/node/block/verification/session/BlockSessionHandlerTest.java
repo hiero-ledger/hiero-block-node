@@ -41,6 +41,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /// Tests for the [BlockSessionHandler] together with the [ActiveSessionsBuffer] it
 /// admits sessions to.
@@ -105,6 +107,44 @@ class BlockSessionHandlerTest {
         toTest.processBlockItems(block.asBlockItems(), BlockSource.PUBLISHER);
         // Assert a session started
         assertThat(executor.wasAnyTaskSubmitted()).isTrue();
+    }
+
+    /// This test aims to assert that a whole block from a source that supplies
+    /// whole blocks gets a session of its own.
+    @ParameterizedTest
+    @EnumSource(
+            value = BlockSource.class,
+            names = {"BACKFILL", "CLOUD_STORAGE"})
+    @DisplayName("processBlockItems() starts a session for a whole block from a supported source")
+    void testStartsASessionForAWholeBlockFromASupportedSource(final BlockSource source) {
+        final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
+        toTest.processBlockItems(TestBlockBuilder.generateBlockWithNumber(0).asBlockItems(), source);
+        assertThat(executor.wasAnyTaskSubmitted()).isTrue();
+    }
+
+    /// This test aims to assert that items from a source the handler does not
+    /// support are discarded and no session is started. Any source added later
+    /// is covered here until the handler supports it.
+    @ParameterizedTest
+    @EnumSource(
+            value = BlockSource.class,
+            mode = EnumSource.Mode.EXCLUDE,
+            names = {"PUBLISHER", "BACKFILL", "CLOUD_STORAGE"})
+    @DisplayName("processBlockItems() ignores items from an unsupported source")
+    void testIgnoresItemsFromAnUnsupportedSource(final BlockSource source) {
+        final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
+        toTest.processBlockItems(TestBlockBuilder.generateBlockWithNumber(0).asBlockItems(), source);
+        assertThat(executor.wasAnyTaskSubmitted()).isFalse();
+    }
+
+    /// This test aims to assert that items without a source are discarded and no
+    /// session is started.
+    @Test
+    @DisplayName("processBlockItems() ignores items without a source")
+    void testIgnoresItemsWithoutASource() {
+        final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
+        toTest.processBlockItems(TestBlockBuilder.generateBlockWithNumber(0).asBlockItems(), null);
+        assertThat(executor.wasAnyTaskSubmitted()).isFalse();
     }
 
     /// Tests for the integration between the handler, its buffer and the production

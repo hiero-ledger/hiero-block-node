@@ -29,7 +29,6 @@ import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.BlockNodePlugin;
 import org.hiero.block.node.spi.ServiceBuilder;
 import org.hiero.block.node.spi.blockmessaging.ApplicationStateNotificationHandler;
-import org.hiero.block.node.spi.blockmessaging.BackfilledBlockNotification;
 import org.hiero.block.node.spi.blockmessaging.BlockItemHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockItems;
 import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
@@ -37,6 +36,7 @@ import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
 import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
+import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 
@@ -44,7 +44,7 @@ import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureI
 ///
 /// This plugin handles the verification of blocks received by any source.
 /// The plugin is an unvalidated block handler and listens for
-/// [BackfilledBlockNotification], this is one of the places data is received
+/// [UnvalidatedBlockNotification], this is one of the places data is received
 /// from. It is also a live items handler and listens for [BlockItems], another
 /// place data is received from. The plugin also listens for application state
 /// updates.
@@ -273,25 +273,27 @@ public final class VerificationServicePlugin implements BlockNodePlugin, BlockIt
     /// We will always receive a complete block, one per notification.
     /// We can safely wrap the block as [BlockItems] which is both the start
     /// and the end of the block. We then propagate the block to the session
-    /// handler. A notification with the [BlockSource#PUBLISHER] source is
-    /// dropped without any notification, since publisher blocks arrive only
-    /// on the live items ring buffer.
+    /// handler. Only the sources allowed on the unvalidated block ring buffer
+    /// are verified, a notification from any other source is dropped without
+    /// any notification.
     ///
-    /// @param notification the [BackfilledBlockNotification] received as an
+    /// @param notification the [UnvalidatedBlockNotification] received as an
     ///     event.
     @Override
-    public void handleBackfilled(final BackfilledBlockNotification notification) {
+    public void handleUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
         if (notification == null
                 || notification.blockNumber() < 0L
                 || notification.block() == null
                 || notification.block().blockItems() == null
-                || notification.block().blockItems().isEmpty()) {
-            LOGGER.log(INFO, "Received invalid backfill notification: {0}", notification);
-        } else if (notification.source() == BlockSource.PUBLISHER) {
+                || notification.block().blockItems().isEmpty()
+                || notification.source() == null) {
+            LOGGER.log(INFO, "Received invalid unvalidated block notification: {0}", notification);
+        } else if (!isAllowedOnUnvalidatedRing(notification.source())) {
             LOGGER.log(
                     WARNING,
-                    "Dropping backfilled block {0}: source PUBLISHER is only valid on the live items ring buffer",
-                    notification.blockNumber());
+                    "Rejected unvalidated block {0} with unsupported source {1}",
+                    notification.blockNumber(),
+                    notification.source());
         } else {
             final BlockSource source = notification.source();
             try {
@@ -299,10 +301,24 @@ public final class VerificationServicePlugin implements BlockNodePlugin, BlockIt
                         new BlockItems(notification.block().blockItems(), notification.blockNumber(), true, true);
                 validateAndProcess(blockItems, source);
             } catch (final RuntimeException e) {
-                LOGGER.log(INFO, "Failed to handle backfill notification in verification ", e);
+                LOGGER.log(INFO, "Failed to handle unvalidated block notification in verification ", e);
                 safeSendNotification(notification.blockNumber(), source, SessionFailureType.UNKNOWN_ERROR);
             }
         }
+    }
+
+    /// Whether blocks from the given source are accepted on the unvalidated
+    /// block ring buffer. This is separate from the sources the session handler
+    /// supports: here we only decide what this ring buffer lets through. A new
+    /// source must be added here explicitly before its blocks are verified.
+    ///
+    /// @param source the source of an unvalidated block
+    /// @return true if blocks from the source are accepted on this ring buffer
+    private static boolean isAllowedOnUnvalidatedRing(final BlockSource source) {
+        return switch (source) {
+            case BACKFILL, CLOUD_STORAGE -> true;
+            case null, default -> false;
+        };
     }
 
     /// {@inheritDoc}
