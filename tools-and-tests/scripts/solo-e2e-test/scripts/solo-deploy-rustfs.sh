@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Deploys RustFS via Helm into a Kubernetes namespace and creates the
-# cloud-storage-creds Secret used by cloud-storage-archive and
-# cloud-storage-expanded block node plugins.
+# cloud-storage-creds Secret used by the cloud-storage-archive,
+# cloud-storage-expanded and cloud-storage-download block node plugins.
 #
 # The RustFS chart has no bucket-creation hook, so buckets are created
 # post-startup via a one-shot Job running the aws-cli client, which works
@@ -82,6 +82,8 @@ kubectl create secret generic cloud-storage-creds \
   --from-literal=CLOUD_STORAGE_ARCHIVE_SECRET_KEY="${SECRET_KEY}" \
   --from-literal=CLOUD_STORAGE_EXPANDED_ACCESS_KEY="${ACCESS_KEY}" \
   --from-literal=CLOUD_STORAGE_EXPANDED_SECRET_KEY="${SECRET_KEY}" \
+  --from-literal=CLOUD_STORAGE_DOWNLOAD_ACCESS_KEY="${ACCESS_KEY}" \
+  --from-literal=CLOUD_STORAGE_DOWNLOAD_SECRET_KEY="${SECRET_KEY}" \
   --dry-run=client -o yaml | kubectl apply -f -
 
 # Build the aws-cli script that creates every requested bucket.

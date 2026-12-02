@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# CN upload download, one Tier 1 node blocked (cloud-storage-download design scenario 29)
+#
+# BN1 is cut off from the Consensus Nodes while BN2 keeps receiving. BN1's traffic to BN2
+# (backfill) and to RustFS stays open. CN1 fails over to the feeder BN3, so the bucket keeps
+# growing. Once BN1 is aheadThresholdBlocks behind, the plugin pulls from the bucket even
+# though BN2 has the blocks: there is no peer check.
+#
+# Backfill from BN2 races the plugin for the same blocks. Blocks backfill stores first are
+# counted as result="already_stored"; the race decides the split, so only "persisted" is
+# asserted.
+#
+# Backfill pulls about 7 blocks per 15 s scan, so BN1 stays only a few blocks behind during
+# the 180 s outage; the topology's threshold of 3 lets the plugin start between two scans.
+# BN3 is fed by backfill only and trails by up to a scan's worth of blocks, hence the
+# convergence tolerance of 10.
+#
+# Usage:
+#   task test:run TEST_FILE=tests/cn-upload-one-blocked.yaml TOPOLOGY=2cn-3bn-cn-upload
+
+name: cn-upload-one-blocked
+description: "One Tier 1 BN cut off from the CNs recovers from the CN upload bucket (scenario 29)"
+
+events:
+  - id: initial-status
+    type: network-status
+    description: "All three BNs and the MN up"
+    delay: 5
+
+  - id: initial-metrics
+    type: print-metrics
+    description: "Baseline metrics, including the cloud_download_blocks labels"
+    delay: 10
+    args:
+      target: all
+
+  - id: partition-bn1
+    type: inject-partition
+    description: "Cut BN1 off from both CNs; CN1 fails over to BN3"
+    delay: 60
+    args:
+      name: cn-to-bn1
+      source: { kind: network-node }
+      target: { kind: block-node, name: block-node-1 }
+
+  - id: outage-status
+    type: network-status
+    description: "BN1 falling behind, BN2 and BN3 current"
+    delay: 150
+
+  - id: clear-partition-bn1
+    type: clear-partition
+    description: "Reconnect BN1 to the CNs"
+    delay: 240
+    args:
+      name: cn-to-bn1
+
+  - id: final-status
+    type: network-status
+    description: "BN1 caught up"
+    delay: 330
+
+  - id: final-metrics
+    type: print-metrics
+    description: "Final metrics"
+    delay: 335
+    args:
+      target: all
+
+assertions:
+  - id: all-healthy
+    type: node-healthy
+    description: "Every BN running"
+    target: all
+
+  - id: bn1-pulled
+    type: metric-threshold
+    description: "BN1 persisted blocks from the bucket"
+    target: block-node-1
+    args:
+      metric: 'blocknode_cloud_download_blocks_total{result="persisted"}'
+      comparator: ">"
+      value: 0
+
+  - id: bn1-pull-logged
+    type: log-match
+    description: "BN1 logged a pull"
+    target: block-node-1
+    args:
+      grep: "Pulling blocks"
+      since_seconds: 600
+
+  - id: bn1-gap-free
+    type: blocks-contiguous
+    description: "BN1 holds one unbroken run of blocks from 0, across the outage"
+    target: block-node-1
+    args:
+      min_block: 0
+
+  - id: converged
+    type: blocks-converged
+    description: "BN1 back within 10 blocks of the others (BN3 trails by a backfill scan)"
+    args:
+      tolerance_blocks: 10
+
+  - id: bn1-no-errors
+    type: no-errors
+    description: "No verification or stream errors on BN1"
+    target: block-node-1
+    args:
+      max_verify_failed: 5
+
+  - id: bn2-no-errors
+    type: no-errors
+    description: "No verification or stream errors on BN2"
+    target: block-node-2
+    args:
+      max_verify_failed: 5

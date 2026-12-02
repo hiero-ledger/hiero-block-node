@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# NetworkChaos template - network partition between two pod groups.
+#
+# Filled at apply time by solo-test-runner.sh (inject-partition) via envsubst,
+# with the same variables as network-latency.yaml.tmpl; the delay and loss
+# variables are not used here.
+#
+# Only traffic between the selector and the target pods is dropped. A partition
+# from the CN pods to one BN pod leaves that BN's traffic to other BNs
+# (backfill) and to S3 open.
+#
+# Pod-label selectors:
+#   CN side  -> solo.hedera.com/type=network-node
+#   BN side  -> block-node.hiero.com/type=block-node
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: ${CHAOS_NAME}
+  namespace: chaos-mesh
+  labels:
+    solo-e2e-test/test-id: "${TEST_ID}"
+    solo-e2e-test/scenario-id: "${SCENARIO_ID}"
+    solo-e2e-test/managed-by: solo-test-runner
+spec:
+  action: partition
+  mode: all
+  direction: ${DIRECTION}
+  selector:
+    namespaces:
+      - ${TARGET_NAMESPACE}
+    labelSelectors:
+      ${SOURCE_LABEL_KEY}: ${SOURCE_LABEL_VALUE}
+${SOURCE_NAME_FILTER}
+  target:
+    mode: all
+    selector:
+      namespaces:
+        - ${TARGET_NAMESPACE}
+      labelSelectors:
+        ${TARGET_LABEL_KEY}: ${TARGET_LABEL_VALUE}
+${TARGET_NAME_FILTER}

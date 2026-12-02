@@ -534,6 +534,27 @@ function deploy_rustfs {
   end_task
 }
 
+# Deploy the CN upload mirror (cn-upload-mirror.sh) when the topology has a cn_upload
+# section. It copies the feeder BN's expanded bucket into the CN upload layout, standing in
+# for consensus nodes that do not upload blocks yet.
+function deploy_cn_upload_mirror {
+  local topology_file="${TOPOLOGIES_DIR}/${TOPOLOGY}.yaml"
+  local bucket prefix node_ids
+  bucket=$(yq '.cn_upload.bucket // ""' "${topology_file}" 2>/dev/null)
+  [[ -z "${bucket}" ]] && return 0
+  prefix=$(yq '.cn_upload.prefix // ""' "${topology_file}")
+  node_ids=$(yq '.cn_upload.node_ids // "0,1"' "${topology_file}")
+
+  start_task "Deploying CN upload mirror (%s -> %s/%s)" "${EXPANDED_BUCKET}" "${bucket}" "${prefix}"
+  "${SCRIPT_DIR}/cn-upload-mirror.sh" deploy \
+    --namespace "${NAMESPACE}" \
+    --source-bucket "${EXPANDED_BUCKET}" \
+    --target-bucket "${bucket}" \
+    --prefix "${prefix}" \
+    --node-ids "${node_ids}" || fail "ERROR: Failed to deploy the CN upload mirror" 1
+  end_task
+}
+
 function deploy_block_nodes {
   log_line ""
   log_line "Deploying Block Nodes"
@@ -672,6 +693,34 @@ function deploy_block_nodes {
       generate_s3_archive_overlay "${cloud_overlay}"
       overlay_args="${overlay_args} -f ${cloud_overlay}"
       log_line "  Enabling cloud-storage archive plugins on block-node-${i}"
+    fi
+
+    # Apply the cloud-storage-download overlay for BNs that have download.backend set. The
+    # bucket and prefix come from the topology's cn_upload section, the same values the
+    # CN upload mirror writes with, so the two cannot disagree.
+    local download_backend
+    download_backend=$(yq ".block_nodes[\"block-node-${i}\"].download.backend // \"\"" "${topology_file}" 2>/dev/null)
+    [[ "${download_backend}" == "null" ]] && download_backend=""
+    if [[ -n "${download_backend}" && "${download_backend}" != "rustfs" ]]; then
+      fail "ERROR: block-node-${i} has unknown download.backend: '${download_backend}' -- only 'rustfs' is supported" 1
+    fi
+    if [[ "${download_backend}" == "rustfs" ]]; then
+      if [[ -z "${plugin_profile}" ]] || ! grep -q "cloud-storage-download" "${plugin_profile_file}"; then
+        fail "ERROR: block-node-${i} has download.backend: ${download_backend} but plugin profile '${plugin_profile:-<unset>}' does not enable cloud-storage-download -- use a plugin profile (e.g. cn-download, all) that includes it" 1
+      fi
+      local download_bucket download_prefix download_threshold download_poll_ms
+      download_bucket=$(yq '.cn_upload.bucket // ""' "${topology_file}")
+      download_prefix=$(yq '.cn_upload.prefix // ""' "${topology_file}")
+      download_threshold=$(yq ".block_nodes[\"block-node-${i}\"].download.threshold // \"\"" "${topology_file}")
+      download_poll_ms=$(yq ".block_nodes[\"block-node-${i}\"].download.poll_interval_ms // \"\"" "${topology_file}")
+      if [[ -z "${download_bucket}" || -z "${download_threshold}" || -z "${download_poll_ms}" ]]; then
+        fail "ERROR: block-node-${i} has download.backend set but cn_upload.bucket, download.threshold or download.poll_interval_ms is missing" 1
+      fi
+      local download_overlay="${overlay_dir}/bn-block-node-${i}-cloud-download.yaml"
+      generate_s3_download_overlay "${download_overlay}" "${download_bucket}" "${download_prefix}" \
+        "${download_threshold}" "${download_poll_ms}"
+      overlay_args="${overlay_args} -f ${download_overlay}"
+      log_line "  Enabling cloud-storage download on block-node-${i}"
     fi
 
     start_task "Deploying Block Node ${i}"
@@ -1145,6 +1194,7 @@ function main {
   # Consensus Nodes. In rsa-wrb mode the Block Node's roster-bootstrap-rsa plugin
   # polls the Mirror Node indefinitely, so it tolerates the MN starting later.
   deploy_block_nodes
+  deploy_cn_upload_mirror
   deploy_consensus_nodes
   apply_cn_block_nodes_configs
   deploy_mirror_node

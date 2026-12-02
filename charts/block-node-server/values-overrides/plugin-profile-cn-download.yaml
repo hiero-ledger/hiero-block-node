@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Plugin profile for a Tier 1 node that recovers missing blocks from the bucket the Consensus
+# Nodes upload blocks to: the chart-default plugin set (lfh) plus cloud-storage-download.
+# The plugin stays idle until its cloud.storage.download.* bucket settings are given.
+plugins:
+  names: "backfill,block-access-service,block-verification,blocks-file-historic,blocks-file-recent,cloud-storage-download,facility-app-state,facility-messaging,health,roster-bootstrap-rsa,roster-bootstrap-tss,server-status,stream-publisher,stream-subscriber"

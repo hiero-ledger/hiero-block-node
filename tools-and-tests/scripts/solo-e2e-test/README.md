@@ -527,6 +527,7 @@ Topologies define network configuration. Located in `./topologies/`.
 | `2cn-2bn-backfill`              | 2  | 2  | 1  |   0   |    0     | Backfill testing, BN recovery after data loss                           |
 | `2cn-2bn-archive`               | 2  | 2  | 1  |   0   |    0     | RFH-profile BN archiving to RustFS via backfill                         |
 | `2cn-3bn-plugin-profiles`       | 2  | 3  | 1  |   0   |    0     | BN plugin profiles: lfh, minimal, all                                   |
+| `2cn-3bn-cn-upload`             | 2  | 3  | 1  |   0   |    0     | Tier 1 BNs recover missed blocks from a CN upload bucket (RustFS)       |
 | `7cn-3bn-distributed`           | 7  | 3  | 1  |   0   |    0     | Distributed streaming, grouped CN->BN with backfill                     |
 | `single-wrb-rsa`                | 1  | 1  | 1  |   0   |    0     | WRB (wrapped record blocks) verified via RSA roster                     |
 | `3cn-2bn-wrb-rsa`               | 3  | 2  | 1  |   0   |    0     | WRB fan-out verified via RSA roster                                     |
@@ -755,6 +756,10 @@ task test:validate TEST_FILE=tests/basic-load.yaml
 | `tests/full-history-backfill.yaml`        | BN backfills history while ingesting live blocks                                          |
 | `tests/archive-backfill.yaml`             | RFH cloud-only loop, archiving with node replacement                                      |
 | `tests/plugin-profiles.yaml`              | lfh / minimal / all plugin profiles                                                       |
+| `tests/cn-upload-one-blocked.yaml`        | One Tier 1 BN cut off from the CNs recovers from the CN upload bucket                     |
+| `tests/cn-upload-all-blocked.yaml`        | Every Tier 1 BN cut off past the CN buffer recovers from the CN upload bucket             |
+| `tests/cn-upload-roster-change.yaml`      | Scenario 34, not automatable yet: CN node add fails on a TSS network, see the file header |
+| `tests/cn-upload-latency.yaml`            | Probe block of a bucket pull persisted within 30 s, clean and with BN-to-RustFS latency   |
 | `tests/rsa-roster-verification.yaml`      | Blocks verified via the RSA roster (WRB topologies)                                       |
 | `tests/tss-block-proofs.yaml`             | TSS block proofs match one TSS library era (Schnorr then WRAPS, or the Nova layout)       |
 | `tests/wrb-core-validation.yaml`          | WRB core validation - wrapping and serving without Mirror Nodes                           |
@@ -814,14 +819,19 @@ assertions:                      # Validations to run after all events
 | `deploy-block-node`        | Deploy new Block Node                                                                           | `name`, `backfill_sources`, `greedy`, `chart_version`, `archive_backend`, `plugin_profile`        |
 | `archive-files-exist`      | Count objects in an S3 bucket                                                                   | `bucket`, `min_files`, `min_increase`, `record_baseline`                                          |
 | `reconfigure-cn-streaming` | Update CN block-nodes.json                                                                      | `consensus_node`, `block_nodes`                                                                   |
+| `consensus-node-add`       | Add a CN (roster change, CNs restart); Nova WRAPS CNs only; fails on TSS networks for now       | `version`, `local_build_path`, `block_node_mapping`                                               |
 | `inject-latency`           | Apply a NetworkChaos rule                                                                       | `name`, `source.kind`, `target.kind`, `latency`, `jitter`, `correlation`, `bidirectional`, `loss` |
 | `clear-latency`            | Remove a NetworkChaos rule                                                                      | `name`                                                                                            |
+| `inject-partition`         | Drop all traffic between source and target pods (NetworkChaos partition), wait until injected   | `name`, `source.kind`, `source.name`, `target.kind`, `target.name`, `bidirectional`               |
+| `clear-partition`          | Remove a partition                                                                              | `name`                                                                                            |
 
 ### Assertion Types
 
 |            Type            |                           Description                            |                         Arguments                          |
 |----------------------------|------------------------------------------------------------------|------------------------------------------------------------|
 | `block-available`          | Verify BN has blocks in range                                    | `min_block`, `max_block_gte`                               |
+| `blocks-contiguous`        | Verify BN holds one unbroken run of blocks from `min_block`      | `target`, `min_block`                                      |
+| `cn-log-match`             | Fixed string in a CN's `block-node-comms.log`, recent lines only | `target` (e.g. `network-node1`), `grep`, `since_seconds`   |
 | `node-healthy`             | Verify pod is Running                                            | `target`                                                   |
 | `no-errors`                | Verify no verification errors                                    | `target`, `max_verify_failed`                              |
 | `blocks-increasing`        | Verify blocks are actively flowing                               | `wait_seconds`, `max_attempts`                             |
@@ -1056,6 +1066,7 @@ Tests are validated against topologies before execution. The matrix defines whic
 | `2cn-2bn-backfill`        | `full-history-backfill`                                            |
 | `2cn-2bn-archive`         | `archive-backfill`                                                 |
 | `2cn-3bn-plugin-profiles` | `plugin-profiles`                                                  |
+| `2cn-3bn-cn-upload`       | `cn-upload-one-blocked`, `cn-upload-all-blocked` (not on tag runs) |
 | `7cn-3bn-distributed`     | `smoke-test`                                                       |
 | `single-wrb-rsa`          | `smoke-test`, `rsa-roster-verification`                            |
 | `3cn-2bn-wrb-rsa`         | `smoke-test`, `rsa-roster-verification`                            |

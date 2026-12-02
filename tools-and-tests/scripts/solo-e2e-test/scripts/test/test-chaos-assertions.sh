@@ -179,6 +179,81 @@ else
 fi
 
 # ----------------------------------------------------------------------------
+echo "[6] select_metric: bare names and label selectors"
+metrics_text='# HELP blocknode_cloud_download_blocks_total Blocks of a pull range
+blocknode_cloud_download_blocks_total{result="already_stored"} 4.0
+blocknode_cloud_download_blocks_total{node="bn",result="persisted"} 7.0
+blocknode_cloud_download_blocks_total_extra{result="persisted"} 99
+blocknode_publisher_open_connections 3'
+for tc in 'blocknode_publisher_open_connections|3' \
+          'blocknode_cloud_download_blocks_total|4.0' \
+          'blocknode_cloud_download_blocks_total{result="persisted"}|7.0' \
+          'blocknode_cloud_download_blocks_total{result="persisted",node="bn"}|7.0' \
+          'blocknode_cloud_download_blocks_total{result="not_present"}|' \
+          'blocknode_cloud_download_blocks|'; do
+    selector="${tc%|*}"; want="${tc##*|}"
+    got=$(select_metric "${selector}" <<< "${metrics_text}")
+    if [[ "${got}" == "${want}" ]]; then
+        pass "select_metric '${selector}' => '${want}'"
+    else
+        fail "select_metric '${selector}' => expected '${want}', got '${got}'"
+    fi
+done
+
+# ----------------------------------------------------------------------------
+echo "[7] check_contiguous_ranges: one range from min_block passes, a hole fails"
+for tc in '{"availableRanges":[{"rangeStart":"0","rangeEnd":"250"}]}|0|ok' \
+          '{"availableRanges":[{"rangeStart":"0","rangeEnd":"100"},{"rangeStart":"120","rangeEnd":"250"}]}|0|fail' \
+          '{"availableRanges":[{"rangeStart":"40","rangeEnd":"250"}]}|10|fail' \
+          '{"availableRanges":[]}|0|fail' \
+          '|0|fail'; do
+    IFS='|' read -r json min want <<< "${tc}"
+    if check_contiguous_ranges "${min}" <<< "${json}" > /dev/null 2>&1; then got=ok; else got=fail; fi
+    if [[ "${got}" == "${want}" ]]; then
+        pass "check_contiguous_ranges min=${min} ${json:-<empty>} => ${want}"
+    else
+        fail "check_contiguous_ranges min=${min} ${json:-<empty>} => expected ${want}, got ${got}"
+    fi
+done
+
+# ----------------------------------------------------------------------------
+echo "[8] assert_cn_log_match: only lines newer than since_seconds count"
+old_ts=$(utc_seconds_ago 600)
+new_ts=$(utc_seconds_ago 30)
+function fetch_cn_comms_log {
+    printf '%s.001 INFO Selected new block node for streaming: block-node-1 (wantedBlock: 10)\n' "${old_ts}"
+    printf '%s.002 INFO Selected new block node for streaming: block-node-3 (wantedBlock: 90)\n' "${new_ts}"
+}
+for tc in 'streaming: block-node-3|120|ok' \
+          'streaming: block-node-1|120|fail' \
+          'streaming: block-node-1|900|ok'; do
+    IFS='|' read -r pattern since want <<< "${tc}"
+    if assert_cn_log_match network-node1 "${pattern}" "${since}" > /dev/null; then got=ok; else got=fail; fi
+    if [[ "${got}" == "${want}" ]]; then
+        pass "assert_cn_log_match '${pattern}' since ${since}s => ${want}"
+    else
+        fail "assert_cn_log_match '${pattern}' since ${since}s => expected ${want}, got ${got}"
+    fi
+done
+
+# A BSD date (macOS) rejects -d and takes the epoch with -r; this stub behaves like one.
+function date {
+    case "$*" in
+        *-d*) return 1 ;;
+        *-r*) command date -u -d "@${3}" "${4}" ;;
+        *) command date "$@" ;;
+    esac
+}
+bsd_ts=$(utc_seconds_ago 30)
+unset -f date
+gnu_ts=$(utc_seconds_ago 30)
+if [[ -n "${bsd_ts}" && "${bsd_ts:0:16}" == "${gnu_ts:0:16}" ]]; then
+    pass "utc_seconds_ago falls back to BSD date -r (${bsd_ts})"
+else
+    fail "utc_seconds_ago falls back to BSD date -r: expected '${gnu_ts}', got '${bsd_ts}'"
+fi
+
+# ----------------------------------------------------------------------------
 echo
 echo "RESULT: ${passed} passed, ${failed} failed"
 [[ $failed -eq 0 ]]

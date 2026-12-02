@@ -204,6 +204,25 @@ Local File History - stores all blocks on local persistent volumes (same as defa
 * `stream-publisher`
 * `stream-subscriber`
 
+##### plugin-profile-cn-download.yaml
+
+Local File History plus recovery of missing blocks from the bucket the Consensus Nodes upload
+blocks to. The `cloud-storage-download` plugin stays idle until its bucket settings are given.
+* `backfill`
+* `block-access-service`
+* `block-verification`
+* `blocks-file-historic`
+* `blocks-file-recent`
+* `cloud-storage-download`
+* `facility-app-state`
+* `facility-messaging`
+* `health`
+* `roster-bootstrap-rsa`
+* `roster-bootstrap-tss`
+* `server-status`
+* `stream-publisher`
+* `stream-subscriber`
+
 ##### plugin-profile-rfh.yaml
 
 Remote File History - stores blocks in S3-compatible storage. No local block-storage plugins,

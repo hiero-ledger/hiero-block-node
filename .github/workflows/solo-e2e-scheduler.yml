@@ -205,6 +205,14 @@ jobs:
               ;;
           esac
 
+          # The cloud-storage-download suites run on the scheduled and manual full matrix only, not on
+          # tag pushes (which reuse the weekend matrix), until they have passed a few scheduled runs.
+          # Both run on one deployment: a second matrix entry for the same topology would cancel the
+          # first through solo-e2e-test.yml's concurrency group.
+          if [[ "${{ github.event_name }}" != "push" && ( "${RUN_TYPE}" == "weekend" || "${RUN_TYPE}" == "rc" ) ]]; then
+            MATRIX=$(echo "${MATRIX}" | jq -c '. + [{"topology":"2cn-3bn-cn-upload","tests":"cn-upload-one-blocked,cn-upload-all-blocked"}]')
+          fi
+
           # Compact JSON for output
           MATRIX_JSON=$(echo "${MATRIX}" | jq -c '.')
           echo "matrix=${MATRIX_JSON}" >> "$GITHUB_OUTPUT"

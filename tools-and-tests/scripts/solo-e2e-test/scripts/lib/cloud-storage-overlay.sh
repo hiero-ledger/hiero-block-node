@@ -34,3 +34,23 @@ blockNode:
 EOF
   echo "Generated cloud archive overlay (endpoint: http://${s3_service}:9000)"
 }
+
+# Generate a cloud-storage-download overlay pointing to the CN upload bucket on the
+# in-namespace RustFS service. Does NOT set plugins.names, like the archive overlay.
+# Requires NAMESPACE to be set by the caller.
+function generate_s3_download_overlay {
+  local output_file="$1" bucket="$2" prefix="$3" threshold="$4" poll_interval_ms="$5"
+  local s3_service="rustfs-svc.${NAMESPACE}.svc.cluster.local"
+  cat > "${output_file}" << EOF
+blockNode:
+  secretRef: "cloud-storage-creds"
+  config:
+    CLOUD_STORAGE_DOWNLOAD_ENDPOINT_URL: "http://${s3_service}:9000"
+    CLOUD_STORAGE_DOWNLOAD_REGION_NAME: "us-east-1"
+    CLOUD_STORAGE_DOWNLOAD_BUCKET_NAME: "${bucket}"
+    CLOUD_STORAGE_DOWNLOAD_OBJECT_KEY_PREFIX: "${prefix}"
+    CLOUD_STORAGE_DOWNLOAD_AHEAD_THRESHOLD_BLOCKS: "${threshold}"
+    CLOUD_STORAGE_DOWNLOAD_POLL_INTERVAL_MS: "${poll_interval_ms}"
+EOF
+  echo "Generated cloud download overlay (bucket: ${bucket}, prefix: ${prefix})"
+}

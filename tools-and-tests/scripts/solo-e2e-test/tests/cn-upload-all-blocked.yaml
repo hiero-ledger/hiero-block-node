@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# CN upload download, every Tier 1 node blocked (cloud-storage-download design scenarios 30
+# to 33)
+#
+# 30: BN1 and BN2 are both cut off from the Consensus Nodes. Both CNs fail over to the feeder
+#     BN3, which keeps acknowledging, so the CNs drop the acknowledged blocks from their
+#     buffers: once the partition clears, no CN and no Tier 1 peer holds the missing blocks,
+#     only the bucket does (a CN retains only blockStream.buffer.ackedBlocksToRetain = 10
+#     acknowledged blocks). Both Tier 1 nodes must recover from it. Until they are back
+#     within that buffer the CNs reject them ("block out of range") and keep streaming to
+#     BN3; the switch back took 2 to 2.5 minutes in local runs, so the final checks run
+#     about 210 s after the partition clears.
+# 31: the CN upload mirror is paused for most of the outage, so the bucket falls behind as
+#     well. Resuming it shortly before the partition clears makes the Tier 1 nodes pull a long
+#     range while the CNs are reachable again; no stream may end with an error. The CN does
+#     not resume streaming in the middle of that pull: it rejects the node until it is back
+#     within the CN buffer, so a block of the pull range arriving by another path
+#     (result="already_stored") is not asserted here; that race is covered by the plugin's
+#     unit tests.
+# 32: the CNs acknowledge past the pulled range: after the clear each CN selects its Tier 1
+#     node again ("Selected new block node for streaming: block-node-N (wantedBlock: W)"),
+#     which it only does once that node reports it holds every block below W. The CN logs
+#     this to output/block-node-comms.log in its pod, read by cn-log-match.
+# 33: downstream is unchanged: the Mirror Node keeps importing from BN1 and catches up. Only
+#     BN1 and BN2 have cloud.storage.download settings; the Mirror Node never sees the bucket.
+#
+# Timing: Solo closes a block about every 2 s. The 250 s outage leaves BN1 and BN2 about 125
+# blocks behind, far past the topology's threshold of 3, and the mirror pause holds back
+# about 100 blocks for one pull. BN3 is fed by backfill only and trails by up to a scan's
+# worth of blocks, hence the convergence tolerance of 10.
+#
+# Usage:
+#   task test:run TEST_FILE=tests/cn-upload-all-blocked.yaml TOPOLOGY=2cn-3bn-cn-upload
+
+name: cn-upload-all-blocked
+description: "All Tier 1 BNs cut off past the CN buffer recover from the CN upload bucket (scenarios 30 to 33)"
+
+events:
+  - id: initial-status
+    type: network-status
+    description: "All three BNs and the MN up"
+    delay: 5
+
+  - id: initial-metrics
+    type: print-metrics
+    description: "Baseline metrics, including the cloud_download_blocks labels"
+    delay: 10
+    args:
+      target: all
+
+  - id: partition-bn1
+    type: inject-partition
+    description: "Cut BN1 off from both CNs"
+    delay: 60
+    args:
+      name: cn-to-bn1
+      source: { kind: network-node }
+      target: { kind: block-node, name: block-node-1 }
+
+  - id: partition-bn2
+    type: inject-partition
+    description: "Cut BN2 off from both CNs; both CNs now stream to BN3"
+    delay: 62
+    args:
+      name: cn-to-bn2
+      source: { kind: network-node }
+      target: { kind: block-node, name: block-node-2 }
+
+  - id: pause-upload
+    type: command
+    description: "Stop the CN upload mirror, so the bucket falls behind too"
+    delay: 90
+    args:
+      script: '"${SCRIPT_DIR}/cn-upload-mirror.sh" pause --namespace "${NAMESPACE}"'
+
+  - id: outage-status
+    type: network-status
+    description: "BN1 and BN2 falling behind, BN3 current"
+    delay: 200
+
+  - id: resume-upload
+    type: command
+    description: "Resume the mirror; the bucket jumps ahead and the Tier 1 nodes start a long pull"
+    delay: 290
+    args:
+      script: '"${SCRIPT_DIR}/cn-upload-mirror.sh" resume --namespace "${NAMESPACE}"'
+
+  - id: clear-partition-bn1
+    type: clear-partition
+    description: "Reconnect BN1 while it pulls"
+    delay: 310
+    args:
+      name: cn-to-bn1
+
+  - id: clear-partition-bn2
+    type: clear-partition
+    description: "Reconnect BN2 while it pulls"
+    delay: 312
+    args:
+      name: cn-to-bn2
+
+  - id: final-status
+    type: network-status
+    description: "BN1 and BN2 caught up and the CNs back on them"
+    delay: 520
+
+  - id: final-metrics
+    type: print-metrics
+    description: "Final metrics"
+    delay: 525
+    args:
+      target: all
+
+assertions:
+  - id: all-healthy
+    type: node-healthy
+    description: "Every BN running"
+    target: all
+
+  # 30: with both cut off, neither can backfill the gap from the other.
+  - id: bn1-pulled
+    type: metric-threshold
+    description: "BN1 persisted blocks from the bucket"
+    target: block-node-1
+    args:
+      metric: 'blocknode_cloud_download_blocks_total{result="persisted"}'
+      comparator: ">"
+      value: 0
+
+  - id: bn2-pulled
+    type: metric-threshold
+    description: "BN2 persisted blocks from the bucket"
+    target: block-node-2
+    args:
+      metric: 'blocknode_cloud_download_blocks_total{result="persisted"}'
+      comparator: ">"
+      value: 0
+
+  - id: bn1-gap-free
+    type: blocks-contiguous
+    description: "BN1 holds one unbroken run of blocks from 0, across the outage"
+    target: block-node-1
+    args:
+      min_block: 0
+
+  - id: bn2-gap-free
+    type: blocks-contiguous
+    description: "BN2 holds one unbroken run of blocks from 0, across the outage"
+    target: block-node-2
+    args:
+      min_block: 0
+
+  - id: converged
+    type: blocks-converged
+    description: "BN1 and BN2 back within 10 blocks of BN3 (BN3 trails by a backfill scan)"
+    args:
+      tolerance_blocks: 10
+
+  # 32: each CN streams to its Tier 1 node again. The window counts back from when the
+  # assertion runs (from t=525 on), not from the clear (t=310); the CN switches back 2 to
+  # 2.5 min after the clear (t=430 to 460), so a 200 s window misses it once the earlier
+  # assertions take more than about 100 s. 400 s starts the window after the partition
+  # (t=60), and a partitioned node is never selected, so the only match is the switch back.
+  - id: cn1-back-on-bn1
+    type: cn-log-match
+    description: "CN1 selected BN1 again after the clear"
+    target: network-node1
+    args:
+      grep: "Selected new block node for streaming: block-node-1"
+      since_seconds: 400
+
+  - id: cn2-back-on-bn2
+    type: cn-log-match
+    description: "CN2 selected BN2 again after the clear"
+    target: network-node2
+    args:
+      grep: "Selected new block node for streaming: block-node-2"
+      since_seconds: 400
+
+  # 31: no stream ended with an error (no-errors checks publisher_stream_errors as well as
+  # verification).
+  - id: bn1-no-errors
+    type: no-errors
+    description: "No verification or stream errors on BN1"
+    target: block-node-1
+    args:
+      max_verify_failed: 5
+
+  - id: bn2-no-errors
+    type: no-errors
+    description: "No verification or stream errors on BN2"
+    target: block-node-2
+    args:
+      max_verify_failed: 5
+
+  # 33: downstream unchanged.
+  - id: mirror-increasing
+    type: mirror-blocks-increasing
+    description: "The Mirror Node keeps importing from BN1"
+    args:
+      wait_seconds: 30
+      max_attempts: 3
+
+  - id: mirror-caught-up
+    type: mirror-lag
+    description: "The Mirror Node caught up with BN1"
+    args:
+      max_blocks_behind: 30

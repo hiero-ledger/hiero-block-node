@@ -95,6 +95,45 @@ for topology_file in "${TOPOLOGIES_DIR}"/*.yaml; do
     esac
 done
 
+echo "[5] a BN with download.backend has the plugin and a bucket RustFS creates"
+# The deploy script fails on the first two at deploy time; this catches them without a cluster.
+# The third, a cn_upload bucket missing from s3_nodes, would only show as a plugin polling a
+# bucket that does not exist.
+PROFILES_DIR="${SCRIPT_DIR}/../../../../../charts/block-node-server/values-overrides"
+for topology_file in "${TOPOLOGIES_DIR}"/*.yaml; do
+    name=$(basename "${topology_file}")
+    bucket=$(yq '.cn_upload.bucket // ""' "${topology_file}")
+    for bn in $(yq '.block_nodes // {} | to_entries | .[] | select(.value.download.backend) | .key' "${topology_file}"); do
+        profile=$(yq ".block_nodes[\"${bn}\"].plugin_profile // \"\"" "${topology_file}")
+        if grep -q "cloud-storage-download" "${PROFILES_DIR}/plugin-profile-${profile}.yaml" 2>/dev/null; then
+            pass "${name} ${bn} profile '${profile}' has cloud-storage-download"
+        else
+            fail "${name} ${bn} profile '${profile}' lacks cloud-storage-download"
+        fi
+        if [[ -n "${bucket}" ]] \
+            && [[ $(yq "[.s3_nodes[].buckets[]] | contains([\"${bucket}\"])" "${topology_file}") == "true" ]]; then
+            pass "${name} ${bn} cn_upload bucket '${bucket}' is created by s3_nodes"
+        else
+            fail "${name} ${bn} cn_upload.bucket '${bucket}' missing or not in s3_nodes buckets"
+        fi
+    done
+done
+
+echo "[6] generate_s3_download_overlay writes the bucket settings"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/../lib/cloud-storage-overlay.sh"
+NAMESPACE=ns generate_s3_download_overlay "${fixture_dir}/download.yaml" cn-upload solo-e2e 10 5000 > /dev/null
+got=$(yq '.blockNode.secretRef + " " + (.blockNode.config | [.CLOUD_STORAGE_DOWNLOAD_ENDPOINT_URL,
+    .CLOUD_STORAGE_DOWNLOAD_BUCKET_NAME, .CLOUD_STORAGE_DOWNLOAD_OBJECT_KEY_PREFIX,
+    .CLOUD_STORAGE_DOWNLOAD_AHEAD_THRESHOLD_BLOCKS, .CLOUD_STORAGE_DOWNLOAD_POLL_INTERVAL_MS] | join(" "))' \
+    "${fixture_dir}/download.yaml" 2>&1)
+want="cloud-storage-creds http://rustfs-svc.ns.svc.cluster.local:9000 cn-upload solo-e2e 10 5000"
+if [[ "${got}" == "${want}" ]]; then
+    pass "download overlay values"
+else
+    fail "download overlay: expected '${want}', got '${got}'"
+fi
+
 echo
 echo "RESULT: ${passed} passed, ${failed} failed"
 [[ $failed -eq 0 ]]

@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# CN upload download across a roster change (cloud-storage-download design scenario 34)
+#
+# BN1 and BN2 are cut off from the Consensus Nodes, as in cn-upload-all-blocked. During the
+# outage a third consensus node joins the network (`solo consensus node add`: new gossip and
+# TLS keys, NodeCreate transaction, freeze and upgrade, so every CN restarts). The CN upload
+# mirror starts a folder for the new node ID. After the partition clears, BN1 and BN2 recover
+# the outage from the bucket, across the roster change, and the blocks they persist from it
+# must verify: the plugin persists only blocks that pass verification, so persisted > 0 with
+# no verification errors and no gap is the check. The rotation reaches the block nodes as
+# LedgerIdPublication transactions; the verification plugin, not the download plugin, holds
+# the keys.
+#
+# Not automatable yet, kept out of CI: on CN v0.79.2 with TSS on, `solo consensus node add`
+# freezes and upgrades the network, but the existing CNs come back on the old roster, so the
+# new node3 (node ID 2) cannot find its own certificate in the active roster and exits at
+# startup with KEY_LOADING_FAILED ("No certificate found for nodeId 2 [purpose = AGREEMENT ]").
+# The consensus-node-add event fails and no roster change happens, so a passing run of the
+# assertions below does not cover the scenario. Until Solo can add a node to a TSS network,
+# the download side of the scenario rests on the plugin's unit tests for a roster update
+# (a new node folder becomes eligible) and on PreviewNet.
+#
+# Intended setup, once node add works:
+# - the new node is node3 with node ID 2 (Solo numbers node IDs from 0 in alias order);
+# - the new CN streams to the feeder BN3 only (block_node_mapping "3=1"), so it does not
+#   depend on the partitioned Tier 1 nodes.
+#
+# The node add takes several minutes; events after it run as soon as it returns, since
+# their delays have passed by then.
+#
+# Usage:
+#   task test:run TEST_FILE=tests/cn-upload-roster-change.yaml TOPOLOGY=2cn-3bn-cn-upload CN_VERSION=<release tag>
+
+name: cn-upload-roster-change
+description: "Tier 1 BNs recover from the CN upload bucket across a CN roster change during the outage (scenario 34)"
+
+# Added by the consensus-node-add event; declared so the runner accepts it as a target.
+dynamic_targets:
+  - network-node3
+
+events:
+  - id: initial-status
+    type: network-status
+    description: "All three BNs and the MN up"
+    delay: 5
+
+  - id: partition-bn1
+    type: inject-partition
+    description: "Cut BN1 off from the CNs"
+    delay: 60
+    args:
+      name: cn-to-bn1
+      source: { kind: network-node }
+      target: { kind: block-node, name: block-node-1 }
+
+  - id: partition-bn2
+    type: inject-partition
+    description: "Cut BN2 off from the CNs; both CNs stream to BN3"
+    delay: 62
+    args:
+      name: cn-to-bn2
+      source: { kind: network-node }
+      target: { kind: block-node, name: block-node-2 }
+
+  - id: add-consensus-node
+    type: consensus-node-add
+    description: "Roster change during the outage: node3 joins, streaming to BN3"
+    delay: 90
+    args:
+      block_node_mapping: "3=1"
+
+  - id: mirror-new-node
+    type: command
+    description: "Start the CN upload folder for the new node ID 2"
+    delay: 95
+    args:
+      script: '"${SCRIPT_DIR}/cn-upload-mirror.sh" add-node 2 --namespace "${NAMESPACE}"'
+
+  - id: post-change-status
+    type: network-status
+    description: "Network after the roster change, Tier 1 nodes still cut off"
+    delay: 100
+
+  - id: outage-after-change
+    type: sleep
+    description: "Let blocks under the new roster reach the bucket"
+    delay: 105
+    args:
+      seconds: 120
+
+  - id: clear-partition-bn1
+    type: clear-partition
+    description: "Reconnect BN1"
+    delay: 110
+    args:
+      name: cn-to-bn1
+
+  - id: clear-partition-bn2
+    type: clear-partition
+    description: "Reconnect BN2"
+    delay: 112
+    args:
+      name: cn-to-bn2
+
+  - id: recovery-wait
+    type: sleep
+    description: "BN1 and BN2 recover from the bucket and the CNs switch back to them"
+    delay: 115
+    args:
+      seconds: 210
+
+  # The bucket and prefix are the ones topologies/2cn-3bn-cn-upload.yaml sets in cn_upload.
+  - id: new-node-folder
+    type: command
+    description: "The CN upload bucket has a folder for the new node ID 2"
+    delay: 120
+    args:
+      script: >-
+        kctl exec -n "${NAMESPACE}" deploy/cn-upload-mirror --
+        sh -c 'aws s3 ls --recursive s3://cn-upload/solo-e2e/2/block/ | grep blk.zstd > /dev/null'
+
+  - id: final-status
+    type: network-status
+    description: "BN1 and BN2 caught up"
+    delay: 125
+
+  - id: final-metrics
+    type: print-metrics
+    description: "Final metrics"
+    delay: 130
+    args:
+      target: all
+
+assertions:
+  - id: all-healthy
+    type: node-healthy
+    description: "Every BN running"
+    target: all
+
+  - id: bn1-pulled
+    type: metric-threshold
+    description: "BN1 persisted blocks from the bucket"
+    target: block-node-1
+    args:
+      metric: 'blocknode_cloud_download_blocks_total{result="persisted"}'
+      comparator: ">"
+      value: 0
+
+  - id: bn2-pulled
+    type: metric-threshold
+    description: "BN2 persisted blocks from the bucket"
+    target: block-node-2
+    args:
+      metric: 'blocknode_cloud_download_blocks_total{result="persisted"}'
+      comparator: ">"
+      value: 0
+
+  - id: bn1-gap-free
+    type: blocks-contiguous
+    description: "BN1 holds one unbroken run of blocks across the outage and the roster change"
+    target: block-node-1
+    args:
+      min_block: 0
+
+  - id: bn2-gap-free
+    type: blocks-contiguous
+    description: "BN2 holds one unbroken run of blocks across the outage and the roster change"
+    target: block-node-2
+    args:
+      min_block: 0
+
+  - id: converged
+    type: blocks-converged
+    description: "BN1 and BN2 back within 10 blocks of BN3 (BN3 trails by a backfill scan)"
+    args:
+      tolerance_blocks: 10
+
+  - id: bn1-no-errors
+    type: no-errors
+    description: "Blocks pulled across the roster change verify on BN1"
+    target: block-node-1
+    args:
+      max_verify_failed: 5
+
+  - id: bn2-no-errors
+    type: no-errors
+    description: "Blocks pulled across the roster change verify on BN2"
+    target: block-node-2
+    args:
+      max_verify_failed: 5
