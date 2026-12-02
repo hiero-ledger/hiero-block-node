@@ -8,7 +8,6 @@ import com.hedera.bucky.S3Client;
 import com.hedera.hapi.block.stream.output.BlockHeader;
 import com.hedera.hapi.node.base.SemanticVersion;
 import com.hedera.hapi.node.base.Timestamp;
-import io.minio.BucketExistsArgs;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
 import java.net.URI;
@@ -140,6 +139,7 @@ class CloudStorageDownloadFaultIntegrationTest
                 .endpoint(endpoint)
                 .credentials(ACCESS_KEY, SECRET_KEY)
                 .build();
+        awaitRustfs();
     }
 
     @AfterAll
@@ -321,19 +321,20 @@ class CloudStorageDownloadFaultIntegrationTest
         assertThat(persistence.submitted).contains(blockNumber);
     }
 
-    /// Waits until RustFS answers through the proxy again.
-    private void awaitRustfs() throws InterruptedException {
+    /// Waits until RustFS answers requests through the proxy. Its port listens before it serves
+    /// them, while it still answers `503 Service not ready`.
+    private static void awaitRustfs() throws InterruptedException {
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         boolean ready = false;
         while (!ready && System.nanoTime() < deadline) {
             try {
-                ready = minio.bucketExists(
-                        BucketExistsArgs.builder().bucket(bucket).build());
+                minio.listBuckets();
+                ready = true;
             } catch (final Exception e) {
                 Thread.sleep(200);
             }
         }
-        assertThat(ready).as("RustFS answers again").isTrue();
+        assertThat(ready).as("RustFS answers requests").isTrue();
     }
 
     private MetricsHolder metrics() {
