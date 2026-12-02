@@ -81,11 +81,12 @@ ASSERTION_RESULTS_FILE="/tmp/solo-test-assert-results-$$"
 : > "${ASSERTION_RESULTS_FILE}"
 
 # Chaos: track applied NetworkChaos resource names so we can clean up on exit
-# even if the test fails between inject-latency and clear-latency.
+# even if the test fails between inject-latency/inject-partition and the
+# matching clear event.
 #
 # Cleanup contract:
-#   - execute_inject_latency appends the resource name to CHAOS_ACTIVE_FILE.
-#   - execute_clear_latency removes it on graceful clear.
+#   - execute_inject_chaos appends the resource name to CHAOS_ACTIVE_FILE.
+#   - execute_clear_chaos removes it on graceful clear.
 #   - cleanup_chaos_on_exit (registered on EXIT below) drains any remaining
 #     names so a crash between inject and clear doesn't leak NetworkChaos
 #     resources into the cluster.
@@ -655,18 +656,55 @@ function execute_reconfigure_cn_streaming {
     echo "CN ${cn_name} reconfigured to stream to: $(echo "$block_nodes_json" | yq -r '. | join(", ")')"
 }
 
+# consensus-node-add: a roster change on the running network. `solo consensus node add`
+# generates gossip and TLS keys for the next node alias, submits the NodeCreate transaction,
+# freezes and upgrades the network, so every consensus node restarts.
+#   version             CN release tag; defaults to CN_VERSION when that is a tag
+#   local_build_path    a built CN hedera-node/data directory, for a -SNAPSHOT CN instead
+#   block_node_mapping  "<bn index>=<priority>,..." for the new node; unlisted BNs get nothing
+# No WRAPS proving key is staged, so this suits CNs on the Nova WRAPS TSS library only.
+function execute_consensus_node_add {
+    local args="$1"
+    local version local_build mapping
+    local -a cn_args=()
+    version=$(echo "$args" | yq '.version // ""')
+    local_build=$(echo "$args" | yq '.local_build_path // ""')
+    mapping=$(echo "$args" | yq '.block_node_mapping // ""')
+    [[ -z "${version}" || "${version}" == "null" ]] && version="${CN_VERSION:-}"
+
+    if [[ -n "${local_build}" && "${local_build}" != "null" ]]; then
+        cn_args+=(--local-build-path "${local_build}")
+    elif [[ "${version}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+        cn_args+=(--consensus-node-version "${version}")
+    else
+        echo "ERROR: consensus-node-add needs args.version (or CN_VERSION) as a release tag, or args.local_build_path; got '${version}'"
+        return 1
+    fi
+    [[ -n "${mapping}" && "${mapping}" != "null" ]] && cn_args+=(--block-node-mapping "${mapping}")
+
+    echo "Adding a consensus node (${cn_args[*]})"
+    timeout 1800 solo consensus node add \
+        --deployment "${DEPLOYMENT}" \
+        --gossip-keys --tls-keys \
+        --pvcs true \
+        "${cn_args[@]}"
+}
+
 # ============================================================================
 # Chaos / Network Latency Helpers
 # ============================================================================
 # Maps the user-facing 'kind' to the actual pod label selector (key=value)
 # present in solo-e2e-test deployments. CN pods use the solo.hedera.com/*
 # namespace (emitted by Solo CLI) while BN pods use block-node.hiero.com/*
-# (emitted by the BN Helm chart).
+# (emitted by the BN Helm chart). The RustFS pod (s3) carries its Helm release
+# name as instance label, which solo-deploy-rustfs.sh also waits on; it takes no
+# name filter, since that filter sets the same label.
 function chaos_label_selector {
     case "$1" in
         network-node) echo "solo.hedera.com/type=network-node" ;;
         block-node)   echo "block-node.hiero.com/type=block-node" ;;
-        *) echo "ERROR: unknown chaos kind: '$1' (expected: network-node | block-node)" >&2; return 1 ;;
+        s3)           echo "app.kubernetes.io/instance=rustfs" ;;
+        *) echo "ERROR: unknown chaos kind: '$1' (expected: network-node | block-node | s3)" >&2; return 1 ;;
     esac
 }
 
@@ -676,7 +714,7 @@ function chaos_slug {
 }
 
 # Deterministic NetworkChaos resource name for a (test, scenario) pair.
-# Used by both inject-latency and clear-latency so they cannot disagree on the
+# Used by both the inject and the clear events so they cannot disagree on the
 # resource name a future clear must target.
 function chaos_resource_name {
     local scenario_name="$1"
@@ -684,8 +722,16 @@ function chaos_resource_name {
     echo "${n:0:63}"
 }
 
-function execute_inject_latency {
-    local args="$1"
+# Applies a NetworkChaos between the source and the target pods.
+#   action=latency   -> network-latency.yaml.tmpl (netem delay, optional loss)
+#   action=partition -> network-partition.yaml.tmpl (all traffic dropped); waits
+#                       until Chaos Mesh reports it injected, so the next event
+#                       runs against a node that is really cut off.
+# The partition only covers source<->target, so a CN->BN partition leaves
+# BN<->BN (backfill) and BN<->S3 traffic open.
+function execute_inject_chaos {
+    local args="$1" action="$2"
+    local event="inject-${action}"
     local name source_kind source_name target_kind target_name latency jitter correlation bidirectional loss
     name=$(echo "$args" | yq '.name // ""')
     source_kind=$(echo "$args" | yq '.source.kind // ""')
@@ -699,9 +745,9 @@ function execute_inject_latency {
     loss=$(echo "$args" | yq '.loss // ""')
     loss="${loss//%/}"  # Chaos Mesh expects plain numeric string, not "50%"
 
-    [[ -z "$name" || "$name" == "null" ]] && { echo "ERROR: inject-latency requires args.name"; return 1; }
-    [[ -z "$source_kind" || "$source_kind" == "null" ]] && { echo "ERROR: inject-latency requires args.source.kind"; return 1; }
-    [[ -z "$target_kind" || "$target_kind" == "null" ]] && { echo "ERROR: inject-latency requires args.target.kind"; return 1; }
+    [[ -z "$name" || "$name" == "null" ]] && { echo "ERROR: ${event} requires args.name"; return 1; }
+    [[ -z "$source_kind" || "$source_kind" == "null" ]] && { echo "ERROR: ${event} requires args.source.kind"; return 1; }
+    [[ -z "$target_kind" || "$target_kind" == "null" ]] && { echo "ERROR: ${event} requires args.target.kind"; return 1; }
 
     # Retry the CRD check — kubectl can return non-zero transiently after
     # Chaos Mesh install (CRD propagation lag) or under cluster API-server load.
@@ -778,12 +824,16 @@ function execute_inject_latency {
     export CORRELATION="${correlation}"
     export LOSS_BLOCK="${loss_block}"
 
-    envsubst < "${CHAOS_TEMPLATE_DIR}/network-latency.yaml.tmpl" > "${manifest}"
+    envsubst < "${CHAOS_TEMPLATE_DIR}/network-${action}.yaml.tmpl" > "${manifest}"
 
-    echo "Applying NetworkChaos '${chaos_name}'"
+    echo "Applying NetworkChaos '${chaos_name}' (${action})"
     echo "  selector: ${source_key}=${source_val}${source_name:+,instance=${source_name}}  ->  target: ${target_key}=${target_val}${target_name:+,instance=${target_name}}"
-    echo "  delay: ${latency} +/- ${jitter} (correlation: ${correlation}, direction: ${direction})"
-    [[ -n "${loss_block}" ]] && echo "  loss: ${loss}"
+    if [[ "${action}" == "latency" ]]; then
+        echo "  delay: ${latency} +/- ${jitter} (correlation: ${correlation}, direction: ${direction})"
+        [[ -n "${loss_block}" ]] && echo "  loss: ${loss}"
+    else
+        echo "  direction: ${direction}"
+    fi
 
     if ! kctl apply -f "${manifest}"; then
         echo "ERROR: Failed to apply NetworkChaos manifest '${chaos_name}'"
@@ -791,13 +841,21 @@ function execute_inject_latency {
     fi
 
     echo "${chaos_name}" >> "${CHAOS_ACTIVE_FILE}"
+
+    if [[ "${action}" == "partition" ]]; then
+        if ! kctl wait --for=condition=AllInjected --timeout=60s \
+                -n chaos-mesh "networkchaos/${chaos_name}"; then
+            echo "ERROR: NetworkChaos '${chaos_name}' not injected within 60s"
+            return 1
+        fi
+    fi
 }
 
-function execute_clear_latency {
-    local args="$1"
+function execute_clear_chaos {
+    local args="$1" action="$2"
     local name chaos_name
     name=$(echo "$args" | yq '.name // ""')
-    [[ -z "$name" || "$name" == "null" ]] && { echo "ERROR: clear-latency requires args.name"; return 1; }
+    [[ -z "$name" || "$name" == "null" ]] && { echo "ERROR: clear-${action} requires args.name"; return 1; }
 
     chaos_name=$(chaos_resource_name "${name}")
 
@@ -903,11 +961,20 @@ function execute_event {
         reconfigure-cn-streaming)
             execute_reconfigure_cn_streaming "$args"
             ;;
+        consensus-node-add)
+            execute_consensus_node_add "$args"
+            ;;
         inject-latency)
-            execute_inject_latency "$args"
+            execute_inject_chaos "$args" latency
             ;;
         clear-latency)
-            execute_clear_latency "$args"
+            execute_clear_chaos "$args" latency
+            ;;
+        inject-partition)
+            execute_inject_chaos "$args" partition
+            ;;
+        clear-partition)
+            execute_clear_chaos "$args" partition
             ;;
         *)
             echo "ERROR: Unknown event type: $event_type"
@@ -1040,6 +1107,24 @@ function assert_block_available {
     else
         assert_block_available_single "$target" "$min_block" "$max_block_gte"
     fi
+}
+
+# blocks-contiguous: the BN holds one unbroken run of blocks from min_block (or
+# earlier) to its last block, read from serverStatusDetail's available_ranges.
+# block-available only sees the two ends, so a hole in the middle passes it.
+# The request is empty on purpose: older protos declare serverStatusDetail with the
+# field-less ServerStatusRequest, and grpcurl rejects unknown fields.
+function assert_blocks_contiguous {
+    local target="$1" min_block="${2:-0}"
+    validate_proto_path "${target}" || return 1
+    local port
+    port=$(get_bn_grpc_port "$target")
+    grpcurl -plaintext -emit-defaults -max-time 30 \
+        -import-path "${PROTO_PATH}" \
+        -proto block-node/api/node_service.proto \
+        -d '{}' "localhost:${port}" \
+        org.hiero.block.api.BlockNodeService/serverStatusDetail 2>/dev/null \
+        | check_contiguous_ranges "${min_block}" | sed "s/^/${target}: /"
 }
 
 # Restart counts from before the test, as "name=count" lines. Pods on a long-lived
@@ -1711,6 +1796,10 @@ function run_assertion {
             max_block_gte=$(echo "$args" | yq '.max_block_gte // 0')
             assert_block_available "$target" "$min_block" "$max_block_gte"
             ;;
+        blocks-contiguous)
+            [[ -z "$target" || "$target" == "null" ]] && target=$(echo "$args" | yq '.target // "block-node-1"')
+            assert_blocks_contiguous "$target" "$(echo "$args" | yq '.min_block // 0')"
+            ;;
         node-healthy)
             [[ -z "$target" || "$target" == "null" ]] && target=$(echo "$args" | yq '.target // ""')
             assert_node_healthy "$target"
@@ -1793,6 +1882,17 @@ function run_assertion {
                 return 1
             fi
             assert_log_match "$target" "$lm_grep" "$lm_since"
+            ;;
+        cn-log-match)
+            [[ -z "$target" || "$target" == "null" ]] && target=$(echo "$args" | yq '.target // "network-node1"')
+            local cn_grep cn_since
+            cn_grep=$(echo "$args" | yq '.grep // ""')
+            cn_since=$(echo "$args" | yq '.since_seconds // 300')
+            if [[ -z "$cn_grep" || "$cn_grep" == "null" ]]; then
+                echo "ERROR: cn-log-match requires args.grep"
+                return 1
+            fi
+            assert_cn_log_match "$target" "$cn_grep" "$cn_since"
             ;;
         archive-files-exist)
             local bucket min_files min_increase record_baseline

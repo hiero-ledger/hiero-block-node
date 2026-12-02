@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# CN upload download latency (cloud-storage-download design scenario 35)
+#
+# The design's goal: a Tier 1 node that falls behind has the probe block (the last block of a
+# pull range) persisted within 30 s of its consensus time. The plugin reports that time for the
+# last pull as the gauge cloud_download_probe_block_latency_ms (it stays unchanged when a pull
+# ends before its probe block, and is 0 before the first one, hence the persisted > 0 checks
+# next to it). The goal is for the probe block, not the first missing block.
+#
+# Phase 1, clean: BN1 is cut off from the CNs for 170 s and pulls from the bucket; the gauge is
+#   checked at the end of the phase by a command event, since it holds only the last pull.
+# Phase 2, slow storage: 500 ms of latency each way between BN1 and RustFS (a request takes a
+#   few round trips, well under the default 10 s requestTimeoutMs), then the same outage. The
+#   final assertions check the gauge again, and that BN1 pulled during this phase.
+#
+# The probe latency includes how far the bucket trails the head: the feeder BN3, the CN upload
+# mirror's 2 s interval and the plugin's 2 s poll. If the gauge misses 30 s, report the numbers
+# from the print-metrics events; do not tune the test until it passes.
+#
+# Usage:
+#   task test:run TEST_FILE=tests/cn-upload-latency.yaml TOPOLOGY=2cn-3bn-cn-upload
+
+name: cn-upload-latency
+description: "Probe block of a pull persisted within 30 s, clean and with BN-to-storage latency (scenario 35)"
+
+events:
+  - id: initial-status
+    type: network-status
+    description: "All three BNs and the MN up"
+    delay: 5
+
+  # Phase 1: clean storage.
+  - id: partition-bn1-clean
+    type: inject-partition
+    description: "Cut BN1 off from the CNs"
+    delay: 60
+    args:
+      name: cn-to-bn1-clean
+      source: { kind: network-node }
+      target: { kind: block-node, name: block-node-1 }
+
+  - id: clean-metrics
+    type: print-metrics
+    description: "Probe latency during the clean outage"
+    delay: 220
+    args:
+      target: block-node-1
+
+  - id: clean-probe-latency
+    type: command
+    description: "Clean storage: BN1 pulled and the probe block persisted within 30 s"
+    delay: 225
+    args:
+      script: >-
+        assert_metric_threshold block-node-1
+        'blocknode_cloud_download_blocks_total{result="persisted"}' '>' 0
+        && assert_metric_threshold block-node-1
+        blocknode_cloud_download_probe_block_latency_ms '<' 30000
+
+  - id: clear-partition-bn1-clean
+    type: clear-partition
+    description: "Reconnect BN1"
+    delay: 230
+    args:
+      name: cn-to-bn1-clean
+
+  # Phase 2: slow storage.
+  - id: slow-storage
+    type: inject-latency
+    description: "500 ms each way between BN1 and RustFS"
+    delay: 330
+    args:
+      name: bn1-to-s3
+      source: { kind: block-node, name: block-node-1 }
+      target: { kind: s3 }
+      latency: 500ms
+      jitter: 50ms
+      bidirectional: true
+
+  - id: partition-bn1-slow
+    type: inject-partition
+    description: "Cut BN1 off from the CNs again, now with slow storage"
+    delay: 335
+    args:
+      name: cn-to-bn1-slow
+      source: { kind: network-node }
+      target: { kind: block-node, name: block-node-1 }
+
+  - id: slow-metrics
+    type: print-metrics
+    description: "Probe latency during the slow-storage outage"
+    delay: 500
+    args:
+      target: block-node-1
+
+  - id: clear-partition-bn1-slow
+    type: clear-partition
+    description: "Reconnect BN1"
+    delay: 505
+    args:
+      name: cn-to-bn1-slow
+
+  - id: clear-slow-storage
+    type: clear-latency
+    description: "Remove the storage latency"
+    delay: 510
+    args:
+      name: bn1-to-s3
+
+  - id: final-status
+    type: network-status
+    description: "BN1 caught up"
+    delay: 600
+
+assertions:
+  - id: all-healthy
+    type: node-healthy
+    description: "Every BN running"
+    target: all
+
+  - id: slow-pulls
+    type: log-match
+    description: "BN1 pulled during the slow-storage outage"
+    target: block-node-1
+    args:
+      grep: "Pulling blocks"
+      since_seconds: 280
+
+  - id: slow-probe-latency
+    type: metric-threshold
+    description: "Slow storage: the probe block of BN1's last pull persisted within 30 s"
+    target: block-node-1
+    args:
+      metric: blocknode_cloud_download_probe_block_latency_ms
+      comparator: "<"
+      value: 30000
+
+  - id: bn1-gap-free
+    type: blocks-contiguous
+    description: "BN1 holds one unbroken run of blocks across both outages"
+    target: block-node-1
+    args:
+      min_block: 0
+
+  - id: converged
+    type: blocks-converged
+    description: "BN1 back within 10 blocks of the others (BN3 trails by a backfill scan)"
+    args:
+      tolerance_blocks: 10
+
+  - id: bn1-no-errors
+    type: no-errors
+    description: "No verification or stream errors on BN1"
+    target: block-node-1
+    args:
+      max_verify_failed: 5

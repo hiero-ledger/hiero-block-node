@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: Apache-2.0
+# 2 Consensus Nodes, 3 Block Nodes, RustFS, for the cloud-storage-download plugin: Tier 1
+# nodes that fall behind recover the missing blocks from the bucket the CNs upload to.
+#
+# BN1, BN2: Tier 1 nodes under test, plugin profile cn-download (chart defaults plus
+#   cloud-storage-download), download overlay pointing at the cn-upload bucket. Peers of each
+#   other with greedy backfill. Tests cut them off from the CNs with inject-partition, which
+#   leaves BN to BN and BN to RustFS traffic open.
+# BN3: feeder, a stand-in for the CN upload. Plugin profile all with the archive overlay, so
+#   its cloud-storage-expanded plugin writes every block to block-archive-expanded, and
+#   cn-upload-mirror.sh copies those into cn-upload/<prefix>/<node-id>/block/... for node
+#   IDs 0 and 1. BN3 keeps local storage, so it acknowledges blocks without waiting on the
+#   expanded upload.
+#
+# A CN's block_nodes list is a priority list, not a broadcast: each CN streams to its first
+# reachable entry. In normal operation the CNs stream to BN1 and BN2, and BN3 greedy-backfills
+# from them. When a Tier 1 node is partitioned, its CN fails over to BN3, which keeps
+# receiving, acknowledging and uploading. So the bucket keeps growing during an outage, and
+# the CNs drop acknowledged blocks from their buffers, which is the state where only the
+# bucket still holds the blocks a Tier 1 node missed.
+#
+# BN3 must not be a backfill peer of BN1 or BN2, or backfill would close every gap and the
+# bucket would never be needed. BN3 and the mirror script go away once Solo runs a CN that
+# uploads blocks itself.
+#
+# CN1 -> BN1 (primary), BN3 (fallback)
+# CN2 -> BN2 (primary), BN3 (fallback)
+# BN1 <-> BN2 (greedy backfill), BN3 <- BN1, BN2 (greedy backfill)
+# BN3 expanded bucket --cn-upload-mirror.sh--> cn-upload bucket
+# BN1, BN2 download from cn-upload
+# MN <- BN1
+#
+# Download threshold 3 and poll interval 2 s: greedy backfill (15 s scan) pulls about 7
+# blocks per scan into a partitioned Tier 1 node, and the bucket trails the head by a few
+# blocks, so with the plugin's default aheadThresholdBlocks of 10 a node never got far
+# enough behind the bucket while a peer still had the blocks, and the plugin never pulled.
+# A threshold of 3 lets the plugin start between two backfill scans.
+#
+# NOTE: grpc_tuning.max_frame_size is set to 8MB to match server.http2.maxFrameSize and
+# handle larger blocks; it is read by the backfill clients that connect to these nodes.
+
+name: 2cn-3bn-cn-upload
+description: "2 CNs, 2 Tier 1 BNs recovering from a CN upload bucket fed by a third BN"
+
+s3_nodes:
+  rustfs-1:
+    buckets: [block-archive-tar, block-archive-expanded, cn-upload]
+    port: 9000
+
+# Read by cn-upload-mirror.sh (target) and by the download overlay of every BN with
+# download.backend set, so both use the same bucket and prefix.
+cn_upload:
+  bucket: cn-upload
+  prefix: solo-e2e
+  node_ids: "0,1"
+
+block_nodes:
+  block-node-1:
+    address: block-node-1
+    port: 40840
+    plugin_profile: cn-download
+    peers: [block-node-2]
+    greedy: true
+    download:
+      backend: rustfs
+      threshold: 3
+      poll_interval_ms: 2000
+    grpc_tuning:
+      max_frame_size: 8388608
+  block-node-2:
+    address: block-node-2
+    port: 40840
+    plugin_profile: cn-download
+    peers: [block-node-1]
+    greedy: true
+    download:
+      backend: rustfs
+      threshold: 3
+      poll_interval_ms: 2000
+    grpc_tuning:
+      max_frame_size: 8388608
+  block-node-3:
+    address: block-node-3
+    port: 40840
+    plugin_profile: all
+    peers: [block-node-1, block-node-2]
+    greedy: true
+    archive:
+      backend: rustfs
+      node: rustfs-1
+    grpc_tuning:
+      max_frame_size: 8388608
+
+consensus_nodes:
+  node1:
+    block_nodes: [block-node-1, block-node-3]
+  node2:
+    block_nodes: [block-node-2, block-node-3]
+
+mirror_nodes:
+  mirror-1:
+    block_nodes: [block-node-1]
+
+# No relay and no explorer, to leave memory headroom on Kind for three BNs and RustFS.
+relay_nodes: {}
+explorer_nodes: {}
