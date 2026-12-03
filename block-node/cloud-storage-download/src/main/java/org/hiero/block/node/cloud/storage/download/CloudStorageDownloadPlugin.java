@@ -129,7 +129,7 @@ public class CloudStorageDownloadPlugin
     public void start() {
         if (!idle) {
             awaiter = new PersistenceAwaiter();
-            downloader = context.threadPoolManager().getVirtualThreadExecutor("CloudStorageDownloadFetch");
+            downloader = context.threadPoolManager().getThreadPerTaskExecutor("CloudStorageDownloadFetch");
             metricsHolder = MetricsHolder.createMetrics(context.metricRegistry());
             poller = new BucketPoller(config, s3Client, context.blockMessaging(), awaiter, downloader, metricsHolder);
             // register once the awaiter and poller exist, since the handlers forward to them, and
