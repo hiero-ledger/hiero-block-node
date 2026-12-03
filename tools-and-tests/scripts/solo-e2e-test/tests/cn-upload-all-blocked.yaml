@@ -9,8 +9,9 @@
 #     only the bucket does (a CN retains only blockStream.buffer.ackedBlocksToRetain = 10
 #     acknowledged blocks). Both Tier 1 nodes must recover from it. Until they are back
 #     within that buffer the CNs reject them ("block out of range") and keep streaming to
-#     BN3; the switch back took 2 to 2.5 minutes in local runs, so the final checks run
-#     about 210 s after the partition clears.
+#     BN3. The switch back took 2 to 2.5 minutes in local runs and 3.5 minutes on CI: each
+#     pull fetches only aheadThresholdBlocks (3) blocks, so a node gains on the chain by
+#     about 0.4 blocks/s. The final checks run about 330 s after the partition clears.
 # 31: the CN upload mirror is paused for most of the outage, so the bucket falls behind as
 #     well. Resuming it shortly before the partition clears makes the Tier 1 nodes pull a long
 #     range while the CNs are reachable again; no stream may end with an error. The CN does
@@ -103,12 +104,12 @@ events:
   - id: final-status
     type: network-status
     description: "BN1 and BN2 caught up and the CNs back on them"
-    delay: 520
+    delay: 640
 
   - id: final-metrics
     type: print-metrics
     description: "Final metrics"
-    delay: 525
+    delay: 645
     args:
       target: all
 
@@ -158,17 +159,17 @@ assertions:
       tolerance_blocks: 10
 
   # 32: each CN streams to its Tier 1 node again. The window counts back from when the
-  # assertion runs (from t=525 on), not from the clear (t=310); the CN switches back 2 to
-  # 2.5 min after the clear (t=430 to 460), so a 200 s window misses it once the earlier
-  # assertions take more than about 100 s. 400 s starts the window after the partition
-  # (t=60), and a partitioned node is never selected, so the only match is the switch back.
+  # assertion runs (from t=645 on), not from the clear (t=310); the CN switches back 2 to
+  # 3.5 min after the clear (t=430 to 520), so a short window misses it once the earlier
+  # assertions take a while. 500 s starts the window after the partition (t=60), and a
+  # partitioned node is never selected, so the only match is the switch back.
   - id: cn1-back-on-bn1
     type: cn-log-match
     description: "CN1 selected BN1 again after the clear"
     target: network-node1
     args:
       grep: "Selected new block node for streaming: block-node-1"
-      since_seconds: 400
+      since_seconds: 500
 
   - id: cn2-back-on-bn2
     type: cn-log-match
@@ -176,7 +177,7 @@ assertions:
     target: network-node2
     args:
       grep: "Selected new block node for streaming: block-node-2"
-      since_seconds: 400
+      since_seconds: 500
 
   # 31: no stream ended with an error (no-errors checks publisher_stream_errors as well as
   # verification).
