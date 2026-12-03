@@ -49,7 +49,7 @@ import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.ServiceBuilder;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
-import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.hiero.block.node.spi.historicalblocks.BlockAccessor;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
 import org.hiero.block.node.spi.historicalblocks.HistoricalBlockFacility;
@@ -376,8 +376,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 10 blocks are zipped yet
             for (int i = 0; i < 10; i++) {
@@ -401,8 +401,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // nothing is reported until the batch is zipped
             assertThat(reportedAvailableRanges()).isEmpty();
@@ -420,8 +420,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 151; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             pluginExecutor.executeSerially();
             // the first 50 blocks fell out of retention, which is five whole zips of 10 blocks
@@ -449,8 +449,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 20; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 20 blocks are zipped yet
             for (int i = 0; i < 20; i++) {
@@ -484,8 +484,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 14; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 20 blocks are zipped yet
             for (int i = 0; i < 14; i++) {
@@ -516,8 +516,8 @@ class BlockFileHistoricPluginTest {
                 }
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 20 blocks are zipped yet
             for (int i = 0; i < 20; i++) {
@@ -557,8 +557,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
                 expectedBlocks.add(new BlockUnparsed(block.blockItems()));
             }
             // assert that none of the first 10 blocks are zipped yet
@@ -609,8 +609,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 5; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 5 blocks are zipped yet
             for (int i = 0; i < 5; i++) {
@@ -629,8 +629,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 5; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 10 blocks are zipped yet
             for (int i = 0; i < 10; i++) {
@@ -664,8 +664,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 3; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // generate next blocks with a gap and make sure we reach the
             // threshold and add them to the test historical block facility
@@ -673,8 +673,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 5; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // we now have blocks 0-2 and 5-9, so we have a gap
             // assert that none of the first 10 blocks are zipped yet
@@ -708,8 +708,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 42; i < 64; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
 
             // This should pass, as we have a whole batch in the queue
@@ -733,8 +733,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 30; i < 42; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
 
             pluginExecutor.executeSerially();
@@ -757,8 +757,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 15; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
 
             pluginExecutor.executeSerially();
@@ -785,8 +785,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 15; i < 23; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
 
             pluginExecutor.executeSerially();
@@ -814,8 +814,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 23; i < 27; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
 
             // assert that no zipping task was submited since last check,
@@ -841,8 +841,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 3; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // generate next blocks with a gap and make sure we reach the
             // threshold and add them to the test historical block facility
@@ -850,8 +850,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 5; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // we now have blocks 0-2 and 5-9, so we have a gap
             // assert that none of the first 10 blocks are zipped yet
@@ -883,8 +883,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 10 blocks are zipped yet
             for (int i = 0; i < 10; i++) {
@@ -919,8 +919,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 10 blocks have accessors yet
             for (int i = 0; i < 10; i++) {
@@ -948,8 +948,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
                 expectedBlocks.add(new BlockUnparsed(block.blockItems()));
             }
             // assert that none of the first 10 blocks have accessors yet
@@ -980,8 +980,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 10 blocks are zipped yet, and no notification was sent yet
             for (int i = 0; i < 10; i++) {
@@ -1018,8 +1018,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 10 blocks are zipped yet, and thus not yet accessible, even
             // though they will have already been notified as persisted (persisted != accessible)
@@ -1056,8 +1056,8 @@ class BlockFileHistoricPluginTest {
         @DisplayName("Test failed notification sent for empty block")
         void testFailedNotificationSentForEmptyBlock() {
             final long blockNumber = 0L;
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, blockNumber, Bytes.EMPTY, new BlockUnparsed(List.of()), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                    blockNumber, Bytes.EMPTY, new BlockUnparsed(List.of()), BlockSource.PUBLISHER));
             assertThat(toTest.availableBlocks().contains(blockNumber)).isFalse();
             final List<PersistedNotification> sentPersistedNotifications =
                     blockMessaging.getSentPersistedNotifications();
@@ -1079,8 +1079,8 @@ class BlockFileHistoricPluginTest {
         void testFailedNotificationSentForMissingBlockHeader() {
             final long blockNumber = 0L;
             final BlockUnparsed block = new BlockUnparsed(List.of(TestBlockBuilder.sampleRoundHeaderUnparsed(0L)));
-            blockMessaging.sendBlockVerification(
-                    new VerificationNotification(true, null, blockNumber, Bytes.EMPTY, block, BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(blockNumber, Bytes.EMPTY, block, BlockSource.PUBLISHER));
             assertThat(toTest.availableBlocks().contains(blockNumber)).isFalse();
             final List<PersistedNotification> sentPersistedNotifications =
                     blockMessaging.getSentPersistedNotifications();
@@ -1103,8 +1103,8 @@ class BlockFileHistoricPluginTest {
             final long notifiedBlockNumber = 5L;
             final BlockUnparsed block =
                     TestBlockBuilder.generateBlockWithNumber(0L).blockUnparsed();
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, notifiedBlockNumber, Bytes.EMPTY, block, BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(notifiedBlockNumber, Bytes.EMPTY, block, BlockSource.PUBLISHER));
             assertThat(toTest.availableBlocks().contains(notifiedBlockNumber)).isFalse();
             final List<PersistedNotification> sentPersistedNotifications =
                     blockMessaging.getSentPersistedNotifications();
@@ -1135,8 +1135,8 @@ class BlockFileHistoricPluginTest {
             Files.createFile(blockParentDir);
             final BlockUnparsed block =
                     TestBlockBuilder.generateBlockWithNumber(blockNumber).blockUnparsed();
-            blockMessaging.sendBlockVerification(
-                    new VerificationNotification(true, null, blockNumber, Bytes.EMPTY, block, BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(blockNumber, Bytes.EMPTY, block, BlockSource.PUBLISHER));
             assertThat(toTest.availableBlocks().contains(blockNumber)).isFalse();
             final List<PersistedNotification> sentPersistedNotifications =
                     blockMessaging.getSentPersistedNotifications();
@@ -1160,8 +1160,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 10 blocks appear in the available range
             for (int i = 0; i < 10; i++) {
@@ -1190,8 +1190,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 10 blocks are zipped yet
             for (int i = 0; i < 10; i++) {
@@ -1221,8 +1221,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 10 blocks are zipped yet
             for (int i = 0; i < 10; i++) {
@@ -1255,8 +1255,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 10 blocks are zipped yet
             for (int i = 0; i < 10; i++) {
@@ -1291,8 +1291,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 10 blocks are zipped yet
             for (int i = 0; i < 10; i++) {
@@ -1333,8 +1333,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 10 blocks are zipped yet
             for (int i = 0; i < 10; i++) {
@@ -1364,8 +1364,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 150; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 150 blocks are zipped yet and are
             // not present in the available blocks
@@ -1390,8 +1390,8 @@ class BlockFileHistoricPluginTest {
 
             final BlockUnparsed block =
                     TestBlockBuilder.generateBlockWithNumber(150).blockUnparsed();
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, 150, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                    150, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             // assert that the size of the available blocks is now 100 (post retention policy cleanup)
             assertThat(plugin.availableBlocks().size()).isEqualTo(100);
             // assert that the first 50 blocks were cleaned up and that the
@@ -1425,8 +1425,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 150; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             // assert that none of the first 150 blocks are zipped yet and are
             // not present in the available blocks
@@ -1448,8 +1448,8 @@ class BlockFileHistoricPluginTest {
             // not need to actually persist the block
             final BlockUnparsed block =
                     TestBlockBuilder.generateBlockWithNumber(150).blockUnparsed();
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, 150, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                    150, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             // assert that the size of the available blocks is still 150 (post retention policy cleanup)
             assertThat(plugin.availableBlocks().size()).isEqualTo(150);
             // assert that all the blocks are still zipped and that
@@ -1476,8 +1476,8 @@ class BlockFileHistoricPluginTest {
             // set that fills the retention threshold exactly
             for (int i = 100; i < 200; i++) {
                 final TestBlock block = TestBlockBuilder.generateBlockWithNumber(i);
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(
+                        new VerifiedBlockEvent(i, Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
             }
 
             // Execute all pending archival tasks to zip the first batch
@@ -1495,8 +1495,8 @@ class BlockFileHistoricPluginTest {
             // retention threshold, triggering cleanup of the oldest blocks.
             for (int i = 200; i < 210; i++) {
                 final TestBlock block = TestBlockBuilder.generateBlockWithNumber(i);
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(
+                        new VerifiedBlockEvent(i, Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
             }
 
             // Execute all pending archival tasks. The retention policy should kick in
@@ -1541,12 +1541,12 @@ class BlockFileHistoricPluginTest {
             verifyBlocksAreAvailableAndArchived(0, 90, 90L);
 
             // Add blocks to reach retention threshold
-            sendBlockVerificationNotifications(90, 100);
+            sendVerifiedBlockRange(90, 100);
             pluginExecutor.executeSerially();
             verifyBlocksAreAvailableAndArchived(0, 100, 100L);
 
             // Add blocks to exceed retention threshold
-            sendBlockVerificationNotifications(100, 110);
+            sendVerifiedBlockRange(100, 110);
             pluginExecutor.executeSerially();
 
             // Verify retention policy maintained the 100-block limit
@@ -1577,8 +1577,8 @@ class BlockFileHistoricPluginTest {
             // This represents the initial arrival of blocks that need to be archived.
             for (int i = 0; i < 10; i++) {
                 final TestBlock block = TestBlockBuilder.generateBlockWithNumber(i);
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(
+                        new VerifiedBlockEvent(i, Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
             }
 
             // Execute all pending archival tasks. This should zip blocks 0-9 into a single archive.
@@ -1602,8 +1602,8 @@ class BlockFileHistoricPluginTest {
             // instead of being skipped as it would be with the default configuration.
             for (int i = 0; i < 10; i++) {
                 final TestBlock block = TestBlockBuilder.generateBlockWithNumber(i);
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(
+                        new VerifiedBlockEvent(i, Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
             }
 
             // Execute pending tasks. With allowZippingMultipleTimes = true, this should
@@ -1621,16 +1621,16 @@ class BlockFileHistoricPluginTest {
         }
 
         /**
-         * Sends block verification notifications for a range of blocks.
+         * Sends verified blocks for a range of blocks.
          *
          * @param startInclusive start block number (inclusive)
          * @param endExclusive end block number (exclusive)
          */
-        private void sendBlockVerificationNotifications(final int startInclusive, final int endExclusive) {
+        private void sendVerifiedBlockRange(final int startInclusive, final int endExclusive) {
             for (int i = startInclusive; i < endExclusive; i++) {
                 final TestBlock block = TestBlockBuilder.generateBlockWithNumber(i);
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(
+                        new VerifiedBlockEvent(i, Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
             }
         }
 
@@ -1824,8 +1824,8 @@ class BlockFileHistoricPluginTest {
             for (int i = firstBlock; i <= lastBlock; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
         }
 
@@ -1844,8 +1844,8 @@ class BlockFileHistoricPluginTest {
             for (int i = 0; i < 10; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
 
             // Execute archival tasks to create the zip files

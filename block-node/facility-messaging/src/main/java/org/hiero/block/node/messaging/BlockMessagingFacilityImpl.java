@@ -44,6 +44,8 @@ import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
 import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockHandler;
 import org.hiero.metrics.LongCounter;
 import org.hiero.metrics.ObservableGauge;
 import org.hiero.metrics.core.MetricKey;
@@ -51,12 +53,19 @@ import org.hiero.metrics.core.MetricRegistry;
 
 /**
  * Implementation of the MessagingService interface. It uses the LMAX Disruptor to handle block item batches, block
- * notifications and unvalidated blocks. It is designed to be thread safe and can be used by multiple threads.
+ * notifications, unvalidated blocks and verified blocks. It is designed to be thread safe and can be used by multiple
+ * threads.
  * <p>
  * Unvalidated blocks are whole blocks that are not verified yet and do not come from the live publisher. They have a
  * ring of their own, so a burst of them never makes the live block item producer or the block notification senders
  * wait. Handlers registered with {@link #registerUnvalidatedBlockHandler} receive them through their
  * {@link BlockNotificationHandler#handleUnvalidatedBlock} method, on a thread of their own.
+ * <p>
+ * Verified blocks are whole blocks that passed verification. They have a ring of their own as well, so a plugin that
+ * is slow to store or apply them makes verification wait, never the block item producer or the block notification
+ * senders. Handlers registered with {@link #registerVerifiedBlockHandler} receive them through their
+ * {@link VerifiedBlockHandler#handleVerifiedBlock} method, on a thread of their own. Blocks that failed verification
+ * are block notifications and travel on the block notification ring.
  */
 public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
 
@@ -66,7 +75,7 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
     /** Metric key for incoming block items seen by the mediator */
     public static final MetricKey<LongCounter> METRIC_MESSAGING_BLOCK_ITEMS_RECEIVED =
             MetricKey.of("messaging_block_items_received", LongCounter.class).addCategory(METRICS_CATEGORY);
-    /** Metric key for notifications issued after verification */
+    /** Metric key for notifications issued after a failed verification */
     public static final MetricKey<LongCounter> METRIC_MESSAGING_BLOCK_VERIFICATION_NOTIFICATIONS = MetricKey.of(
                     "messaging_block_verification_notifications", LongCounter.class)
             .addCategory(METRICS_CATEGORY);
@@ -78,6 +87,9 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
     public static final MetricKey<LongCounter> METRIC_MESSAGING_BLOCK_BACKFILLED_NOTIFICATIONS = MetricKey.of(
                     "messaging_block_backfilled_notifications", LongCounter.class)
             .addCategory(METRICS_CATEGORY);
+    /** Metric key for verified blocks sent */
+    public static final MetricKey<LongCounter> METRIC_MESSAGING_VERIFIED_BLOCK_EVENTS =
+            MetricKey.of("messaging_verified_block_events", LongCounter.class).addCategory(METRICS_CATEGORY);
     /** Metric key for notifications issued after the newest block known to network */
     public static final MetricKey<LongCounter> METRIC_MESSAGING_NEWEST_BLOCK_KNOWN_TO_NETWORK_NOTIFICATIONS =
             MetricKey.of("messaging_newest_block_known_to_network_notifications", LongCounter.class)
@@ -129,16 +141,22 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
     public static final MetricKey<ObservableGauge> METRIC_MESSAGING_UNVALIDATED_BLOCK_QUEUE_PERCENT_USED = MetricKey.of(
                     "messaging_unvalidated_block_queue_percent_used", ObservableGauge.class)
             .addCategory(METRICS_CATEGORY);
+    /** Metric key for the percent of verified block queue utilised */
+    public static final MetricKey<ObservableGauge> METRIC_MESSAGING_VERIFIED_BLOCK_QUEUE_PERCENT_USED = MetricKey.of(
+                    "messaging_verified_block_queue_percent_used", ObservableGauge.class)
+            .addCategory(METRICS_CATEGORY);
 
     // Metrics
     /** Counter for incoming block items seen by the mediator */
     private LongCounter.Measurement blockItemsReceivedCounter;
-    /** Counter for notifications issued after verification */
+    /** Counter for notifications issued after a failed verification */
     private LongCounter.Measurement blockVerificationNotificationsCounter;
     /** Counter for notifications issued after persistence */
     private LongCounter.Measurement blockPersistedNotificationsCounter;
     /** Counter for notifications issued for unvalidated blocks */
     private LongCounter.Measurement unvalidatedBlockNotificationsCounter;
+    /** Counter for verified blocks sent */
+    private LongCounter.Measurement verifiedBlockEventsCounter;
     /** Counter for notifications issued after the newest block known to network */
     private LongCounter.Measurement newestBlockKnownToNetworkNotificationsCounter;
     /** Counter for notifications issued after a publisher was told this node is behind it */
@@ -188,6 +206,13 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
      */
     private Disruptor<UnvalidatedBlockRingEvent> unvalidatedBlockDisruptor;
 
+    /**
+     * The disruptor that handles the verified blocks. It is used to send verified blocks to the verified block
+     * handlers. It is a multiple producer, multiple consumer disruptor: blocks are published directly from the sending
+     * threads, without the message forwarder.
+     */
+    private Disruptor<VerifiedBlockRingEvent> verifiedBlockDisruptor;
+
     /** Map of block item handlers to their threads. So that we can stop them */
     private final Map<BlockItemHandler, Thread> blockItemHandlerToThread = new HashMap<>();
 
@@ -217,6 +242,13 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
     private final Map<BlockNotificationHandler, BatchEventProcessor<UnvalidatedBlockRingEvent>>
             unvalidatedBlockHandlerToEventProcessor = new HashMap<>();
 
+    /** Map of verified block handlers to their threads. So that we can stop them */
+    private final Map<VerifiedBlockHandler, Thread> verifiedBlockHandlerToThread = new HashMap<>();
+
+    /** Map of verified block handlers to their event processors. So that we can stop them */
+    private final Map<VerifiedBlockHandler, BatchEventProcessor<VerifiedBlockRingEvent>>
+            verifiedBlockHandlerToEventProcessor = new HashMap<>();
+
     /**
      * List of pre-registered block item handlers, that were registered before the service started. These will be added
      * when the service is started and the list cleared
@@ -243,7 +275,17 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
      */
     private final List<PreRegisteredUnvalidatedBlockHandler> preRegisteredUnvalidatedBlockHandlers = new ArrayList<>();
 
+    /**
+     * List of pre-registered verified block handlers, that were registered before the service started. These will be
+     * added when the service is started and the list cleared
+     */
+    private final List<PreRegisteredVerifiedBlockHandler> preRegisteredVerifiedBlockHandlers = new ArrayList<>();
+
     private ExecutorService messageForwarder;
+
+    /** Message logged once the facility is initialized, with the size of each ring */
+    private static final String INITIALIZED_MESSAGE =
+            "BlockMessagingFacility initialized with block item queue size: {0}, block notification queue size: {1}, unvalidated block queue size: {2} and verified block queue size: {3}";
 
     /**
      * {@inheritDoc}
@@ -270,6 +312,13 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
                 PLATFORM_THREAD_FACTORY,
                 ProducerType.MULTI,
                 createWaitStrategy(messagingConfig));
+        // Verified blocks are published directly from the sending threads, and several threads may send at once
+        verifiedBlockDisruptor = new Disruptor<>(
+                VerifiedBlockRingEvent::new,
+                messagingConfig.verifiedBlockQueueSize(),
+                PLATFORM_THREAD_FACTORY,
+                ProducerType.MULTI,
+                createWaitStrategy(messagingConfig));
 
         // Initialize metrics
         initMetrics(context);
@@ -277,11 +326,11 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
         // log successful initialization
         LOGGER.log(
                 DEBUG,
-                "BlockMessagingFacility initialized with block item queue size: {0}, block notification queue size: {1}"
-                        + " and unvalidated block queue size: {2}",
+                INITIALIZED_MESSAGE,
                 messagingConfig.blockItemQueueSize(),
                 messagingConfig.blockNotificationQueueSize(),
-                messagingConfig.unvalidatedBlockQueueSize());
+                messagingConfig.unvalidatedBlockQueueSize(),
+                messagingConfig.verifiedBlockQueueSize());
         LOGGER.log(
                 INFO,
                 "Messaging rings use wait strategy {0} with yield timeout {1,number,#} us",
@@ -315,7 +364,7 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
 
         blockVerificationNotificationsCounter = metricRegistry
                 .register(LongCounter.builder(METRIC_MESSAGING_BLOCK_VERIFICATION_NOTIFICATIONS)
-                        .setDescription("Notifications issued after verification"))
+                        .setDescription("Notifications issued after a failed verification"))
                 .getOrCreateNotLabeled();
 
         blockPersistedNotificationsCounter = metricRegistry
@@ -326,6 +375,11 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
         unvalidatedBlockNotificationsCounter = metricRegistry
                 .register(LongCounter.builder(METRIC_MESSAGING_BLOCK_BACKFILLED_NOTIFICATIONS)
                         .setDescription("Notifications issued for unvalidated blocks"))
+                .getOrCreateNotLabeled();
+
+        verifiedBlockEventsCounter = metricRegistry
+                .register(LongCounter.builder(METRIC_MESSAGING_VERIFIED_BLOCK_EVENTS)
+                        .setDescription("Verified blocks sent"))
                 .getOrCreateNotLabeled();
 
         newestBlockKnownToNetworkNotificationsCounter = metricRegistry
@@ -394,6 +448,11 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
                 .register(ObservableGauge.builder(METRIC_MESSAGING_UNVALIDATED_BLOCK_QUEUE_PERCENT_USED)
                         .setDescription("Percent of unvalidated block queue utilised"))
                 .observe(() -> getUsagePercentage(unvalidatedBlockDisruptor));
+
+        metricRegistry
+                .register(ObservableGauge.builder(METRIC_MESSAGING_VERIFIED_BLOCK_QUEUE_PERCENT_USED)
+                        .setDescription("Percent of verified block queue utilised"))
+                .observe(() -> getUsagePercentage(verifiedBlockDisruptor));
     }
 
     private <T> Double getUsagePercentage(Disruptor<T> disruptor) {
@@ -549,7 +608,7 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
      * {@inheritDoc}
      */
     @Override
-    public void sendBlockVerification(VerificationNotification notification) {
+    public void sendFailedBlockVerification(VerificationNotification notification) {
         forward(() -> {
             blockNotificationDisruptor.getRingBuffer().publishEvent((event, sequence) -> event.set(notification));
             // metrics
@@ -557,11 +616,24 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
             // logs
             LOGGER.log(
                     DEBUG,
-                    "Sending block verification notification for block={0} blockSource={1} and success={2} ",
+                    "Sending block verification notification for block={0} blockSource={1} failure={2}",
                     notification.blockNumber(),
                     notification.source(),
-                    notification.success());
+                    notification.failureInfo());
         });
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * The verified block is published on the verified block ring directly from the calling thread, without the
+     * message forwarder. While that ring is full, this call waits. Several threads may call this method at once.
+     */
+    @Override
+    public void sendVerifiedBlock(final VerifiedBlockEvent event) {
+        LOGGER.log(TRACE, "Sending verified block: block={0} source={1}", event.blockNumber(), event.source());
+        verifiedBlockDisruptor.getRingBuffer().publishEvent((ringEvent, sequence) -> ringEvent.set(event));
+        verifiedBlockEventsCounter.increment();
     }
 
     /**
@@ -736,7 +808,7 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
                 (event, sequence, endOfBatch, percentageBehindRingHead) -> {
                     // send on the event
                     if (event.getVerificationNotification() != null) {
-                        handler.handleVerification(event.getVerificationNotification());
+                        handler.handleFailedVerification(event.getVerificationNotification());
                     } else if (event.getPersistedNotification() != null) {
                         handler.handlePersisted(event.getPersistedNotification());
                     } else if (event.getNewestBlockKnownToNetworkNotification() != null) {
@@ -835,6 +907,55 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
 
     /**
      * {@inheritDoc}
+     * <p>
+     * The handler gets a thread of its own for the verified block ring, separate from the threads that deliver any
+     * other messages to the same object.
+     */
+    @Override
+    public synchronized void registerVerifiedBlockHandler(
+            final VerifiedBlockHandler handler, final boolean cpuIntensiveHandler, final String handlerName) {
+        final InformedEventHandler<VerifiedBlockRingEvent> informedEventHandler =
+                (event, sequence, endOfBatch, percentageBehindRingHead) -> handler.handleVerifiedBlock(event.get());
+        final String verifiedBlockHandlerName = "VerifiedBlocks:" + handlerName;
+        if (verifiedBlockDisruptor.hasStarted()) {
+            registerHandler(
+                    handler,
+                    verifiedBlockHandlerName,
+                    verifiedBlockDisruptor.getRingBuffer(),
+                    informedEventHandler,
+                    verifiedBlockHandlerToEventProcessor,
+                    verifiedBlockHandlerToThread);
+        } else {
+            preRegisteredVerifiedBlockHandlers.add(
+                    new PreRegisteredVerifiedBlockHandler(handler, informedEventHandler, verifiedBlockHandlerName));
+        }
+
+        // log the registration of the handler
+        LOGGER.log(
+                DEBUG,
+                "Registering verified block handler: {0}, handlerName: {1}",
+                handler.getClass().getSimpleName(),
+                handlerName);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public synchronized void unregisterVerifiedBlockHandler(final VerifiedBlockHandler handler) {
+        unregisterHandler(
+                handler,
+                verifiedBlockDisruptor.getRingBuffer(),
+                verifiedBlockHandlerToEventProcessor,
+                verifiedBlockHandlerToThread);
+    }
+
+    /** Message logged once the facility is started, with the size of each ring */
+    private static final String STARTED_MESSAGE =
+            "BlockMessagingFacility successfully started with block item queue size: {0}, block notification queue size: {1}, unvalidated block queue size: {2} and verified block queue size: {3}";
+
+    /**
+     * {@inheritDoc}
      */
     @Override
     public synchronized void start() {
@@ -842,6 +963,7 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
         blockItemDisruptor.start();
         blockNotificationDisruptor.start();
         unvalidatedBlockDisruptor.start();
+        verifiedBlockDisruptor.start();
         // register all the pre-registered block item handlers
         for (var preRegisteredHandler : preRegisteredBlockItemHandlers) {
             registerHandler(
@@ -890,15 +1012,27 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
         }
         preRegisteredUnvalidatedBlockHandlers.clear();
 
+        // register all the pre-registered handlers with the verified block ring
+        for (var preRegisteredHandler : preRegisteredVerifiedBlockHandlers) {
+            registerHandler(
+                    preRegisteredHandler.handler(),
+                    preRegisteredHandler.handlerName(),
+                    verifiedBlockDisruptor.getRingBuffer(),
+                    preRegisteredHandler.informedHandler(),
+                    verifiedBlockHandlerToEventProcessor,
+                    verifiedBlockHandlerToThread);
+        }
+        preRegisteredVerifiedBlockHandlers.clear();
+
         // log successful start
         if (LOGGER.isLoggable(DEBUG)) {
             LOGGER.log(
                     DEBUG,
-                    "BlockMessagingFacility successfully started with block item queue size: {0}, block notification"
-                            + " queue size: {1} and unvalidated block queue size: {2}",
+                    STARTED_MESSAGE,
                     blockItemDisruptor.getRingBuffer().getBufferSize(),
                     blockNotificationDisruptor.getRingBuffer().getBufferSize(),
-                    unvalidatedBlockDisruptor.getRingBuffer().getBufferSize());
+                    unvalidatedBlockDisruptor.getRingBuffer().getBufferSize(),
+                    verifiedBlockDisruptor.getRingBuffer().getBufferSize());
         }
     }
 
@@ -938,10 +1072,17 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
             eventHandler.halt();
         }
         unvalidatedBlockHandlerToEventProcessor.clear();
+        // Stop all the verified block event handlers, so a sender waiting on a full ring is released
+        for (var eventHandler : verifiedBlockHandlerToEventProcessor.values()) {
+            verifiedBlockDisruptor.getRingBuffer().removeGatingSequence(eventHandler.getSequence());
+            eventHandler.halt();
+        }
+        verifiedBlockHandlerToEventProcessor.clear();
         // Shuts down all the threads handling events.
         blockItemDisruptor.shutdown();
         blockNotificationDisruptor.shutdown();
         unvalidatedBlockDisruptor.shutdown();
+        verifiedBlockDisruptor.shutdown();
         // Stop all the block notification handlers
         for (Thread thread : blockNotificationHandlerToThread.values()) {
             thread.interrupt();
@@ -961,6 +1102,12 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
             LOGGER.log(DEBUG, "Stopped unvalidated block handler thread: {0}", thread.getName());
         }
         unvalidatedBlockHandlerToThread.clear();
+        // Stop all the verified block handler threads
+        for (Thread thread : verifiedBlockHandlerToThread.values()) {
+            thread.interrupt();
+            LOGGER.log(DEBUG, "Stopped verified block handler thread: {0}", thread.getName());
+        }
+        verifiedBlockHandlerToThread.clear();
         messageForwarder.shutdown();
     }
 
@@ -1213,5 +1360,17 @@ public class BlockMessagingFacilityImpl implements BlockMessagingFacility {
     private record PreRegisteredUnvalidatedBlockHandler(
             BlockNotificationHandler handler,
             InformedEventHandler<UnvalidatedBlockRingEvent> informedHandler,
+            String handlerName) {}
+
+    /**
+     * Record for pre-registered verified block handlers.
+     *
+     * @param handler the verified block handler
+     * @param informedHandler the informed event handler
+     * @param handlerName the name of the handler, used for thread name and logging
+     */
+    private record PreRegisteredVerifiedBlockHandler(
+            VerifiedBlockHandler handler,
+            InformedEventHandler<VerifiedBlockRingEvent> informedHandler,
             String handlerName) {}
 }

@@ -89,10 +89,10 @@ public class BadBlockDumper {
 
     /// Dumps the failing block to disk if:
     /// - dumping is enabled,
-    /// - the notification carries block bytes, and
+    /// - the block items were captured at the failure site, and
     /// - this `(blockNumber, failureType)` has not been dumped before.
     ///
-    /// @param notification the failed verification notification (must have `success=false`)
+    /// @param notification the failed verification notification
     /// @param hapiVersion the HAPI proto version from the block header, may be `null`
     /// @param blockItems the raw block items captured at the failure site, may be `null`
     public void attemptDump(

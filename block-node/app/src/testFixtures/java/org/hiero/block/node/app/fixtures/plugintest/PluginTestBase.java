@@ -42,6 +42,7 @@ import org.hiero.block.node.spi.blockmessaging.BlockItemHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockHandler;
 import org.hiero.block.node.spi.health.HealthFacility;
 import org.hiero.block.node.spi.historicalblocks.BlockProviderPlugin;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
@@ -248,6 +249,13 @@ public abstract class PluginTestBase<
         if (historicalBlockFacility instanceof BlockNotificationHandler blockNotificationHandler) {
             blockMessaging.registerBlockNotificationHandler(
                     blockNotificationHandler,
+                    false,
+                    historicalBlockFacility.getClass().getSimpleName());
+        }
+        // if HistoricalBlockFacility is a VerifiedBlockHandler, register it with the messaging facility
+        if (historicalBlockFacility instanceof VerifiedBlockHandler verifiedBlockHandler) {
+            blockMessaging.registerVerifiedBlockHandler(
+                    verifiedBlockHandler,
                     false,
                     historicalBlockFacility.getClass().getSimpleName());
         }

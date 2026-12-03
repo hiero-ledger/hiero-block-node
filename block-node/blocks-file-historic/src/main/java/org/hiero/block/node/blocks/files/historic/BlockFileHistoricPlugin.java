@@ -38,10 +38,10 @@ import org.hiero.block.node.base.BlockFile;
 import org.hiero.block.node.base.ranges.ConcurrentBlockRangeSet;
 import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.ServiceBuilder;
-import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
-import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockHandler;
 import org.hiero.block.node.spi.historicalblocks.BlockAccessor;
 import org.hiero.block.node.spi.historicalblocks.BlockAccessorBatch;
 import org.hiero.block.node.spi.historicalblocks.BlockProviderPlugin;
@@ -55,7 +55,7 @@ import org.hiero.metrics.core.MetricRegistry;
  * This plugin provides a block provider that stores historical blocks in file. It is designed to store them in the
  * most compressed optimal way possible. It is designed to be used with the
  */
-public final class BlockFileHistoricPlugin implements BlockProviderPlugin, BlockNotificationHandler {
+public final class BlockFileHistoricPlugin implements BlockProviderPlugin, VerifiedBlockHandler {
     /** Metric key for the number of blocks written to the historic tier */
     public static final MetricKey<LongCounter> METRIC_FILES_HISTORIC_BLOCKS_WRITTEN =
             MetricKey.of("files_historic_blocks_written", LongCounter.class).addCategory(METRICS_CATEGORY);
@@ -147,8 +147,8 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Block
             Files.createDirectories(dataRootPath);
             Files.createDirectories(linksRootPath);
             Files.createDirectories(zipWorkRootPath);
-            // register to listen to block notifications
-            context.blockMessaging().registerBlockNotificationHandler(this, false, "Blocks Files Historic");
+            // register to receive verified blocks
+            context.blockMessaging().registerVerifiedBlockHandler(this, false, "Blocks Files Historic");
             numberOfBlocksPerZipFile = ZipBlockArchive.powerOfTen(config.powersOfTenPerZipFileContents());
             // create the executor service for moving blocks to zip files
             zipMoveExecutorService = context.threadPoolManager().createSingleThreadExecutor("FilesHistoricZipMove");
@@ -350,13 +350,11 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Block
         return availableBlocks;
     }
 
-    // ==== BlockNotificationHandler Methods ===========================================================================
+    // ==== VerifiedBlockHandler Methods ===============================================================================
 
     @Override
-    public void handleVerification(VerificationNotification notification) {
-        if (notification != null && notification.success()) {
-            writeBlockToStagingPath(notification.block(), notification.blockNumber(), notification.source());
-        }
+    public void handleVerifiedBlock(final VerifiedBlockEvent event) {
+        writeBlockToStagingPath(event.block(), event.blockNumber(), event.source());
         try {
             attemptZipping();
         } catch (final RuntimeException e) {
@@ -373,8 +371,8 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Block
     }
 
     private void writeBlockToStagingPath(final BlockUnparsed block, final long blockNumber, final BlockSource source) {
-        if (block == null || block.blockItems() == null || block.blockItems().isEmpty()) {
-            LOGGER.log(WARNING, "Block {0} is null or has no block items, cannot write to staging path", blockNumber);
+        if (block.blockItems() == null || block.blockItems().isEmpty()) {
+            LOGGER.log(WARNING, "Block {0} has no block items, cannot write to staging path", blockNumber);
             sendBlockNotification(blockNumber, false, source);
             return;
         }
