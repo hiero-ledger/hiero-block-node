@@ -21,8 +21,8 @@ import org.hiero.block.node.base.Loggable;
 ///     session is never evicted by its own admission. The stuck session with the highest block goes first, the low
 ///     priority one on a tie: a session waiting for order above the first block after the last verified block that no
 ///     session holds. When no session is stuck, the low priority sessions go before any high priority session. The
-///     session the publisher is still streaming is never evicted. Must be at least 13. A prime number is recommended,
-///     as the default 101 is; a Mersenne number (2 to the power of n, minus 1) is acceptable.
+///     session the publisher is still streaming is never evicted. Must be at least 7. A prime number is recommended,
+///     as the default 31 is; a Mersenne number (2 to the power of n, minus 1) is acceptable.
 /// @param firstOrderedBlock the first block number that will require strict ordering. All blocks below this
 ///     setting will not await order, and successful verification will be reported immediately.
 /// @param allSourcesRequireOrdering if true, strict ordering of the next expected block to verify will be enforced
@@ -35,7 +35,7 @@ import org.hiero.block.node.base.Loggable;
 @ConfigData("verification")
 public record VerificationConfig(
     @Loggable @ConfigProperty(defaultValue = "100") int recentlyVerifiedBlocksBufferSize,
-    @Loggable @ConfigProperty(defaultValue = "101") @Min(13) int activeSessionsBufferSize,
+    @Loggable @ConfigProperty(defaultValue = "31") @Min(7) int activeSessionsBufferSize,
     @Loggable @ConfigProperty(defaultValue = "0") long firstOrderedBlock,
     @Loggable @ConfigProperty(defaultValue = "true") boolean allSourcesRequireOrdering,
     @Loggable @ConfigProperty(defaultValue = "false") boolean dumpEnabled,

@@ -21,8 +21,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 /// Tests for the [OrderAwareEvictionPolicy], exercised on synthetic snapshots
 /// without any session, executor or verification. Unless a test says otherwise,
-/// the policy is built from the default configuration, whose limit of 101 puts
-/// the backup position at the ninth session from the highest block down.
+/// the policy is built from the default configuration, whose limit of 31 puts
+/// the backup position at the third session from the highest block down.
 @DisplayName("Order Aware Eviction Policy Tests")
 class OrderAwareEvictionPolicyTest {
     /// The instance under test, built from the default configuration.
@@ -165,7 +165,7 @@ class OrderAwareEvictionPolicyTest {
     }
 
     /// Tests for the sessions that complete on their own, finishing or progressing,
-    /// which are never the best candidate. Each test uses the limit of 13, whose
+    /// which are never the best candidate. Each test uses the limit of 7, whose
     /// backup position is the third session from the highest block down: a backup
     /// candidate selected below the highest session shows that no session was taken
     /// as stuck, since the highest stuck session would have been selected otherwise.
@@ -173,70 +173,70 @@ class OrderAwareEvictionPolicyTest {
     @DisplayName("Sessions That Complete On Their Own")
     class SessionsThatCompleteOnTheirOwn {
         /// This test aims to assert that a run contiguous with the last verified block
-        /// is not taken as stuck: with the last verified block 6, the sessions 7 to 21
-        /// each wait only for blocks held below them, so the third from the top, 19,
-        /// is selected rather than the highest, 21.
+        /// is not taken as stuck: with the last verified block 6, the sessions 7 to 13
+        /// each wait only for blocks held below them, so the third from the top, 11,
+        /// is selected rather than the highest, 13.
         @Test
         @DisplayName("selectForEviction() does not take a run contiguous with the last verified block as stuck")
         void testDoesNotTakeARunContiguousWithTheLastVerifiedBlockAsStuck() {
-            assertThat(policyWithLimit(13).selectForEviction(snapshot(run(7, 21, 0), keys(), null, 6L)))
-                    .isEqualTo(key(19, 12));
+            assertThat(policyWithLimit(7).selectForEviction(snapshot(run(7, 13, 0), keys(), null, 6L)))
+                    .isEqualTo(key(11, 4));
         }
 
         /// This test aims to assert that sessions at or below the last verified block,
         /// such as re-deliveries, are not taken as stuck: with the last verified block
-        /// 60, the sessions 40 to 54 do not wait for order, so the third from the top,
-        /// 52, is selected.
+        /// 60, the sessions 40 to 46 do not wait for order, so the third from the top,
+        /// 44, is selected.
         @Test
         @DisplayName("selectForEviction() does not take sessions at or below the last verified block as stuck")
         void testDoesNotTakeSessionsAtOrBelowTheLastVerifiedBlockAsStuck() {
-            assertThat(policyWithLimit(13).selectForEviction(snapshot(run(40, 54, 0), keys(), null, 60L)))
-                    .isEqualTo(key(52, 12));
+            assertThat(policyWithLimit(7).selectForEviction(snapshot(run(40, 46, 0), keys(), null, 60L)))
+                    .isEqualTo(key(44, 4));
         }
 
         /// This test aims to assert that sessions below `firstOrderedBlock` are not
-        /// taken as stuck: with the last verified block 10, the sessions 80 to 94 sit
+        /// taken as stuck: with the last verified block 10, the sessions 80 to 86 sit
         /// far above the first gap, 11, yet below the first ordered block 100 they never
-        /// wait for order, so the third from the top, 92, is selected.
+        /// wait for order, so the third from the top, 84, is selected.
         @Test
         @DisplayName("selectForEviction() does not take sessions below the first ordered block as stuck")
         void testDoesNotTakeSessionsBelowTheFirstOrderedBlockAsStuck() {
             final OrderAwareEvictionPolicy policy = new OrderAwareEvictionPolicy(config(
-                    Map.of("verification.activeSessionsBufferSize", "13", "verification.firstOrderedBlock", "100")));
-            assertThat(policy.selectForEviction(snapshot(run(80, 94, 0), keys(), null, 10L)))
-                    .isEqualTo(key(92, 12));
+                    Map.of("verification.activeSessionsBufferSize", "7", "verification.firstOrderedBlock", "100")));
+            assertThat(policy.selectForEviction(snapshot(run(80, 86, 0), keys(), null, 10L)))
+                    .isEqualTo(key(84, 4));
         }
 
         /// This test aims to assert that before any block is verified (last verified
         /// block -1) no session is taken as stuck, since the ordering stage lets nothing
-        /// wait until it adopts the first block that verifies. At the limit of 13, two
-        /// snapshots are handed over: the run 1 to 13, and the sessions 0 to 2 and 5 to 14
-        /// with the blocks 3 and 4 missing. Each time the third session from the top, 11
-        /// and then 12, is selected as a backup candidate, where taking the sessions as
-        /// stuck would select the highest, 13 and then 14.
+        /// wait until it adopts the first block that verifies. At the limit of 7, two
+        /// snapshots are handed over: the run 1 to 7, and the sessions 0 to 2 and 5 to 8
+        /// with the blocks 3 and 4 missing. Each time the third session from the top, 5
+        /// and then 6, is selected as a backup candidate, where taking the sessions as
+        /// stuck would select the highest, 7 and then 8.
         @Test
         @DisplayName("selectForEviction() takes no session as stuck before any block is verified")
         void testTakesNoSessionAsStuckBeforeAnyBlockIsVerified() {
-            final OrderAwareEvictionPolicy policy = policyWithLimit(13);
-            assertThat(policy.selectForEviction(snapshot(run(1, 13, 0), keys(), null, -1L)))
-                    .isEqualTo(key(11, 10));
+            final OrderAwareEvictionPolicy policy = policyWithLimit(7);
+            assertThat(policy.selectForEviction(snapshot(run(1, 7, 0), keys(), null, -1L)))
+                    .isEqualTo(key(5, 4));
             final NavigableSet<SessionKey> withAGap = new TreeSet<>(run(0, 2, 0));
-            withAGap.addAll(run(5, 14, 3));
+            withAGap.addAll(run(5, 8, 3));
             assertThat(policy.selectForEviction(snapshot(withAGap, keys(), null, -1L)))
-                    .isEqualTo(key(12, 10));
+                    .isEqualTo(key(6, 4));
         }
 
         /// This test aims to assert that a run spread over both lanes is not taken as
         /// stuck: with the last verified block 6, the low priority sessions 7, 8 and 10
-        /// and the high priority sessions 9 and 11 to 22 hold every block from 7 to 22,
+        /// and the high priority sessions 9 and 11 to 13 hold every block from 7 to 13,
         /// so the low priority session with the highest block, 10, is selected as a
-        /// backup candidate rather than the highest session, 22.
+        /// backup candidate rather than the highest session, 13.
         @Test
         @DisplayName("selectForEviction() does not take a run spread over both lanes as stuck")
         void testDoesNotTakeARunSpreadOverBothLanesAsStuck() {
-            final NavigableSet<SessionKey> highPriority = with(run(11, 22, 4), key(9, 3));
+            final NavigableSet<SessionKey> highPriority = with(run(11, 13, 4), key(9, 3));
             final NavigableSet<SessionKey> lowPriority = keys(key(7, 0), key(8, 1), key(10, 2));
-            assertThat(policyWithLimit(13).selectForEviction(snapshot(highPriority, lowPriority, null, 6L)))
+            assertThat(policyWithLimit(7).selectForEviction(snapshot(highPriority, lowPriority, null, 6L)))
                     .isEqualTo(key(10, 2));
         }
     }
@@ -302,16 +302,16 @@ class OrderAwareEvictionPolicyTest {
     class BackupLowPrioritySession {
         /// This test aims to assert that a low priority session goes before any high
         /// priority session even when the whole publisher run waits on it: with the
-        /// last verified block 100, the publisher holds 102 to 201 and is streaming
-        /// 203, after its sessions above the missing 101 were evicted, and backfill
+        /// last verified block 100, the publisher holds 102 to 130 and is streaming
+        /// 132, after its sessions above the missing 101 were evicted, and backfill
         /// delivers 101. Nothing other than the active session is stuck, and evicting
         /// 101 opens a gap below the run, yet 101 is selected rather than the high
-        /// priority session at the backup position, the ninth from the top, 194.
+        /// priority session at the backup position, the third from the top, 129.
         @Test
         @DisplayName("selectForEviction() selects the low priority session that closes the gap below a publisher run")
         void testSelectsTheLowPrioritySessionThatClosesTheGapBelowAPublisherRun() {
-            final SessionKey active = key(203, 101);
-            final NavigableSet<SessionKey> highPriority = with(run(102, 201, 1), active);
+            final SessionKey active = key(132, 30);
+            final NavigableSet<SessionKey> highPriority = with(run(102, 130, 1), active);
             assertThat(toTest.selectForEviction(snapshot(highPriority, keys(key(101, 0)), active, 100L)))
                     .isEqualTo(key(101, 0));
         }
@@ -319,13 +319,13 @@ class OrderAwareEvictionPolicyTest {
         /// This test aims to assert that when high priority sessions wait on every low
         /// priority session, the one with the highest block goes: with the last
         /// verified block 100, the backfilled chunk 101 to 110 connects the publisher
-        /// sessions 111 to 200 and the streaming 202, so the top of the chunk, 110, is
-        /// selected rather than the ninth high priority session from the top, 193.
+        /// sessions 111 to 130 and the streaming 132, so the top of the chunk, 110, is
+        /// selected rather than the third high priority session from the top, 129.
         @Test
         @DisplayName("selectForEviction() selects the top of a backfilled chunk below a publisher run")
         void testSelectsTheTopOfABackfilledChunkBelowAPublisherRun() {
-            final SessionKey active = key(202, 100);
-            final NavigableSet<SessionKey> highPriority = with(run(111, 200, 10), active);
+            final SessionKey active = key(132, 30);
+            final NavigableSet<SessionKey> highPriority = with(run(111, 130, 10), active);
             assertThat(toTest.selectForEviction(snapshot(highPriority, run(101, 110, 0), active, 100L)))
                     .isEqualTo(key(110, 9));
         }
@@ -339,12 +339,13 @@ class OrderAwareEvictionPolicyTest {
     class BackupPosition {
         /// This test aims to assert that the backup position is the configured limit
         /// divided by 11, truncated, and never above the third session: a limit below
-        /// 33 gives the third session from the top, 33 to 43 the third, 44 the fourth,
-        /// the default 101 the ninth and 127 the eleventh. Each limit is exercised with
+        /// 33, the default 31 and the minimum 7 included, gives the third session from
+        /// the top, 33 to 43 the third, 44 the fourth, 101 the ninth and 127 the
+        /// eleventh. Each limit is exercised with
         /// a full buffer of publisher sessions, as many as the limit, contiguous with the
         /// last verified block 1000, so that no session is stuck.
         @ParameterizedTest(name = "limit {0} selects position {1}")
-        @CsvSource({"13, 3", "32, 3", "33, 3", "43, 3", "44, 4", "101, 9", "127, 11"})
+        @CsvSource({"7, 3", "11, 3", "17, 3", "31, 3", "32, 3", "33, 3", "43, 3", "44, 4", "101, 9", "127, 11"})
         @DisplayName("selectForEviction() selects the high priority session at the backup position for the limit")
         void testSelectsTheHighPrioritySessionAtTheBackupPositionForTheLimit(final int limit, final int position) {
             final long highestBlock = 1000L + limit;
@@ -355,37 +356,37 @@ class OrderAwareEvictionPolicyTest {
         }
 
         /// This test aims to assert that the active publisher session above the backup
-        /// position counts as one of the positions: at the limit of 13, the publisher
-        /// streams 114 above the run 101 to 113, and the third session from the top,
-        /// 112, is selected, not the third session other than the active one.
+        /// position counts as one of the positions: at the limit of 7, the publisher
+        /// streams 107 above the run 101 to 106, and the third session from the top,
+        /// 105, is selected, not the third session other than the active one.
         @Test
         @DisplayName("selectForEviction() counts the active publisher session above the backup position")
         void testCountsTheActivePublisherSessionAboveTheBackupPosition() {
-            final SessionKey active = key(114, 13);
-            assertThat(policyWithLimit(13).selectForEviction(snapshot(run(101, 114, 0), keys(), active, 100L)))
-                    .isEqualTo(key(112, 11));
+            final SessionKey active = key(107, 6);
+            assertThat(policyWithLimit(7).selectForEviction(snapshot(run(101, 107, 0), keys(), active, 100L)))
+                    .isEqualTo(key(105, 4));
         }
 
         /// This test aims to assert that when the session at the backup position is the
-        /// active publisher session, the next one up is selected: at the limit of 13,
-        /// the publisher resends block 112 after it sent 113 and 114, so the third
-        /// session from the top is the active one, and 113, the block the publisher
-        /// sends next, is selected rather than 111 below it, which would hold the
+        /// active publisher session, the next one up is selected: at the limit of 7,
+        /// the publisher resends block 105 after it sent 106 and 107, so the third
+        /// session from the top is the active one, and 106, the block the publisher
+        /// sends next, is selected rather than 104 below it, which would hold the
         /// active block back.
         @Test
         @DisplayName(
                 "selectForEviction() selects the next session up when the backup position is the active publisher session")
         void testSelectsTheNextSessionUpWhenTheBackupPositionIsTheActivePublisherSession() {
-            final SessionKey active = key(112, 13);
-            final NavigableSet<SessionKey> highPriority = with(run(101, 111, 0), key(113, 11), key(114, 12), active);
-            assertThat(policyWithLimit(13).selectForEviction(snapshot(highPriority, keys(), active, 100L)))
-                    .isEqualTo(key(113, 11));
+            final SessionKey active = key(105, 6);
+            final NavigableSet<SessionKey> highPriority = with(run(101, 104, 0), key(106, 4), key(107, 5), active);
+            assertThat(policyWithLimit(7).selectForEviction(snapshot(highPriority, keys(), active, 100L)))
+                    .isEqualTo(key(106, 4));
         }
 
         /// This test aims to assert that the lowest high priority session stands in for
         /// the backup position when the lane holds fewer sessions than that, so the
         /// policy selects a session for any snapshot, although a full buffer never hands
-        /// over one this short: at the limit of 13, a snapshot holding only the session
+        /// over one this short: at the limit of 7, a snapshot holding only the session
         /// for block 5 and the active session 6 above it gets the lowest session, 5, the
         /// second from the top.
         @Test
@@ -393,7 +394,7 @@ class OrderAwareEvictionPolicyTest {
                 "selectForEviction() selects the lowest high priority session when the lane is shorter than the backup position")
         void testSelectsTheLowestHighPrioritySessionWhenTheLaneIsShorterThanTheBackupPosition() {
             final SessionKey active = key(6, 1);
-            assertThat(policyWithLimit(13).selectForEviction(snapshot(keys(key(5, 0), active), keys(), active, 4L)))
+            assertThat(policyWithLimit(7).selectForEviction(snapshot(keys(key(5, 0), active), keys(), active, 4L)))
                     .isEqualTo(key(5, 0));
         }
     }
@@ -496,13 +497,13 @@ class OrderAwareEvictionPolicyTest {
         /// session, never the active one, and only a key the snapshot holds: two
         /// hundred snapshots of random lanes, last verified blocks and active sessions,
         /// drawn from a fixed seed so every run is the same, are each handed to the
-        /// policy at the default limit and at the minimum limit of 13.
+        /// policy at the default limit and at the minimum limit of 7.
         @Test
         @DisplayName(
                 "selectForEviction() selects a held session other than the active one whenever the snapshot holds one")
         void testSelectsAHeldSessionOtherThanTheActiveOneWheneverTheSnapshotHoldsOne() {
             final Random random = new Random(3634L);
-            final List<OrderAwareEvictionPolicy> policies = List.of(toTest, policyWithLimit(13));
+            final List<OrderAwareEvictionPolicy> policies = List.of(toTest, policyWithLimit(7));
             for (int round = 0; round < 200; round++) {
                 final long lastVerified = random.nextInt(10) - 1L;
                 final NavigableSet<SessionKey> highPriority = randomLane(random, lastVerified, 0);

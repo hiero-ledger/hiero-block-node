@@ -34,7 +34,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 @DisplayName("Active Sessions Buffer Tests")
 class ActiveSessionsBufferTest {
     /// The buffer limit of every test, the smallest the configuration accepts.
-    private static final int BUFFER_SIZE = 13;
+    private static final int BUFFER_SIZE = 7;
     /// The metrics the buffer under test records.
     private MetricsHolder metrics;
     /// The last verified block handed to the buffer under test.
@@ -111,16 +111,16 @@ class ActiveSessionsBufferTest {
 
         /// This test aims to assert that an admission into a full buffer makes room before
         /// it adds its session, so the policy never sees the session being admitted and
-        /// never evicts it: the backfilled sessions 1 to 13 fill the buffer, and when the
+        /// never evicts it: the backfilled sessions 1 to 7 fill the buffer, and when the
         /// publisher session 20 is admitted, the snapshot handed to the policy holds only
         /// the backfilled sessions, no active publisher session yet. No block is verified,
         /// so no session waits for order, and the policy selects the highest backfilled
-        /// session, 13, as the first backup candidate, although 20 is higher. 20 is then
+        /// session, 7, as the first backup candidate, although 20 is higher. 20 is then
         /// added as the active publisher session.
         @Test
         @DisplayName("admit() makes room before adding a session, so the policy never sees the session being admitted")
         void testMakesRoomBeforeAddingASessionSoThePolicyNeverSeesTheSessionBeingAdmitted() {
-            final List<StandInSession> backfilled = admitRun(1, 13, BlockSource.BACKFILL);
+            final List<StandInSession> backfilled = admitRun(1, 7, BlockSource.BACKFILL);
             final StandInSession published = publisherSession(20);
             toTest.admit(published);
             assertThat(policy.snapshots()).hasSize(1);
@@ -128,13 +128,13 @@ class ActiveSessionsBufferTest {
             assertThat(snapshot.highPrioritySessions()).isEmpty();
             assertThat(snapshot.lowPrioritySessions())
                     .extracting(SessionKey::blockNumber)
-                    .containsExactlyElementsOf(blocks(1, 13));
+                    .containsExactlyElementsOf(blocks(1, 7));
             assertThat(snapshot.activeHighPrioritySession()).isNull();
             assertThat(policy.selections()).containsExactly(backfilled.getLast().sessionKey());
             assertThat(published.cancelCalls()).isZero();
             assertThat(toTest.snapshot().highPrioritySessions()).containsExactly(published.sessionKey());
             assertThat(toTest.activePublisherSession()).isSameAs(published);
-            assertThat(gauge()).isEqualTo(13L);
+            assertThat(gauge()).isEqualTo(7L);
         }
     }
 
@@ -237,52 +237,52 @@ class ActiveSessionsBufferTest {
         /// This test aims to assert that the session the policy selects is removed from its
         /// lane, cancelled once and counted in the evictions counter of its lane when its
         /// cancellation stopped it, and that the session being admitted is added after it:
-        /// the backfilled sessions 2 to 14 fill the buffer, no block is verified, so no
-        /// session waits for order, and the admission of 15 evicts the highest backfilled
-        /// session, 14, as the first backup candidate, then adds 15, which is never
+        /// the backfilled sessions 2 to 8 fill the buffer, no block is verified, so no
+        /// session waits for order, and the admission of 9 evicts the highest backfilled
+        /// session, 8, as the first backup candidate, then adds 9, which is never
         /// cancelled although it is higher.
         @Test
         @DisplayName("admit() evicts, cancels and counts what the policy selects, then adds the new session")
         void testEvictsCancelsAndCountsTheSelectedSession() {
-            final List<StandInSession> admitted = admitRun(2, 14, BlockSource.BACKFILL);
-            final StandInSession newcomer = newSession(15, BlockSource.BACKFILL);
+            final List<StandInSession> admitted = admitRun(2, 8, BlockSource.BACKFILL);
+            final StandInSession newcomer = newSession(9, BlockSource.BACKFILL);
             toTest.admit(newcomer);
             final StandInSession highestHeld = admitted.getLast();
             assertThat(policy.selections()).containsExactly(highestHeld.sessionKey());
             assertThat(highestHeld.cancelCalls()).isEqualTo(1);
             assertThat(newcomer.cancelCalls()).isZero();
-            final List<Long> kept = new ArrayList<>(blocks(2, 13));
-            kept.add(15L);
+            final List<Long> kept = new ArrayList<>(blocks(2, 7));
+            kept.add(9L);
             assertThat(toTest.snapshot().lowPrioritySessions())
                     .extracting(SessionKey::blockNumber)
                     .containsExactlyElementsOf(kept);
             assertThat(evictedLowPriority()).isEqualTo(1L);
-            assertThat(gauge()).isEqualTo(13L);
+            assertThat(gauge()).isEqualTo(7L);
         }
 
         /// This test aims to assert that complete sessions are cleared before the policy
         /// is consulted: the session for block 2 of the full buffer completes, and when the
-        /// admission of 15 finds the buffer full, clearing it first makes room, so nothing
+        /// admission of 9 finds the buffer full, clearing it first makes room, so nothing
         /// is evicted and the policy is not consulted.
         @Test
         @DisplayName("admit() clears complete sessions before consulting the policy")
         void testClearsCompleteSessionsBeforeConsultingThePolicy() {
-            final List<StandInSession> admitted = admitRun(2, 14, BlockSource.BACKFILL);
+            final List<StandInSession> admitted = admitRun(2, 8, BlockSource.BACKFILL);
             admitted.getFirst().completeOnItsOwn();
-            toTest.admit(newSession(15, BlockSource.BACKFILL));
+            toTest.admit(newSession(9, BlockSource.BACKFILL));
             assertThat(policy.snapshots()).isEmpty();
             assertThat(admitted)
                     .allSatisfy(session -> assertThat(session.cancelCalls()).isZero());
             assertThat(toTest.snapshot().lowPrioritySessions())
                     .extracting(SessionKey::blockNumber)
-                    .containsExactlyElementsOf(blocks(3, 15));
+                    .containsExactlyElementsOf(blocks(3, 9));
             assertThat(evictedLowPriority()).isZero();
         }
 
         /// This test aims to assert that a selected session whose result was already
         /// produced when it was cancelled (its cancellation returns false while its result
         /// handling is still running) is removed but not counted as evicted: the session
-        /// for block 20 has produced its result, and when the admission of 14 finds the
+        /// for block 20 has produced its result, and when the admission of 8 finds the
         /// buffer full, the policy selects 20, the highest backfilled session.
         @Test
         @DisplayName("admit() does not count a selected session that had already produced its result")
@@ -290,21 +290,21 @@ class ActiveSessionsBufferTest {
             final StandInSession highest = newSession(20, BlockSource.BACKFILL);
             toTest.admit(highest);
             highest.produceResultWhileItIsStillBeingHandled();
-            admitRun(2, 14, BlockSource.BACKFILL);
+            admitRun(2, 8, BlockSource.BACKFILL);
             assertThat(policy.selections()).containsExactly(highest.sessionKey());
             assertThat(highest.cancelCalls()).isEqualTo(1);
             assertThat(toTest.snapshot().lowPrioritySessions())
                     .extracting(SessionKey::blockNumber)
-                    .containsExactlyElementsOf(blocks(2, 14));
+                    .containsExactlyElementsOf(blocks(2, 8));
             assertThat(evictedLowPriority()).isZero();
         }
 
         /// This test aims to assert that every admission into a full buffer evicts one of
         /// the sessions already held, even when no session is stuck, so the count never
         /// exceeds the limit: with the last verified block 1, the backfilled sessions 2 to
-        /// 14 form a run with it and fill the buffer. The admission of 15 finds no session
-        /// stuck and evicts the highest held backfilled session, 14, which leaves 15 stuck
-        /// above the gap at 14 once it is added, so the admission of 16 evicts 15. Each is
+        /// 8 form a run with it and fill the buffer. The admission of 9 finds no session
+        /// stuck and evicts the highest held backfilled session, 8, which leaves 9 stuck
+        /// above the gap at 8 once it is added, so the admission of 10 evicts 9. Each is
         /// cancelled and counted, no session is evicted by its own admission, and the gauge
         /// reports the limit.
         @Test
@@ -312,49 +312,49 @@ class ActiveSessionsBufferTest {
                 "admit() evicts one held session on every admission into a full buffer, even when no session is stuck")
         void testEvictsOneHeldSessionOnEveryAdmissionIntoAFullBufferEvenWhenNoSessionIsStuck() {
             lastVerifiedBlock.set(1L);
-            final List<StandInSession> admitted = admitRun(2, 16, BlockSource.BACKFILL);
+            final List<StandInSession> admitted = admitRun(2, 10, BlockSource.BACKFILL);
             assertThat(policy.snapshots()).hasSize(2);
             assertThat(policy.selections())
                     .containsExactly(
-                            admitted.get(12).sessionKey(), admitted.get(13).sessionKey());
-            assertThat(admitted.get(12).cancelCalls()).isEqualTo(1);
-            assertThat(admitted.get(13).cancelCalls()).isEqualTo(1);
-            assertThat(admitted.get(14).cancelCalls()).isZero();
-            final List<Long> kept = new ArrayList<>(blocks(2, 13));
-            kept.add(16L);
+                            admitted.get(6).sessionKey(), admitted.get(7).sessionKey());
+            assertThat(admitted.get(6).cancelCalls()).isEqualTo(1);
+            assertThat(admitted.get(7).cancelCalls()).isEqualTo(1);
+            assertThat(admitted.get(8).cancelCalls()).isZero();
+            final List<Long> kept = new ArrayList<>(blocks(2, 7));
+            kept.add(10L);
             assertThat(toTest.snapshot().lowPrioritySessions())
                     .extracting(SessionKey::blockNumber)
                     .containsExactlyElementsOf(kept);
             assertThat(evictedLowPriority()).isEqualTo(2L);
-            assertThat(gauge()).isEqualTo(13L);
+            assertThat(gauge()).isEqualTo(7L);
         }
 
         /// This test aims to assert that when the lanes hold publisher sessions only and
         /// none is stuck, the publisher session at the backup position is evicted and
         /// counted in the high priority lane, never the session being admitted: with the
-        /// last verified block 100, the complete publisher blocks 101 to 113 fill the
-        /// buffer and the publisher starts block 114, which is added once room is made, so
-        /// the third held session from the top, 111, is evicted.
+        /// last verified block 100, the complete publisher blocks 101 to 107 fill the
+        /// buffer and the publisher starts block 108, which is added once room is made, so
+        /// the third held session from the top, 105, is evicted.
         @Test
         @DisplayName(
                 "admit() evicts the publisher session at the backup position when the lanes hold publisher sessions only")
         void testEvictsThePublisherSessionAtTheBackupPositionWhenTheLanesHoldPublisherSessionsOnly() {
             lastVerifiedBlock.set(100L);
-            final List<StandInSession> admitted = admitPublisherRun(101, 113);
-            final StandInSession streaming = publisherSession(114);
+            final List<StandInSession> admitted = admitPublisherRun(101, 107);
+            final StandInSession streaming = publisherSession(108);
             toTest.admit(streaming);
-            final StandInSession atBackupPosition = admitted.get(10);
+            final StandInSession atBackupPosition = admitted.get(4);
             assertThat(policy.selections()).containsExactly(atBackupPosition.sessionKey());
             assertThat(atBackupPosition.cancelCalls()).isEqualTo(1);
             assertThat(streaming.cancelCalls()).isZero();
             assertThat(toTest.snapshot().highPrioritySessions())
                     .extracting(SessionKey::blockNumber)
-                    .doesNotContain(111L)
-                    .hasSize(13)
-                    .contains(114L);
+                    .doesNotContain(105L)
+                    .hasSize(7)
+                    .contains(108L);
             assertThat(toTest.activePublisherSession()).isSameAs(streaming);
             assertThat(evictedHighPriority()).isEqualTo(1L);
-            assertThat(gauge()).isEqualTo(13L);
+            assertThat(gauge()).isEqualTo(7L);
         }
     }
 
