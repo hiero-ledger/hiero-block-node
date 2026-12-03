@@ -1,0 +1,54 @@
+{
+  "modelRevision": "7463294a1c03",
+  "quintVersion": "0.33.0",
+  "traces": [
+    {
+      "file": "clean_1pub.itf.json",
+      "instance": "est_clean_1pub",
+      "property": "NotCleanDone",
+      "bounds": "pubs=1, base=8, max=10, stallK=3, maxFaults=0, maxSteps=40",
+      "seed": "0x41560001",
+      "baseBlock": 8,
+      "maxBlock": 10,
+      "stallK": 3,
+      "inOrderStorage": true,
+      "category": "clean_1pub"
+    },
+    {
+      "file": "clean_2pub_skip_settle.itf.json",
+      "instance": "est_clean_2pub",
+      "property": "NotSkipAndSettled",
+      "bounds": "pubs=2, base=8, max=10, stallK=3, maxFaults=0, maxSteps=45",
+      "seed": "0x41560002",
+      "baseBlock": 8,
+      "maxBlock": 10,
+      "stallK": 3,
+      "inOrderStorage": true,
+      "category": "clean_2pub_skip_settle"
+    },
+    {
+      "file": "clean_2pub_split_suppliers.itf.json",
+      "instance": "est_clean_2pub",
+      "property": "NotSplitSuppliersSettled",
+      "bounds": "pubs=2, base=8, max=10, stallK=3, maxFaults=0, maxSteps=45",
+      "seed": "0x41560003",
+      "baseBlock": 8,
+      "maxBlock": 10,
+      "stallK": 3,
+      "inOrderStorage": true,
+      "category": "clean_2pub_block10_before_9"
+    },
+    {
+      "file": "clean_2pub_skip_resend_settle.itf.json",
+      "instance": "est_stall_2pub",
+      "property": "NotSkipResendSettled",
+      "bounds": "pubs=2, base=8, max=14, stallK=3, maxFaults=0, maxSteps=60",
+      "seed": "0x41560004",
+      "baseBlock": 8,
+      "maxBlock": 14,
+      "stallK": 3,
+      "inOrderStorage": true,
+      "category": "clean_2pub_skip_resend_settle"
+    }
+  ]
+}
