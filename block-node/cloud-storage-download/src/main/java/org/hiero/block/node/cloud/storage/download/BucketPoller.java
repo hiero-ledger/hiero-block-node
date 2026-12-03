@@ -291,7 +291,8 @@ class BucketPoller implements Runnable {
     /// opening the object, so it does not start a download of the whole block.
     private boolean hasBlock(final long nodeId, final long block) throws IOException, S3ResponseException {
         final String key = BlockKeys.blockKey(config.objectKeyPrefix(), nodeId, block);
-        // the listing matches by prefix, so only an exact key counts
+        // the listing matches by prefix and returns keys in ascending order, so the exact key, when
+        // it exists, is always the first; any other key returned is not the block
         return s3Client.listObjectsPage(key, null, null, 1).keys().contains(key);
     }
 
@@ -356,7 +357,9 @@ class BucketPoller implements Runnable {
                 if (download != null) {
                     download.cancel(true);
                 }
-                progress.end("interrupted");
+                if (Thread.currentThread().isInterrupted()) {
+                    progress.end("interrupted");
+                }
             } else if (download == null) {
                 progress.alreadyStored(blockNumber);
             } else {
