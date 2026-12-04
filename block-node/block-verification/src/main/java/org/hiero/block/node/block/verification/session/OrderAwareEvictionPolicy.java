@@ -76,8 +76,9 @@ import org.hiero.block.node.block.verification.session.BlockVerificationSession.
 /// own admission.
 public final class OrderAwareEvictionPolicy implements SessionEvictionPolicy {
     /// The prime the configured limit is divided by to find the backup position.
-    /// It is fixed, not configurable: with the default limit of 101 the backup
-    /// position is the ninth session from the highest block down.
+    /// It is fixed, not configurable: the default limit of 31 divided by 11 is 2,
+    /// below the lowest backup position, so the backup position is the third
+    /// session from the highest block down.
     private static final int BACKUP_POSITION_DIVISOR = 11;
     /// The lowest backup position: the third session from the highest block down.
     private static final int MINIMUM_BACKUP_POSITION = 3;

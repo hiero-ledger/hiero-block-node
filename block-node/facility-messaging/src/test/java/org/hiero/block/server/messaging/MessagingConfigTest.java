@@ -16,13 +16,24 @@ import org.junit.jupiter.params.provider.ValueSource;
  */
 class MessagingConfigTest {
     /**
-     * This test aims to assert that the unvalidated block queue holds 32 blocks when nothing else is configured.
+     * This test aims to assert that the block notification queue holds 1024 notifications when nothing else is
+     * configured. Notifications are small, so a big queue costs little memory.
      */
     @Test
-    @DisplayName("The unvalidated block queue size defaults to 32")
-    void unvalidatedBlockQueueSizeDefaultsTo32() {
+    @DisplayName("The block notification queue size defaults to 1024")
+    void blockNotificationQueueSizeDefaultsTo1024() {
         final MessagingConfig config = TestConfig.getConfig().getConfigData(MessagingConfig.class);
-        assertEquals(32, config.unvalidatedBlockQueueSize());
+        assertEquals(1024, config.blockNotificationQueueSize());
+    }
+
+    /**
+     * This test aims to assert that the unvalidated block queue holds 8 blocks when nothing else is configured.
+     */
+    @Test
+    @DisplayName("The unvalidated block queue size defaults to 8")
+    void unvalidatedBlockQueueSizeDefaultsTo8() {
+        final MessagingConfig config = TestConfig.getConfig().getConfigData(MessagingConfig.class);
+        assertEquals(8, config.unvalidatedBlockQueueSize());
     }
 
     /**
@@ -41,13 +52,13 @@ class MessagingConfigTest {
     }
 
     /**
-     * This test aims to assert that the verified block queue holds 32 blocks when nothing else is configured.
+     * This test aims to assert that the verified block queue holds 8 blocks when nothing else is configured.
      */
     @Test
-    @DisplayName("The verified block queue size defaults to 32")
-    void verifiedBlockQueueSizeDefaultsTo32() {
+    @DisplayName("The verified block queue size defaults to 8")
+    void verifiedBlockQueueSizeDefaultsTo8() {
         final MessagingConfig config = TestConfig.getConfig().getConfigData(MessagingConfig.class);
-        assertEquals(32, config.verifiedBlockQueueSize());
+        assertEquals(8, config.verifiedBlockQueueSize());
     }
 
     /**
