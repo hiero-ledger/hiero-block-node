@@ -3,6 +3,7 @@ package org.hiero.block.node.app.fixtures.plugintest;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
+import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -17,11 +18,13 @@ import org.hiero.block.node.spi.BlockNodePlugin;
 import org.hiero.block.node.spi.ServiceBuilder;
 import org.hiero.block.node.spi.blockmessaging.BlockItemHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockItems;
+import org.hiero.block.node.spi.blockmessaging.BlockMessagingFacility;
 import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 
 public class TestVerificationPlugin implements BlockNodePlugin, BlockNotificationHandler, BlockItemHandler {
     private final Set<Long> blocksToFail = new ConcurrentSkipListSet<>();
@@ -56,8 +59,8 @@ public class TestVerificationPlugin implements BlockNodePlugin, BlockNotificatio
                     blockNumber, blocksToFail.remove(blockNumber), blockSource, failureType, isFailureInformational);
         }
         if (currentSession.processBlockItems(blockItems)) {
-            // first send the notification, most likely it will be handled on the same thread
-            context.blockMessaging().sendBlockVerification(currentSession.completeSession());
+            // first send the result, most likely it will be handled on the same thread
+            currentSession.sendResult(context.blockMessaging());
             // then mark as a failure
             if (currentSession.shouldFail) {
                 final long blockNumber = currentSession.blockNumber;
@@ -131,20 +134,15 @@ public class TestVerificationPlugin implements BlockNodePlugin, BlockNotificatio
             return blockItems.isEndOfBlock();
         }
 
-        private VerificationNotification completeSession() {
+        private void sendResult(final BlockMessagingFacility blockMessaging) {
             if (shouldFail) {
-                return new VerificationNotification(
-                        false,
-                        new FailureInfo(failureType, isFailureInformational),
-                        blockNumber,
-                        null,
-                        null,
-                        blockSource);
+                blockMessaging.sendFailedBlockVerification(new VerificationNotification(
+                        new FailureInfo(failureType, isFailureInformational), blockNumber, blockSource));
             } else {
                 // @todo() add a way to either generate a block hash, or be able to add a custom block hash for a given
                 //   block. This is based on needs.
-                return new VerificationNotification(
-                        true, null, blockNumber, null, new BlockUnparsed(blockItems), blockSource);
+                blockMessaging.sendVerifiedBlock(
+                        new VerifiedBlockEvent(blockNumber, Bytes.EMPTY, new BlockUnparsed(blockItems), blockSource));
             }
         }
     }

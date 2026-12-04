@@ -48,6 +48,7 @@ import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.hiero.block.signing.TssBlockSigner;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
@@ -111,16 +112,14 @@ class VerificationServicePluginTest {
             final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed genesis =
                     builder.genesisWithPublication();
             plugin.handleBlockItemsReceived(genesis.block().asBlockItems());
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(genesis.block().number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(genesis.block().blockUnparsed(), VerificationNotification::block)
-                    .returns(genesis.rootHash(), VerificationNotification::blockHash);
+                    .returns(genesis.block().number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                    .returns(genesis.block().blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(genesis.rootHash(), VerifiedBlockEvent::blockHash);
         }
 
         /// This test aims to assert that when the next in line WRAPS block is
@@ -132,16 +131,14 @@ class VerificationServicePluginTest {
             final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed genesis =
                     harnessChainBuilder().genesisWithPublication();
             plugin.handleUnvalidatedBlock(genesis.block().asUnvalidatedNotification(BlockSource.BACKFILL));
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(genesis.block().number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                    .returns(genesis.block().blockUnparsed(), VerificationNotification::block)
-                    .returns(genesis.rootHash(), VerificationNotification::blockHash);
+                    .returns(genesis.block().number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.BACKFILL, VerifiedBlockEvent::source)
+                    .returns(genesis.block().blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(genesis.rootHash(), VerifiedBlockEvent::blockHash);
         }
 
         /// This test aims to assert that a valid block handed to verification
@@ -153,16 +150,14 @@ class VerificationServicePluginTest {
             final HarnessChainBuilder.Signed genesis = harnessChainBuilder().genesisWithPublication();
             plugin.handleUnvalidatedBlock(new UnvalidatedBlockNotification(
                     genesis.block().number(), genesis.block().blockUnparsed(), BlockSource.CLOUD_STORAGE));
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(genesis.block().number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.CLOUD_STORAGE, VerificationNotification::source)
-                    .returns(genesis.block().blockUnparsed(), VerificationNotification::block)
-                    .returns(genesis.rootHash(), VerificationNotification::blockHash);
+                    .returns(genesis.block().number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.CLOUD_STORAGE, VerifiedBlockEvent::source)
+                    .returns(genesis.block().blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(genesis.rootHash(), VerifiedBlockEvent::blockHash);
         }
 
         /// This test aims to assert that an unvalidated block notification
@@ -211,22 +206,19 @@ class VerificationServicePluginTest {
             final List<org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed> chain =
                     signedChain(5);
             plugin.handleBlockItemsReceived(chain.getFirst().block().asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             for (int i = 1; i < chain.size(); i++) {
                 plugin.handleBlockItemsReceived(chain.get(i).block().asBlockItems());
             }
-            final List<VerificationNotification> notifications =
-                    awaitTssChainNotifications(blockMessaging, chain.size());
+            final List<VerifiedBlockEvent> notifications = awaitTssChainNotifications(blockMessaging, chain.size());
             assertThat(notifications).hasSize(chain.size());
             for (int i = 0; i < notifications.size(); i++) {
                 final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed signed = chain.get(i);
                 assertThat(notifications.get(i))
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(signed.block().number(), VerificationNotification::blockNumber)
-                        .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                        .returns(signed.block().blockUnparsed(), VerificationNotification::block)
-                        .returns(signed.rootHash(), VerificationNotification::blockHash);
+                        .returns(signed.block().number(), VerifiedBlockEvent::blockNumber)
+                        .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                        .returns(signed.block().blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(signed.rootHash(), VerifiedBlockEvent::blockHash);
             }
         }
 
@@ -240,22 +232,19 @@ class VerificationServicePluginTest {
             final List<org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed> chain =
                     signedChain(5);
             plugin.handleUnvalidatedBlock(chain.getFirst().block().asUnvalidatedNotification(BlockSource.BACKFILL));
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             for (int i = 1; i < chain.size(); i++) {
                 plugin.handleUnvalidatedBlock(chain.get(i).block().asUnvalidatedNotification(BlockSource.BACKFILL));
             }
-            final List<VerificationNotification> notifications =
-                    awaitTssChainNotifications(blockMessaging, chain.size());
+            final List<VerifiedBlockEvent> notifications = awaitTssChainNotifications(blockMessaging, chain.size());
             assertThat(notifications).hasSize(chain.size());
             for (int i = 0; i < notifications.size(); i++) {
                 final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed signed = chain.get(i);
                 assertThat(notifications.get(i))
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(signed.block().number(), VerificationNotification::blockNumber)
-                        .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                        .returns(signed.block().blockUnparsed(), VerificationNotification::block)
-                        .returns(signed.rootHash(), VerificationNotification::blockHash);
+                        .returns(signed.block().number(), VerifiedBlockEvent::blockNumber)
+                        .returns(BlockSource.BACKFILL, VerifiedBlockEvent::source)
+                        .returns(signed.block().blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(signed.rootHash(), VerifiedBlockEvent::blockHash);
             }
         }
 
@@ -271,7 +260,7 @@ class VerificationServicePluginTest {
             final Map<Long, BlockSource> blockSources = new HashMap<>();
             plugin.handleUnvalidatedBlock(chain.getFirst().block().asUnvalidatedNotification(BlockSource.BACKFILL));
             blockSources.put(chain.getFirst().block().number(), BlockSource.BACKFILL);
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             for (int i = 1; i < chain.size(); i++) {
                 final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed signed = chain.get(i);
                 if (signed.block().number() % 2 == 0) {
@@ -282,21 +271,18 @@ class VerificationServicePluginTest {
                     plugin.handleBlockItemsReceived(signed.block().asBlockItems());
                 }
             }
-            final List<VerificationNotification> notifications =
-                    awaitTssChainNotifications(blockMessaging, chain.size());
+            final List<VerifiedBlockEvent> notifications = awaitTssChainNotifications(blockMessaging, chain.size());
             assertThat(notifications).hasSize(chain.size());
             for (int i = 0; i < notifications.size(); i++) {
                 final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed signed = chain.get(i);
-                final ObjectAssert<VerificationNotification> assertion = assertThat(notifications.get(i));
+                final ObjectAssert<VerifiedBlockEvent> assertion = assertThat(notifications.get(i));
                 assertion
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(signed.block().number(), VerificationNotification::blockNumber)
-                        .returns(signed.block().blockUnparsed(), VerificationNotification::block)
-                        .returns(signed.rootHash(), VerificationNotification::blockHash);
+                        .returns(signed.block().number(), VerifiedBlockEvent::blockNumber)
+                        .returns(signed.block().blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(signed.rootHash(), VerifiedBlockEvent::blockHash);
                 final BlockSource source = blockSources.get(signed.block().number());
                 if (source == BlockSource.PUBLISHER || source == BlockSource.BACKFILL) {
-                    assertion.returns(source, VerificationNotification::source);
+                    assertion.returns(source, VerifiedBlockEvent::source);
                 } else {
                     fail("unrecognized or unsupported source %s".formatted(source));
                 }
@@ -315,16 +301,14 @@ class VerificationServicePluginTest {
             final TestBlock multiProof =
                     base.block().append(wrapBlockProof(base.block().proofs().getFirst()));
             plugin.handleBlockItemsReceived(multiProof.asBlockItems());
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(multiProof.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(multiProof.blockUnparsed(), VerificationNotification::block)
-                    .returns(base.rootHash(), VerificationNotification::blockHash);
+                    .returns(multiProof.number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                    .returns(multiProof.blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(base.rootHash(), VerifiedBlockEvent::blockHash);
         }
 
         /// This test aims to assert that when the next in line WRAPS block is
@@ -341,12 +325,9 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), VerificationNotification::failureInfo)
                     .returns(oneValidOneBad.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         /// This test aims to assert that when the next in line WRAPS block is
@@ -358,8 +339,8 @@ class VerificationServicePluginTest {
             final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed valid =
                     harnessChainBuilder().genesisWithPublication();
             plugin.handleBlockItemsReceived(valid.block().asBlockItems());
-            final List<VerificationNotification> preCheck = blockMessaging.getSentVerificationNotifications(1);
-            assertThat(preCheck).hasSize(1).first().returns(true, VerificationNotification::success);
+            final List<VerifiedBlockEvent> preCheck = blockMessaging.getSentVerifiedBlocks(1);
+            assertThat(preCheck).hasSize(1);
             preCheck.clear();
             final TestBlock invalid = valid.block().append(badTssSignedProof());
             plugin.handleBlockItemsReceived(invalid.asBlockItems());
@@ -367,14 +348,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.informational(FailureType.BAD_BLOCK_PROOF),
                             VerificationNotification::failureInfo)
                     .returns(invalid.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         /// This test exercises the VFE extraction path in SessionResultHandler.
@@ -386,7 +364,7 @@ class VerificationServicePluginTest {
             final List<org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed> chain =
                     signedChain(2);
             plugin.handleBlockItemsReceived(chain.get(0).block().asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1).clear();
+            blockMessaging.getSentVerifiedBlocks(1).clear();
             final TestBlock block1 = chain.get(1).block();
             final List<BlockItemUnparsed> tamperedItems =
                     new ArrayList<>(block1.blockUnparsed().blockItems());
@@ -397,7 +375,6 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(block1.number(), VerificationNotification::blockNumber);
         }
 
@@ -451,14 +428,12 @@ class VerificationServicePluginTest {
             currentTssData = signer.verificationMaterial().tssData();
             doStart();
             plugin.handleBlockItemsReceived(block0.block().asBlockItems());
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(block0.block().number(), VerificationNotification::blockNumber)
-                    .returns(block0.rootHash(), VerificationNotification::blockHash);
+                    .returns(block0.block().number(), VerifiedBlockEvent::blockNumber)
+                    .returns(block0.rootHash(), VerifiedBlockEvent::blockHash);
         }
     }
 
@@ -481,20 +456,18 @@ class VerificationServicePluginTest {
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed genesis =
                     builder.genesisWithPublication();
             plugin.handleBlockItemsReceived(genesis.block().asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1).clear();
+            blockMessaging.getSentVerifiedBlocks(1).clear();
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed block1 =
                     builder.next(1L);
             plugin.handleBlockItemsReceived(block1.block().asBlockItems());
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(block1.block().number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(block1.block().blockUnparsed(), VerificationNotification::block)
-                    .returns(block1.rootHash(), VerificationNotification::blockHash);
+                    .returns(block1.block().number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                    .returns(block1.block().blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(block1.rootHash(), VerifiedBlockEvent::blockHash);
         }
 
         @Test
@@ -504,20 +477,18 @@ class VerificationServicePluginTest {
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed genesis =
                     builder.genesisWithPublication();
             plugin.handleUnvalidatedBlock(genesis.block().asUnvalidatedNotification(BlockSource.BACKFILL));
-            blockMessaging.getSentVerificationNotifications(1).clear();
+            blockMessaging.getSentVerifiedBlocks(1).clear();
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed block1 =
                     builder.next(1L);
             plugin.handleUnvalidatedBlock(block1.block().asUnvalidatedNotification(BlockSource.BACKFILL));
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(block1.block().number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                    .returns(block1.block().blockUnparsed(), VerificationNotification::block)
-                    .returns(block1.rootHash(), VerificationNotification::blockHash);
+                    .returns(block1.block().number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.BACKFILL, VerifiedBlockEvent::source)
+                    .returns(block1.block().blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(block1.rootHash(), VerifiedBlockEvent::blockHash);
         }
 
         @Test
@@ -526,22 +497,19 @@ class VerificationServicePluginTest {
             final List<org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed> chain =
                     signedStateProofChain(5);
             plugin.handleBlockItemsReceived(chain.getFirst().block().asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             for (int i = 1; i < chain.size(); i++) {
                 plugin.handleBlockItemsReceived(chain.get(i).block().asBlockItems());
             }
-            final List<VerificationNotification> notifications =
-                    awaitTssChainNotifications(blockMessaging, chain.size());
+            final List<VerifiedBlockEvent> notifications = awaitTssChainNotifications(blockMessaging, chain.size());
             assertThat(notifications).hasSize(chain.size());
             for (int i = 0; i < notifications.size(); i++) {
                 final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed s = chain.get(i);
                 assertThat(notifications.get(i))
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(s.block().number(), VerificationNotification::blockNumber)
-                        .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                        .returns(s.block().blockUnparsed(), VerificationNotification::block)
-                        .returns(s.rootHash(), VerificationNotification::blockHash);
+                        .returns(s.block().number(), VerifiedBlockEvent::blockNumber)
+                        .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                        .returns(s.block().blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(s.rootHash(), VerifiedBlockEvent::blockHash);
             }
         }
 
@@ -551,22 +519,19 @@ class VerificationServicePluginTest {
             final List<org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed> chain =
                     signedStateProofChain(5);
             plugin.handleUnvalidatedBlock(chain.getFirst().block().asUnvalidatedNotification(BlockSource.BACKFILL));
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             for (int i = 1; i < chain.size(); i++) {
                 plugin.handleUnvalidatedBlock(chain.get(i).block().asUnvalidatedNotification(BlockSource.BACKFILL));
             }
-            final List<VerificationNotification> notifications =
-                    awaitTssChainNotifications(blockMessaging, chain.size());
+            final List<VerifiedBlockEvent> notifications = awaitTssChainNotifications(blockMessaging, chain.size());
             assertThat(notifications).hasSize(chain.size());
             for (int i = 0; i < notifications.size(); i++) {
                 final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed s = chain.get(i);
                 assertThat(notifications.get(i))
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(s.block().number(), VerificationNotification::blockNumber)
-                        .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                        .returns(s.block().blockUnparsed(), VerificationNotification::block)
-                        .returns(s.rootHash(), VerificationNotification::blockHash);
+                        .returns(s.block().number(), VerifiedBlockEvent::blockNumber)
+                        .returns(BlockSource.BACKFILL, VerifiedBlockEvent::source)
+                        .returns(s.block().blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(s.rootHash(), VerifiedBlockEvent::blockHash);
             }
         }
 
@@ -578,7 +543,7 @@ class VerificationServicePluginTest {
             final Map<Long, BlockSource> blockSources = new HashMap<>();
             plugin.handleUnvalidatedBlock(chain.getFirst().block().asUnvalidatedNotification(BlockSource.BACKFILL));
             blockSources.put(chain.getFirst().block().number(), BlockSource.BACKFILL);
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             for (int i = 1; i < chain.size(); i++) {
                 final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed s = chain.get(i);
                 if (s.block().number() % 2 == 0) {
@@ -589,21 +554,18 @@ class VerificationServicePluginTest {
                     plugin.handleBlockItemsReceived(s.block().asBlockItems());
                 }
             }
-            final List<VerificationNotification> notifications =
-                    awaitTssChainNotifications(blockMessaging, chain.size());
+            final List<VerifiedBlockEvent> notifications = awaitTssChainNotifications(blockMessaging, chain.size());
             assertThat(notifications).hasSize(chain.size());
             for (int i = 0; i < notifications.size(); i++) {
                 final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed s = chain.get(i);
-                final ObjectAssert<VerificationNotification> assertion = assertThat(notifications.get(i));
+                final ObjectAssert<VerifiedBlockEvent> assertion = assertThat(notifications.get(i));
                 assertion
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(s.block().number(), VerificationNotification::blockNumber)
-                        .returns(s.block().blockUnparsed(), VerificationNotification::block)
-                        .returns(s.rootHash(), VerificationNotification::blockHash);
+                        .returns(s.block().number(), VerifiedBlockEvent::blockNumber)
+                        .returns(s.block().blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(s.rootHash(), VerifiedBlockEvent::blockHash);
                 final BlockSource source = blockSources.get(s.block().number());
                 if (source == BlockSource.PUBLISHER || source == BlockSource.BACKFILL) {
-                    assertion.returns(source, VerificationNotification::source);
+                    assertion.returns(source, VerifiedBlockEvent::source);
                 } else {
                     fail("unrecognized or unsupported source %s".formatted(source));
                 }
@@ -617,22 +579,20 @@ class VerificationServicePluginTest {
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed genesis =
                     builder.genesisWithPublication();
             plugin.handleBlockItemsReceived(genesis.block().asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1).clear();
+            blockMessaging.getSentVerifiedBlocks(1).clear();
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed base = builder.next(1L);
             // Append a duplicate of the (real, signed) proof so the block carries two valid proofs.
             final TestBlock multiProof =
                     base.block().append(wrapBlockProof(base.block().proofs().getFirst()));
             plugin.handleBlockItemsReceived(multiProof.asBlockItems());
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(multiProof.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(multiProof.blockUnparsed(), VerificationNotification::block)
-                    .returns(base.rootHash(), VerificationNotification::blockHash);
+                    .returns(multiProof.number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                    .returns(multiProof.blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(base.rootHash(), VerifiedBlockEvent::blockHash);
         }
 
         @Test
@@ -642,7 +602,7 @@ class VerificationServicePluginTest {
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed genesis =
                     builder.genesisWithPublication();
             plugin.handleBlockItemsReceived(genesis.block().asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1).clear();
+            blockMessaging.getSentVerifiedBlocks(1).clear();
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed base = builder.next(1L);
             final TestBlock bad = base.block().append(badStateProof());
             plugin.handleBlockItemsReceived(bad.asBlockItems());
@@ -650,12 +610,9 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), VerificationNotification::failureInfo)
                     .returns(bad.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         @Test
@@ -665,12 +622,12 @@ class VerificationServicePluginTest {
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed genesis =
                     builder.genesisWithPublication();
             plugin.handleBlockItemsReceived(genesis.block().asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1).clear();
+            blockMessaging.getSentVerifiedBlocks(1).clear();
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed valid =
                     builder.next(1L);
             plugin.handleBlockItemsReceived(valid.block().asBlockItems());
-            final List<VerificationNotification> preCheck = blockMessaging.getSentVerificationNotifications(1);
-            assertThat(preCheck).hasSize(1).first().returns(true, VerificationNotification::success);
+            final List<VerifiedBlockEvent> preCheck = blockMessaging.getSentVerifiedBlocks(1);
+            assertThat(preCheck).hasSize(1);
             preCheck.clear();
             final TestBlock invalid = valid.block().append(badStateProof());
             plugin.handleBlockItemsReceived(invalid.asBlockItems());
@@ -678,14 +635,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.informational(FailureType.BAD_BLOCK_PROOF),
                             VerificationNotification::failureInfo)
                     .returns(invalid.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         @Test
@@ -695,7 +649,7 @@ class VerificationServicePluginTest {
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed genesis =
                     builder.genesisWithPublication();
             plugin.handleBlockItemsReceived(genesis.block().asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1).clear();
+            blockMessaging.getSentVerifiedBlocks(1).clear();
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed block1 =
                     builder.next(1L);
             final List<BlockItemUnparsed> tamperedItems =
@@ -707,7 +661,6 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(block1.block().number(), VerificationNotification::blockNumber);
         }
 
@@ -756,16 +709,14 @@ class VerificationServicePluginTest {
             // Then, we push the block to the live items RB
             plugin.handleBlockItemsReceived(block0.asBlockItems());
             // Finally, await a single response and assert success
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(block0.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(block0.blockUnparsed(), VerificationNotification::block)
-                    .returns(block0.blockRootHash(), VerificationNotification::blockHash);
+                    .returns(block0.number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                    .returns(block0.blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(block0.blockRootHash(), VerifiedBlockEvent::blockHash);
         }
 
         /// This test aims to assert that a real wrapped record block of a legacy
@@ -788,16 +739,14 @@ class VerificationServicePluginTest {
             // Then, we push the block to the live items RB
             plugin.handleBlockItemsReceived(block.asBlockItems());
             // Finally, await a single response and assert success
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(block.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(block.blockUnparsed(), VerificationNotification::block)
-                    .returns(block.blockRootHash(), VerificationNotification::blockHash);
+                    .returns(block.number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                    .returns(block.blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(block.blockRootHash(), VerifiedBlockEvent::blockHash);
         }
 
         /// This test aims to assert that when the next in line WRB block is
@@ -812,16 +761,14 @@ class VerificationServicePluginTest {
             // Then, we push the block as a backfilled notification
             plugin.handleUnvalidatedBlock(block0.asUnvalidatedNotification(BlockSource.BACKFILL));
             // Finally, await a single response and assert success
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(block0.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                    .returns(block0.blockUnparsed(), VerificationNotification::block)
-                    .returns(block0.blockRootHash(), VerificationNotification::blockHash);
+                    .returns(block0.number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.BACKFILL, VerifiedBlockEvent::source)
+                    .returns(block0.blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(block0.blockRootHash(), VerifiedBlockEvent::blockHash);
         }
 
         /// This test aims to assert that when the next in line WRB block is
@@ -841,7 +788,7 @@ class VerificationServicePluginTest {
             updateAddressBook(block0.nodeAddressBook());
             plugin.handleBlockItemsReceived(block0.asBlockItems());
             // Await for the notification of block 0
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             // Then, we push the rest of the blocks
             for (final ResourceTestWRBBlock block : loadedBlocks.subList(1, loadedBlocks.size())) {
                 // First, we update the node address book
@@ -850,19 +797,16 @@ class VerificationServicePluginTest {
                 plugin.handleBlockItemsReceived(block.asBlockItems());
             }
             // Finally, await responses and assert success, we expect success in order
-            final List<VerificationNotification> notifications =
-                    blockMessaging.getSentVerificationNotifications(loadedBlocks.size());
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(loadedBlocks.size());
             assertThat(notifications).hasSize(loadedBlocks.size());
             for (int i = 0; i < notifications.size(); i++) {
-                final VerificationNotification notification = notifications.get(i);
+                final VerifiedBlockEvent notification = notifications.get(i);
                 final ResourceTestWRBBlock block = loadedBlocks.get(i);
                 assertThat(notification)
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(block.number(), VerificationNotification::blockNumber)
-                        .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                        .returns(block.blockUnparsed(), VerificationNotification::block)
-                        .returns(block.blockRootHash(), VerificationNotification::blockHash);
+                        .returns(block.number(), VerifiedBlockEvent::blockNumber)
+                        .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                        .returns(block.blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(block.blockRootHash(), VerifiedBlockEvent::blockHash);
             }
         }
 
@@ -883,7 +827,7 @@ class VerificationServicePluginTest {
             updateAddressBook(block0.nodeAddressBook());
             plugin.handleUnvalidatedBlock(block0.asUnvalidatedNotification(BlockSource.BACKFILL));
             // Await for the notification of block 0
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             // Then, we push the rest of the blocks
             for (final ResourceTestWRBBlock block : loadedBlocks.subList(1, loadedBlocks.size())) {
                 // First, we update the node address book
@@ -892,19 +836,16 @@ class VerificationServicePluginTest {
                 plugin.handleUnvalidatedBlock(block.asUnvalidatedNotification(BlockSource.BACKFILL));
             }
             // Finally, await responses and assert success, we expect success in order
-            final List<VerificationNotification> notifications =
-                    blockMessaging.getSentVerificationNotifications(loadedBlocks.size());
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(loadedBlocks.size());
             assertThat(notifications).hasSize(loadedBlocks.size());
             for (int i = 0; i < notifications.size(); i++) {
-                final VerificationNotification notification = notifications.get(i);
+                final VerifiedBlockEvent notification = notifications.get(i);
                 final ResourceTestWRBBlock block = loadedBlocks.get(i);
                 assertThat(notification)
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(block.number(), VerificationNotification::blockNumber)
-                        .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                        .returns(block.blockUnparsed(), VerificationNotification::block)
-                        .returns(block.blockRootHash(), VerificationNotification::blockHash);
+                        .returns(block.number(), VerifiedBlockEvent::blockNumber)
+                        .returns(BlockSource.BACKFILL, VerifiedBlockEvent::source)
+                        .returns(block.blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(block.blockRootHash(), VerifiedBlockEvent::blockHash);
             }
         }
 
@@ -926,7 +867,7 @@ class VerificationServicePluginTest {
             plugin.handleUnvalidatedBlock(block0.asUnvalidatedNotification(BlockSource.BACKFILL));
             // Await for the notification of block 0
             final Map<Long, BlockSource> blockSources = new HashMap<>();
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             blockSources.put(block0.number(), BlockSource.BACKFILL);
             // Then, we push the rest of the blocks
             for (final ResourceTestWRBBlock block : loadedBlocks.subList(1, loadedBlocks.size())) {
@@ -943,23 +884,20 @@ class VerificationServicePluginTest {
                 }
             }
             // Finally, await responses and assert success, we expect success in order
-            final List<VerificationNotification> notifications =
-                    blockMessaging.getSentVerificationNotifications(loadedBlocks.size());
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(loadedBlocks.size());
             assertThat(notifications).hasSize(loadedBlocks.size());
             for (int i = 0; i < notifications.size(); i++) {
-                final VerificationNotification notification = notifications.get(i);
+                final VerifiedBlockEvent notification = notifications.get(i);
                 final ResourceTestWRBBlock block = loadedBlocks.get(i);
-                final ObjectAssert<VerificationNotification> assertion = assertThat(notification);
+                final ObjectAssert<VerifiedBlockEvent> assertion = assertThat(notification);
                 assertion
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(block.number(), VerificationNotification::blockNumber)
-                        .returns(block.blockUnparsed(), VerificationNotification::block)
-                        .returns(block.blockRootHash(), VerificationNotification::blockHash);
+                        .returns(block.number(), VerifiedBlockEvent::blockNumber)
+                        .returns(block.blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(block.blockRootHash(), VerifiedBlockEvent::blockHash);
                 if (blockSources.get(block.number()) == BlockSource.PUBLISHER) {
-                    assertion.returns(BlockSource.PUBLISHER, VerificationNotification::source);
+                    assertion.returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source);
                 } else if (blockSources.get(block.number()) == BlockSource.BACKFILL) {
-                    assertion.returns(BlockSource.BACKFILL, VerificationNotification::source);
+                    assertion.returns(BlockSource.BACKFILL, VerifiedBlockEvent::source);
                 } else {
                     fail("unrecognized or unsupported source %s".formatted(blockSources.get(block.number())));
                 }
@@ -980,16 +918,14 @@ class VerificationServicePluginTest {
             // Then, we push the block to the live items RB
             plugin.handleBlockItemsReceived(block0.asBlockItems());
             // Finally, await a single response and assert success
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(block0.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(block0.blockUnparsed(), VerificationNotification::block)
-                    .returns(block0.blockRootHash(), VerificationNotification::blockHash);
+                    .returns(block0.number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                    .returns(block0.blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(block0.blockRootHash(), VerifiedBlockEvent::blockHash);
         }
 
         /// This test aims to assert that when the next in line WRB block is
@@ -1008,12 +944,9 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), VerificationNotification::failureInfo)
                     .returns(block0.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         /// This test aims to assert that when the next in line WRB block is
@@ -1027,8 +960,8 @@ class VerificationServicePluginTest {
             updateAddressBook(block0Valid.nodeAddressBook());
             plugin.handleBlockItemsReceived(block0Valid.asBlockItems());
             // Assert success
-            final List<VerificationNotification> preCheck = blockMessaging.getSentVerificationNotifications(1);
-            assertThat(preCheck).hasSize(1).first().returns(true, VerificationNotification::success);
+            final List<VerifiedBlockEvent> preCheck = blockMessaging.getSentVerifiedBlocks(1);
+            assertThat(preCheck).hasSize(1);
             // Clear the notifications so we can assert below
             preCheck.clear();
             final ResourceTestWRBBlock block0BadProof = appendProof(block0Valid, badSignedRecordFileProof());
@@ -1039,14 +972,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.informational(FailureType.BAD_BLOCK_PROOF),
                             VerificationNotification::failureInfo)
                     .returns(block0BadProof.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         /// This test exercises the VFE extraction path in SessionResultHandler.
@@ -1065,7 +995,6 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(block1.number(), VerificationNotification::blockNumber);
         }
     }
@@ -1105,23 +1034,20 @@ class VerificationServicePluginTest {
             final ResourceTestBlock block0 = blocks.getFirst();
             prepareFor(block0);
             plugin.handleBlockItemsReceived(block0.asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             for (final ResourceTestBlock block : blocks.subList(1, blocks.size())) {
                 prepareFor(block);
                 plugin.handleBlockItemsReceived(block.asBlockItems());
             }
-            final List<VerificationNotification> notifications =
-                    blockMessaging.getSentVerificationNotifications(blocks.size());
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(blocks.size());
             assertThat(notifications).hasSize(blocks.size());
             for (int i = 0; i < notifications.size(); i++) {
                 final ResourceTestBlock block = blocks.get(i);
                 assertThat(notifications.get(i))
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(block.number(), VerificationNotification::blockNumber)
-                        .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                        .returns(block.blockUnparsed(), VerificationNotification::block)
-                        .returns(block.blockRootHash(), VerificationNotification::blockHash);
+                        .returns(block.number(), VerifiedBlockEvent::blockNumber)
+                        .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                        .returns(block.blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(block.blockRootHash(), VerifiedBlockEvent::blockHash);
             }
         }
 
@@ -1163,21 +1089,18 @@ class VerificationServicePluginTest {
             final ResourceTestWRBBlock block5 = loadedBlocks.get(5);
             updateAddressBook(block0.nodeAddressBook());
             plugin.handleBlockItemsReceived(block0.asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             publishCopies(loadedBlocks.get(2), 3);
             publishCopies(loadedBlocks.get(3), 3);
             publishCopies(loadedBlocks.get(4), 3);
             publishCopies(block5, 5);
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(2);
+            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
             assertThat(notifications)
-                    .hasSize(2)
-                    .last()
-                    .returns(false, VerificationNotification::success)
+                    .hasSize(1)
+                    .first()
                     .returns(FailureInfo.standard(FailureType.CANCELLED), VerificationNotification::failureInfo)
                     .returns(block5.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         /// This test aims to assert that a high priority session that has only received its header is never
@@ -1198,23 +1121,20 @@ class VerificationServicePluginTest {
             final ResourceTestWRBBlock block5 = loadedBlocks.get(5);
             updateAddressBook(block0.nodeAddressBook());
             plugin.handleBlockItemsReceived(block0.asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             final BlockItems headerOnly =
                     new BlockItems(List.of(block5.getHeaderUnparsed()), block5.number(), true, false);
             plugin.handleBlockItemsReceived(headerOnly);
             backfillCopies(loadedBlocks.get(2), 4);
             backfillCopies(loadedBlocks.get(3), 4);
             backfillCopies(block4, 5);
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(2);
+            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
             assertThat(notifications)
-                    .hasSize(2)
-                    .last()
-                    .returns(false, VerificationNotification::success)
+                    .hasSize(1)
+                    .first()
                     .returns(FailureInfo.standard(FailureType.CANCELLED), VerificationNotification::failureInfo)
                     .returns(block4.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.BACKFILL, VerificationNotification::source);
         }
 
         /// This test aims to assert that a high priority session stuck above a missing block is evicted
@@ -1236,33 +1156,28 @@ class VerificationServicePluginTest {
             final ResourceTestWRBBlock block5 = loadedBlocks.get(5);
             updateAddressBook(block0.nodeAddressBook());
             plugin.handleBlockItemsReceived(block0.asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             plugin.handleBlockItemsReceived(block5.asBlockItems());
             backfillCopies(block2, 12);
             plugin.handleUnvalidatedBlock(block1.asUnvalidatedNotification(BlockSource.BACKFILL));
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(15);
-            assertThat(notifications).hasSize(15);
-            assertThat(notifications)
-                    .filteredOn("success", false)
+            final List<VerifiedBlockEvent> verified = blockMessaging.getSentVerifiedBlocks(14);
+            final List<VerificationNotification> failures = blockMessaging.getSentVerificationNotifications(1);
+            assertThat(failures)
                     .hasSize(1)
                     .first()
                     .returns(FailureInfo.standard(FailureType.CANCELLED), VerificationNotification::failureInfo)
                     .returns(block5.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
-            assertThat(notifications)
-                    .filteredOn(VerificationNotification::success)
-                    .extracting(VerificationNotification::blockNumber)
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
+            assertThat(verified)
+                    .extracting(VerifiedBlockEvent::blockNumber)
                     .hasSize(14)
                     .startsWith(block0.number(), block1.number())
                     .containsOnly(block0.number(), block1.number(), block2.number());
-            assertThat(notifications.getLast())
-                    .returns(true, VerificationNotification::success)
-                    .returns(block2.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                    .returns(block2.blockUnparsed(), VerificationNotification::block)
-                    .returns(block2.blockRootHash(), VerificationNotification::blockHash);
+            assertThat(verified.getLast())
+                    .returns(block2.number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.BACKFILL, VerifiedBlockEvent::source)
+                    .returns(block2.blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(block2.blockRootHash(), VerifiedBlockEvent::blockHash);
         }
 
         /// This test aims to assert that backfilled blocks delivered in descending order are handled correctly.
@@ -1284,22 +1199,20 @@ class VerificationServicePluginTest {
             final ResourceTestWRBBlock block5 = loadedBlocks.get(5);
             updateAddressBook(block0.nodeAddressBook());
             plugin.handleBlockItemsReceived(block0.asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             backfillCopies(block5, 4);
             backfillCopies(loadedBlocks.get(4), 3);
             backfillCopies(loadedBlocks.get(3), 3);
             backfillCopies(loadedBlocks.get(2), 4);
             plugin.handleUnvalidatedBlock(block1.asUnvalidatedNotification(BlockSource.BACKFILL));
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(16);
-            assertThat(notifications).hasSize(16);
-            assertThat(notifications).filteredOn("success", false).hasSize(2).allSatisfy(notification -> assertThat(
-                            notification)
+            final List<VerifiedBlockEvent> verified = blockMessaging.getSentVerifiedBlocks(14);
+            final List<VerificationNotification> failures = blockMessaging.getSentVerificationNotifications(2);
+            assertThat(failures).hasSize(2).allSatisfy(failure -> assertThat(failure)
                     .returns(FailureInfo.standard(FailureType.CANCELLED), VerificationNotification::failureInfo)
                     .returns(block5.number(), VerificationNotification::blockNumber)
                     .returns(BlockSource.BACKFILL, VerificationNotification::source));
-            assertThat(notifications)
-                    .filteredOn(VerificationNotification::success)
-                    .extracting(VerificationNotification::blockNumber)
+            assertThat(verified)
+                    .extracting(VerifiedBlockEvent::blockNumber)
                     .startsWith(block0.number(), block1.number())
                     .containsExactlyInAnyOrder(0L, 1L, 2L, 2L, 2L, 2L, 3L, 3L, 3L, 4L, 4L, 4L, 5L, 5L);
         }
@@ -1345,16 +1258,14 @@ class VerificationServicePluginTest {
             // Then, we push the block to the live items RB
             plugin.handleBlockItemsReceived(block1.asBlockItems());
             // Finally, await a single response and assert success
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(block1.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(block1.blockUnparsed(), VerificationNotification::block)
-                    .returns(block1.blockRootHash(), VerificationNotification::blockHash);
+                    .returns(block1.number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                    .returns(block1.blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(block1.blockRootHash(), VerifiedBlockEvent::blockHash);
         }
 
         /// This test aims to assert that when we receive a block that is above or equal the first ordered block
@@ -1375,15 +1286,13 @@ class VerificationServicePluginTest {
             plugin.handleBlockItemsReceived(block1.asBlockItems());
             // Finally, await two responses and assert success, the success can come in any order as at switchover
             // sessions race if they are close to or at the ordering stage.
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(2);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(2);
             assertThat(notifications).hasSize(loadedBlocks.size());
             for (int i = 0; i < notifications.size(); i++) {
-                final VerificationNotification notification = notifications.get(i);
+                final VerifiedBlockEvent notification = notifications.get(i);
                 final ResourceTestWRBBlock block = loadedBlocks.get(i);
                 assertThat(notification)
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(BlockSource.PUBLISHER, VerificationNotification::source)
+                        .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
                         .satisfiesAnyOf(
                                 n -> assertThat(block1.blockUnparsed().equals(n.block())),
                                 n -> assertThat(block2.blockUnparsed().equals(n.block())))
@@ -1401,19 +1310,17 @@ class VerificationServicePluginTest {
                 updateAddressBook(block.nodeAddressBook());
                 plugin.handleBlockItemsReceived(block.asBlockItems());
             }
-            final List<VerificationNotification> notificationsUpdated =
-                    blockMessaging.getSentVerificationNotifications(nextLoadedBlocks.size());
+            final List<VerifiedBlockEvent> notificationsUpdated =
+                    blockMessaging.getSentVerifiedBlocks(nextLoadedBlocks.size());
             assertThat(notificationsUpdated).hasSize(nextLoadedBlocks.size());
             for (int i = 0; i < notificationsUpdated.size(); i++) {
-                final VerificationNotification notification = notificationsUpdated.get(i);
+                final VerifiedBlockEvent notification = notificationsUpdated.get(i);
                 final ResourceTestWRBBlock block = nextLoadedBlocks.get(i);
                 assertThat(notification)
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(block.number(), VerificationNotification::blockNumber)
-                        .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                        .returns(block.blockUnparsed(), VerificationNotification::block)
-                        .returns(block.blockRootHash(), VerificationNotification::blockHash);
+                        .returns(block.number(), VerifiedBlockEvent::blockNumber)
+                        .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                        .returns(block.blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(block.blockRootHash(), VerifiedBlockEvent::blockHash);
             }
         }
     }
@@ -1442,14 +1349,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.standard(FailureType.MISSING_MANDATORY_ITEM),
                             VerificationNotification::failureInfo)
                     .returns(block0.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         /// This test aims to verify that when we receive a new start of block, denoted by
@@ -1468,14 +1372,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.standard(FailureType.MISSING_MANDATORY_ITEM),
                             VerificationNotification::failureInfo)
                     .returns(reportedBlockNumber, VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         /// This test aims to verify that when we receive a new start of block, denoted by
@@ -1492,14 +1393,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.standard(FailureType.MISSING_MANDATORY_ITEM),
                             VerificationNotification::failureInfo)
                     .returns(block0.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.BACKFILL, VerificationNotification::source);
         }
 
         /// This test aims to verify that when we receive a new start of block, denoted by
@@ -1520,14 +1418,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.standard(FailureType.MISSING_MANDATORY_ITEM),
                             VerificationNotification::failureInfo)
                     .returns(reportedBlockNumber, VerificationNotification::blockNumber)
-                    .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.BACKFILL, VerificationNotification::source);
         }
     }
 
@@ -1563,14 +1458,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.standard(FailureType.UNSUPPORTED_STREAM_FORMAT),
                             VerificationNotification::failureInfo)
                     .returns(genesis.block().number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         /// This test aims to assert that a backfilled block declaring an algorithm other than
@@ -1590,14 +1482,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.standard(FailureType.UNSUPPORTED_STREAM_FORMAT),
                             VerificationNotification::failureInfo)
                     .returns(genesis.block().number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.BACKFILL, VerificationNotification::source);
         }
 
         /// This test aims to assert that a block hashed with SHA-384 whose header declares
@@ -1622,14 +1511,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.standard(FailureType.UNSUPPORTED_STREAM_FORMAT),
                             VerificationNotification::failureInfo)
                     .returns(sha384Block.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         /// This test aims to assert that the backfill path refuses a block hashed with SHA-384
@@ -1649,14 +1535,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.standard(FailureType.UNSUPPORTED_STREAM_FORMAT),
                             VerificationNotification::failureInfo)
                     .returns(sha384Block.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.BACKFILL, VerificationNotification::source);
         }
 
         /// This test aims to assert that a block whose header declares a hash algorithm the node
@@ -1675,14 +1558,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.standard(FailureType.UNSUPPORTED_STREAM_FORMAT),
                             VerificationNotification::failureInfo)
                     .returns(block0.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         /// This test aims to assert that a backfilled block whose header declares a hash
@@ -1699,14 +1579,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.standard(FailureType.UNSUPPORTED_STREAM_FORMAT),
                             VerificationNotification::failureInfo)
                     .returns(block0.number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.BACKFILL, VerificationNotification::source);
         }
 
         /// Returns a header item of the block declaring the given algorithm.
@@ -1779,26 +1656,24 @@ class VerificationServicePluginTest {
         @DisplayName("Block Order Preserved for Out of Order Blocks Received")
         void testOutOfOrderBlocksPreserveOrderingOnCompletion() {
             plugin.handleBlockItemsReceived(cachedChain.get(0).block().asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             final List<org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed> rest =
                     new ArrayList<>(cachedChain.subList(1, cachedChain.size()));
             Collections.shuffle(rest);
             for (final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed signed : rest) {
                 plugin.handleBlockItemsReceived(signed.block().asBlockItems());
             }
-            final List<VerificationNotification> notifications =
+            final List<VerifiedBlockEvent> notifications =
                     awaitTssChainNotifications(blockMessaging, cachedChain.size());
             assertThat(notifications).hasSize(cachedChain.size());
             for (int i = 0; i < notifications.size(); i++) {
                 final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed signed =
                         cachedChain.get(i);
                 assertThat(notifications.get(i))
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(signed.block().number(), VerificationNotification::blockNumber)
-                        .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                        .returns(signed.block().blockUnparsed(), VerificationNotification::block)
-                        .returns(signed.rootHash(), VerificationNotification::blockHash);
+                        .returns(signed.block().number(), VerifiedBlockEvent::blockNumber)
+                        .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                        .returns(signed.block().blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(signed.rootHash(), VerifiedBlockEvent::blockHash);
             }
         }
 
@@ -1808,25 +1683,23 @@ class VerificationServicePluginTest {
         @DisplayName("No Strict Ordering Below High Water Mark")
         void testNoStrictOrderingBelowHighWaterMark() {
             plugin.handleBlockItemsReceived(cachedChain.get(0).block().asBlockItems());
-            blockMessaging.getSentVerificationNotifications(1);
+            blockMessaging.getSentVerifiedBlocks(1);
             final List<org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed> rest =
                     new ArrayList<>(cachedChain.subList(1, cachedChain.size()));
             for (final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed signed : rest) {
                 plugin.handleBlockItemsReceived(signed.block().asBlockItems());
             }
-            final List<VerificationNotification> notifications =
+            final List<VerifiedBlockEvent> notifications =
                     awaitTssChainNotifications(blockMessaging, cachedChain.size());
             assertThat(notifications).hasSize(cachedChain.size());
             for (int i = 0; i < notifications.size(); i++) {
                 final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed signed =
                         cachedChain.get(i);
                 assertThat(notifications.get(i))
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(signed.block().number(), VerificationNotification::blockNumber)
-                        .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                        .returns(signed.block().blockUnparsed(), VerificationNotification::block)
-                        .returns(signed.rootHash(), VerificationNotification::blockHash);
+                        .returns(signed.block().number(), VerifiedBlockEvent::blockNumber)
+                        .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                        .returns(signed.block().blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(signed.rootHash(), VerifiedBlockEvent::blockHash);
             }
             final List<org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed> shuffled =
                     new ArrayList<>(rest);
@@ -1834,14 +1707,12 @@ class VerificationServicePluginTest {
             notifications.clear();
             for (final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed signed : shuffled) {
                 plugin.handleBlockItemsReceived(signed.block().asBlockItems());
-                blockMessaging.getSentVerificationNotifications(1);
+                blockMessaging.getSentVerifiedBlocks(1);
                 assertThat(notifications.getFirst())
-                        .returns(true, VerificationNotification::success)
-                        .returns(null, VerificationNotification::failureInfo)
-                        .returns(signed.block().number(), VerificationNotification::blockNumber)
-                        .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                        .returns(signed.block().blockUnparsed(), VerificationNotification::block)
-                        .returns(signed.rootHash(), VerificationNotification::blockHash);
+                        .returns(signed.block().number(), VerifiedBlockEvent::blockNumber)
+                        .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                        .returns(signed.block().blockUnparsed(), VerifiedBlockEvent::block)
+                        .returns(signed.rootHash(), VerifiedBlockEvent::blockHash);
                 notifications.clear();
             }
         }
@@ -1872,16 +1743,14 @@ class VerificationServicePluginTest {
                 plugin.handleBlockItemsReceived(
                         new BlockItems(List.of(item), genesis.block().number(), isStartOfNewBlock, isEndOfBlock));
             }
-            final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
+            final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(null, VerificationNotification::failureInfo)
-                    .returns(genesis.block().number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(genesis.block().blockUnparsed(), VerificationNotification::block)
-                    .returns(genesis.rootHash(), VerificationNotification::blockHash);
+                    .returns(genesis.block().number(), VerifiedBlockEvent::blockNumber)
+                    .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source)
+                    .returns(genesis.block().blockUnparsed(), VerifiedBlockEvent::block)
+                    .returns(genesis.rootHash(), VerifiedBlockEvent::blockHash);
         }
 
         /// This test aims to assert that when we receive the start of a new block via the Live RB (Publisher Source),
@@ -1910,14 +1779,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.standard(FailureType.CANCELLED_INCOMPLETE),
                             VerificationNotification::failureInfo)
                     .returns(genesis.block().number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
 
         /// This test aims to assert that when we receive the start of a different block via the Live RB
@@ -1951,14 +1817,11 @@ class VerificationServicePluginTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(
                             FailureInfo.standard(FailureType.CANCELLED_INCOMPLETE),
                             VerificationNotification::failureInfo)
                     .returns(genesis.block().number(), VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
     }
 
@@ -2013,14 +1876,14 @@ class VerificationServicePluginTest {
     /// a noticeable amount of CPU time, and a loaded CI runner verifies much slower than a laptop.
     private static final Duration TSS_BLOCK_AWAIT = Duration.ofSeconds(5);
 
-    /// Awaits the verification notifications of a chain of TSS signed blocks, allowing
+    /// Awaits the verified blocks of a chain of TSS signed blocks, allowing
     /// [#TSS_BLOCK_AWAIT] per block instead of the fixture's fixed timeout for any number of blocks.
     ///
-    /// @param messaging the messaging facility the notifications are sent to
-    /// @param count the number of notifications to wait for
-    /// @return the list of sent verification notifications
-    private static List<VerificationNotification> awaitTssChainNotifications(
+    /// @param messaging the messaging facility the verified blocks are sent to
+    /// @param count the number of verified blocks to wait for
+    /// @return the list of sent verified blocks
+    private static List<VerifiedBlockEvent> awaitTssChainNotifications(
             final TestBlockMessagingFacility messaging, final int count) {
-        return messaging.getSentVerificationNotifications(count, TSS_BLOCK_AWAIT.multipliedBy(count));
+        return messaging.getSentVerifiedBlocks(count, TSS_BLOCK_AWAIT.multipliedBy(count));
     }
 }

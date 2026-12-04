@@ -45,6 +45,7 @@ import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -228,12 +229,13 @@ class CompletableVerificationSessionTest {
             final CompletableFuture<Void> stages = runStagesInTheBackground();
             awaitAVerifiedBlockAfter(verificationTimeBefore);
             lastVerifiedBlock.set(block2.number() - 1);
-            assertThat(blockMessaging.getSentVerificationNotifications(1))
+            assertThat(blockMessaging.getSentVerifiedBlocks(1))
                     .singleElement()
-                    .returns(true, VerificationNotification::success);
+                    .returns(block2.number(), VerifiedBlockEvent::blockNumber);
             assertThat(session.cancel()).isFalse();
             assertThat(stages).succeedsWithin(STAGES_TIMEOUT);
-            assertThat(blockMessaging.getSentVerificationNotifications()).hasSize(1);
+            assertThat(blockMessaging.getSentVerifiedBlocks()).hasSize(1);
+            assertThat(blockMessaging.getSentVerificationNotifications()).isEmpty();
         }
 
         /// This test aims to assert that when a session waiting for its turn is released at
@@ -258,8 +260,10 @@ class CompletableVerificationSessionTest {
                     final CompletableVerificationSession session =
                             newSession(round, block2.number(), applicationState, lastVerifiedBlock);
                     final long verificationTimeBefore = recordedVerificationTime();
-                    final int notificationsBefore =
+                    final int failuresBefore =
                             blockMessaging.getSentVerificationNotifications().size();
+                    final int verifiedBefore =
+                            blockMessaging.getSentVerifiedBlocks().size();
                     session.start();
                     session.markEndOfBlockReceived();
                     session.getBlockItemsDeque().offer(block2.asBlockItems());
@@ -276,15 +280,19 @@ class CompletableVerificationSessionTest {
                     final boolean stopped = cancellation.get();
                     assertThat(stages).succeedsWithin(STAGES_TIMEOUT);
                     assertThat(session.isComplete()).isTrue();
-                    final List<VerificationNotification> sent = blockMessaging.getSentVerificationNotifications();
-                    assertThat(sent).hasSize(notificationsBefore + 1);
+                    final List<VerificationNotification> failures = blockMessaging.getSentVerificationNotifications();
+                    final List<VerifiedBlockEvent> verified = blockMessaging.getSentVerifiedBlocks();
                     if (stopped) {
-                        assertThat(sent.getLast())
+                        assertThat(failures).hasSize(failuresBefore + 1);
+                        assertThat(verified).hasSize(verifiedBefore);
+                        assertThat(failures.getLast())
                                 .returns(
                                         FailureInfo.standard(FailureType.CANCELLED),
                                         VerificationNotification::failureInfo);
                     } else {
-                        assertThat(sent.getLast()).returns(true, VerificationNotification::success);
+                        assertThat(failures).hasSize(failuresBefore);
+                        assertThat(verified).hasSize(verifiedBefore + 1);
+                        assertThat(verified.getLast()).returns(block2.number(), VerifiedBlockEvent::blockNumber);
                     }
                 }
             }
@@ -326,10 +334,10 @@ class CompletableVerificationSessionTest {
             session.getBlockItemsDeque().offer(block1.asBlockItems());
             executor.executeSerially();
             assertThat(session.cancel()).isFalse();
-            assertThat(blockMessaging.getSentVerificationNotifications())
+            assertThat(blockMessaging.getSentVerificationNotifications()).isEmpty();
+            assertThat(blockMessaging.getSentVerifiedBlocks())
                     .singleElement()
-                    .returns(true, VerificationNotification::success)
-                    .returns(block1.number(), VerificationNotification::blockNumber);
+                    .returns(block1.number(), VerifiedBlockEvent::blockNumber);
         }
 
         /// This test aims to assert that cancelling a session that failed on its own

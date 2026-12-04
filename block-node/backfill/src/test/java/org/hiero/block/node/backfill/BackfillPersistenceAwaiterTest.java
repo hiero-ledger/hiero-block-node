@@ -236,7 +236,7 @@ class BackfillPersistenceAwaiterTest {
     }
 
     @Nested
-    @DisplayName("handleVerification Tests")
+    @DisplayName("handleFailedVerification Tests")
     class HandleVerificationTests {
 
         @Test
@@ -247,33 +247,12 @@ class BackfillPersistenceAwaiterTest {
             subject.trackBlock(blockNumber);
 
             // when - verification failed
-            subject.handleVerification(new VerificationNotification(
-                    false,
-                    FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                    blockNumber,
-                    null,
-                    null,
-                    BlockSource.BACKFILL));
+            subject.handleFailedVerification(new VerificationNotification(
+                    FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), blockNumber, BlockSource.BACKFILL));
 
             // then - await returns without consuming the timeout, and reports the block as not persisted
             assertTimeoutPreemptively(
                     Duration.ofMillis(200), () -> assertFalse(subject.awaitPersistence(blockNumber, 5000)));
-        }
-
-        @Test
-        @DisplayName("should not release latch on verification success")
-        void shouldNotReleaseLatchOnVerificationSuccess() {
-            // given
-            long blockNumber = 100L;
-            subject.trackBlock(blockNumber);
-
-            // when - verification succeeded
-            subject.handleVerification(
-                    new VerificationNotification(true, null, blockNumber, null, null, BlockSource.BACKFILL));
-
-            // then - block should still be pending (waiting for persistence), await times out
-            boolean result = subject.awaitPersistence(blockNumber, 50);
-            assertFalse(result);
         }
 
         @Test
@@ -282,13 +261,8 @@ class BackfillPersistenceAwaiterTest {
             // given - a block that failed verification and was awaited (which clears its entry)
             long blockNumber = 100L;
             subject.trackBlock(blockNumber);
-            subject.handleVerification(new VerificationNotification(
-                    false,
-                    FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                    blockNumber,
-                    null,
-                    null,
-                    BlockSource.BACKFILL));
+            subject.handleFailedVerification(new VerificationNotification(
+                    FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), blockNumber, BlockSource.BACKFILL));
             assertFalse(subject.awaitPersistence(blockNumber, 100));
 
             // when - the runner re-tracks it for another attempt and it persists this time
@@ -307,13 +281,8 @@ class BackfillPersistenceAwaiterTest {
             subject.trackBlock(blockNumber);
 
             // when - verification failure from PUBLISHER source
-            subject.handleVerification(new VerificationNotification(
-                    false,
-                    FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                    blockNumber,
-                    null,
-                    null,
-                    BlockSource.PUBLISHER));
+            subject.handleFailedVerification(new VerificationNotification(
+                    FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), blockNumber, BlockSource.PUBLISHER));
 
             // then - block should still be pending, await times out
             boolean result = subject.awaitPersistence(blockNumber, 50);

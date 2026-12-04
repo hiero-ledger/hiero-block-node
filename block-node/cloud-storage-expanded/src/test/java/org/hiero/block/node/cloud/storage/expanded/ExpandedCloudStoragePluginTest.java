@@ -43,6 +43,7 @@ import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -87,7 +88,7 @@ class ExpandedCloudStoragePluginTest
     }
 
     /// Provides the single-threaded executors required by {@link PluginTestBase}.
-    /// A single thread is sufficient here because {@code handleVerification} is always
+    /// A single thread is sufficient here because {@code handleVerifiedBlock} is always
     /// called from the test thread; the virtual-thread executor is used internally by
     /// the plugin for async upload tasks.
     public ExpandedCloudStoragePluginTest() {
@@ -103,22 +104,17 @@ class ExpandedCloudStoragePluginTest
                 .getFirst();
     }
 
-    /// Builds a {@link VerificationNotification} that reports {@code success=true} for the
-    /// given block number and payload — the normal path that triggers an upload.
-    private VerificationNotification verifiedNotification(final long blockNumber, final BlockUnparsed block) {
-        return new VerificationNotification(true, null, blockNumber, Bytes.EMPTY, block, BlockSource.UNKNOWN);
+    /// Builds a {@link VerifiedBlockEvent} for the given block number and payload: the
+    /// normal path that triggers an upload.
+    private VerifiedBlockEvent verifiedBlock(final long blockNumber, final BlockUnparsed block) {
+        return new VerifiedBlockEvent(blockNumber, Bytes.EMPTY, block, BlockSource.UNKNOWN);
     }
 
-    /// Builds a {@link VerificationNotification} that reports {@code success=false} —
-    /// the plugin must skip the upload for these notifications.
+    /// Builds a {@link VerificationNotification}, a verification failure: the plugin only
+    /// receives verified blocks, so it must never upload anything for these notifications.
     private VerificationNotification failedNotification(final long blockNumber) {
         return new VerificationNotification(
-                false,
-                FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                blockNumber,
-                Bytes.EMPTY,
-                null,
-                BlockSource.UNKNOWN);
+                FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), blockNumber, BlockSource.UNKNOWN);
     }
 
     /// Polls until at least `expectedCount` {@link PersistedNotification}s have been dispatched
@@ -169,10 +165,35 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(failedNotification(0L));
-        // Failed verification is skipped synchronously before any task is submitted.
+        blockMessaging.sendFailedBlockVerification(failedNotification(0L));
+        // A verification failure is never delivered to the plugin, so no task is submitted.
 
         assertEquals(0, capturing.uploads.size(), "No upload for a failed notification");
+    }
+
+    /// This test aims to assert that the plugin registers itself as a verified block handler: a
+    /// verified block sent through messaging, not handed to the plugin directly, reaches it and is
+    /// uploaded, and stopping the plugin removes the registration.
+    @Test
+    @DisplayName("Plugin receives verified blocks through messaging until it stops")
+    void receivesVerifiedBlocksThroughMessaging() throws InterruptedException {
+        final CapturingS3Client capturing = new CapturingS3Client();
+        start(
+                new ExpandedCloudStoragePlugin(capturing),
+                new SimpleInMemoryHistoricalBlockFacility(),
+                Map.of(
+                        "cloud.storage.expanded.retryEnabled", "false",
+                        "cloud.storage.expanded.endpointUrl", "http://fake:9000",
+                        "cloud.storage.expanded.bucketName", "test-bucket",
+                        "cloud.storage.expanded.regionName", "us-east-1"));
+        assertEquals(1, blockMessaging.getVerifiedBlockHandlerCount(), "Plugin must register for verified blocks");
+
+        blockMessaging.sendVerifiedBlock(verifiedBlock(0L, testBlock(0).blockUnparsed()));
+        awaitNotifications(1);
+
+        assertEquals(1, capturing.uploads.size(), "A verified block sent through messaging must be uploaded");
+        plugin.stop();
+        assertEquals(0, blockMessaging.getVerifiedBlockHandlerCount(), "Stopping must remove the registration");
     }
 
     @Test
@@ -190,7 +211,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.objectKeyPrefix", "myblocks",
                         "cloud.storage.expanded.storageClass", "STANDARD"));
 
-        plugin.handleVerification(verifiedNotification(0L, testBlock(0).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(0L, testBlock(0).blockUnparsed()));
         awaitNotifications(1);
 
         assertEquals(1, capturing.uploads.size(), "Exactly one uploadFile call expected");
@@ -218,11 +239,10 @@ class ExpandedCloudStoragePluginTest
         // Block 1:         0000000000000000001 → blocks/0000/0000/0000/0000/001.blk.zstd
         // Block 108273182: 0000000000108273182 → blocks/0000/0000/0010/8273/182.blk.zstd
         // Block 1234567:   0000000000001234567 → blocks/0000/0000/0000/1234/567.blk.zstd
-        plugin.handleVerification(verifiedNotification(1L, testBlock(1).blockUnparsed()));
-        plugin.handleVerification(
-                verifiedNotification(108273182L, testBlock(108273182L).blockUnparsed()));
-        plugin.handleVerification(
-                verifiedNotification(1234567L, testBlock(1234567L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(1L, testBlock(1).blockUnparsed()));
+        plugin.handleVerifiedBlock(
+                verifiedBlock(108273182L, testBlock(108273182L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(1234567L, testBlock(1234567L).blockUnparsed()));
         awaitNotifications(3);
 
         assertEquals(3, capturing.uploads.size());
@@ -247,7 +267,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.regionName", "us-east-1",
                         "cloud.storage.expanded.objectKeyPrefix", ""));
 
-        plugin.handleVerification(verifiedNotification(1L, testBlock(1).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(1L, testBlock(1).blockUnparsed()));
         awaitNotifications(1);
 
         assertEquals(1, capturing.uploads.size());
@@ -268,7 +288,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(42L, testBlock(42).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(42L, testBlock(42).blockUnparsed()));
         awaitNotifications(1);
 
         final List<PersistedNotification> notifications = blockMessaging.getSentPersistedNotifications();
@@ -303,7 +323,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(7L, testBlock(7).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(7L, testBlock(7).blockUnparsed()));
         awaitNotifications(1);
 
         final List<PersistedNotification> notifications = blockMessaging.getSentPersistedNotifications();
@@ -315,7 +335,7 @@ class ExpandedCloudStoragePluginTest
     }
 
     @Test
-    @DisplayName("UploadException thrown by uploadFile is not rethrown by handleVerification")
+    @DisplayName("UploadException thrown by uploadFile is not rethrown by handleVerifiedBlock")
     void uploadExceptionNotRethrown() {
         final S3UploadClient throwingClient = new S3UploadClient() {
             @Override
@@ -341,9 +361,8 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
         assertDoesNotThrow(
-                () -> plugin.handleVerification(
-                        verifiedNotification(0L, testBlock(0).blockUnparsed())),
-                "UploadException must never propagate out of handleVerification");
+                () -> plugin.handleVerifiedBlock(verifiedBlock(0L, testBlock(0).blockUnparsed())),
+                "UploadException must never propagate out of handleVerifiedBlock");
     }
 
     @Test
@@ -452,32 +471,6 @@ class ExpandedCloudStoragePluginTest
     }
 
     @Test
-    @DisplayName("handleVerification skips upload for null block body and negative block number")
-    void handleVerificationGuardsSkipUpload() {
-        final CapturingS3Client capturing = new CapturingS3Client();
-        start(
-                new ExpandedCloudStoragePlugin(capturing),
-                new SimpleInMemoryHistoricalBlockFacility(),
-                Map.of(
-                        "cloud.storage.expanded.retryEnabled", "false",
-                        "cloud.storage.expanded.endpointUrl", "http://fake:9000",
-                        "cloud.storage.expanded.bucketName", "test-bucket",
-                        "cloud.storage.expanded.regionName", "us-east-1"));
-
-        // verified=true but block payload is null
-        plugin.handleVerification(new VerificationNotification(true, null, 1L, Bytes.EMPTY, null, BlockSource.UNKNOWN));
-        // verified=true but block number is negative
-        plugin.handleVerification(new VerificationNotification(
-                true, null, -1L, Bytes.EMPTY, testBlock(0).blockUnparsed(), BlockSource.UNKNOWN));
-        // Both cases are skipped synchronously before any task is submitted.
-
-        assertEquals(0, capturing.uploads.size(), "No upload expected for null block or negative block number");
-        assertTrue(
-                blockMessaging.getSentPersistedNotifications().isEmpty(),
-                "No PersistedNotification expected when upload was skipped");
-    }
-
-    @Test
     @DisplayName("IOException from uploadFile produces PersistedNotification with succeeded=false")
     void ioExceptionProducesFailedNotification() throws InterruptedException {
         final S3UploadClient throwingClient = new S3UploadClient() {
@@ -503,7 +496,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(5L, testBlock(5).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(5L, testBlock(5).blockUnparsed()));
         awaitNotifications(1);
 
         final List<PersistedNotification> notifications = blockMessaging.getSentPersistedNotifications();
@@ -540,7 +533,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(1L, testBlock(1).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(1L, testBlock(1).blockUnparsed()));
         awaitNotifications(1);
 
         plugin.stop();
@@ -592,7 +585,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(1L, testBlock(1).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(1L, testBlock(1).blockUnparsed()));
         awaitNotifications(1);
 
         assertEquals(
@@ -635,7 +628,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(1L, testBlock(1).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(1L, testBlock(1).blockUnparsed()));
         awaitNotifications(1);
 
         assertEquals(0L, plugin.metricsHolder().uploadsTotal().get(), "uploadsTotal must be 0 after a failed upload");
@@ -666,7 +659,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
         for (int i = 0; i < 10; i++) {
-            plugin.handleVerification(verifiedNotification(i, testBlock(i).blockUnparsed()));
+            plugin.handleVerifiedBlock(verifiedBlock(i, testBlock(i).blockUnparsed()));
         }
         awaitNotifications(10);
 
@@ -703,7 +696,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(1L, testBlock(1).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(1L, testBlock(1).blockUnparsed()));
         awaitNotifications(1);
 
         final List<PersistedNotification> notifications = blockMessaging.getSentPersistedNotifications();
@@ -759,8 +752,8 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(98L, testBlock(98L).blockUnparsed()));
-        plugin.handleVerification(verifiedNotification(99L, testBlock(99L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(98L, testBlock(98L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(99L, testBlock(99L).blockUnparsed()));
         awaitPendingRetryCount(2);
         assertEquals(0, sendAttempts.get(), "staged-for-retry blocks must not be notified before stop()");
 
@@ -810,8 +803,8 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
         // Submit out of numeric order: 7 first, then 2
-        plugin.handleVerification(verifiedNotification(7L, testBlock(7).blockUnparsed()));
-        plugin.handleVerification(verifiedNotification(2L, testBlock(2).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(7L, testBlock(7).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(2L, testBlock(2).blockUnparsed()));
 
         // Wait until BOTH uploads are blocked inside uploadFile. At this point neither
         // task has completed, so the drain tick has nothing to publish — the ordering
@@ -853,8 +846,8 @@ class ExpandedCloudStoragePluginTest
         // Like a backfill chunk: all verifications arrive before any upload finishes, then nothing
         // more arrives. No test-side drain either, so only the plugin's own tick can publish.
         for (long blockNumber = 0; blockNumber < 5; blockNumber++) {
-            plugin.handleVerification(
-                    verifiedNotification(blockNumber, testBlock(blockNumber).blockUnparsed()));
+            plugin.handleVerifiedBlock(
+                    verifiedBlock(blockNumber, testBlock(blockNumber).blockUnparsed()));
         }
         awaitNotifications(5);
 
@@ -898,8 +891,8 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.regionName", "us-east-1",
                         "cloud.storage.expanded.objectKeyPrefix", "blocks"));
 
-        plugin.handleVerification(verifiedNotification(1L, testBlock(1).blockUnparsed()));
-        plugin.handleVerification(verifiedNotification(2L, testBlock(2).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(1L, testBlock(1).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(2L, testBlock(2).blockUnparsed()));
         awaitNotifications(2);
 
         final List<PersistedNotification> notifications = blockMessaging.getSentPersistedNotifications();
@@ -919,7 +912,7 @@ class ExpandedCloudStoragePluginTest
     }
 
     @Test
-    @DisplayName("handleVerification is a no-op after stop() has nulled the S3 client")
+    @DisplayName("handleVerifiedBlock is a no-op after stop() has nulled the S3 client")
     void handleVerificationIsNoOpAfterStop() throws InterruptedException {
         final CapturingS3Client capturing = new CapturingS3Client();
         start(
@@ -932,13 +925,13 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
         // First notification works normally
-        plugin.handleVerification(verifiedNotification(1L, testBlock(1).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(1L, testBlock(1).blockUnparsed()));
         awaitNotifications(1);
         assertEquals(1, capturing.uploads.size(), "One upload expected before stop()");
 
-        // stop() clears s3Client — subsequent handleVerification calls must be no-ops
+        // stop() clears s3Client: subsequent handleVerifiedBlock calls must be no-ops
         plugin.stop();
-        plugin.handleVerification(verifiedNotification(2L, testBlock(2).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(2L, testBlock(2).blockUnparsed()));
         Thread.sleep(50);
 
         assertEquals(1, capturing.uploads.size(), "No further upload must occur after stop()");
@@ -986,7 +979,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(1L, testBlock(1).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(1L, testBlock(1).blockUnparsed()));
         assertTrue(uploadStarted.await(5, TimeUnit.SECONDS), "Upload must have started within 5s");
 
         // Call stop() on a separate thread — it will block in drainInFlightTasks waiting for the upload
@@ -1034,7 +1027,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(1L, testBlock(1).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(1L, testBlock(1).blockUnparsed()));
         awaitPendingRetryCount(1);
 
         assertTrue(
@@ -1070,7 +1063,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(3L, testBlock(3L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(3L, testBlock(3L).blockUnparsed()));
         awaitPendingRetryCount(1);
         assertTrue(blockMessaging.getSentPersistedNotifications().isEmpty());
 
@@ -1114,7 +1107,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.regionName", "us-east-1",
                         "cloud.storage.expanded.retryMaxAgeSeconds", "1"));
 
-        plugin.handleVerification(verifiedNotification(9L, testBlock(9L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(9L, testBlock(9L).blockUnparsed()));
         awaitPendingRetryCount(1);
         assertTrue(blockMessaging.getSentPersistedNotifications().isEmpty());
 
@@ -1165,7 +1158,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.regionName", "us-east-1",
                         "cloud.storage.expanded.retryMaxAgeSeconds", "1"));
 
-        plugin.handleVerification(verifiedNotification(13L, testBlock(13L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(13L, testBlock(13L).blockUnparsed()));
         awaitPendingRetryCount(1);
         assertTrue(blockMessaging.getSentPersistedNotifications().isEmpty());
 
@@ -1209,7 +1202,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(4L, testBlock(4L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(4L, testBlock(4L).blockUnparsed()));
         awaitPendingRetryCount(1);
         assertTrue(blockMessaging.getSentPersistedNotifications().isEmpty());
 
@@ -1252,12 +1245,12 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
         // First attempt fails and is buffered for background retry.
-        plugin.handleVerification(verifiedNotification(6L, testBlock(6L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(6L, testBlock(6L).blockUnparsed()));
         awaitPendingRetryCount(1);
 
         // A duplicate VerificationNotification for the same block succeeds via the live path
         // before the retry scheduler ever picks up the buffered entry.
-        plugin.handleVerification(verifiedNotification(6L, testBlock(6L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(6L, testBlock(6L).blockUnparsed()));
         awaitNotifications(1);
 
         final List<PersistedNotification> notifications = blockMessaging.getSentPersistedNotifications();
@@ -1300,12 +1293,12 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.regionName", "us-east-1",
                         "cloud.storage.expanded.retryMaxPendingBlocks", "1"));
 
-        plugin.handleVerification(verifiedNotification(10L, testBlock(10L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(10L, testBlock(10L).blockUnparsed()));
         awaitPendingRetryCount(1);
         assertTrue(blockMessaging.getSentPersistedNotifications().isEmpty());
 
         // The buffer holds one block, so staging block 11 evicts block 10.
-        plugin.handleVerification(verifiedNotification(11L, testBlock(11L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(11L, testBlock(11L).blockUnparsed()));
         awaitNotifications(1);
 
         final List<PersistedNotification> notifications = blockMessaging.getSentPersistedNotifications();
@@ -1339,14 +1332,14 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.bucketName", "test-bucket",
                         "cloud.storage.expanded.regionName", "us-east-1"));
 
-        plugin.handleVerification(verifiedNotification(1L, testBlock(1L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(1L, testBlock(1L).blockUnparsed()));
         final long deadline = System.currentTimeMillis() + 5_000L;
         while (sendAttempts.get() == 0 && System.currentTimeMillis() < deadline) {
             Thread.sleep(10);
         }
         assertEquals(1, sendAttempts.get(), "the first send must have been attempted and thrown");
 
-        plugin.handleVerification(verifiedNotification(2L, testBlock(2L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(2L, testBlock(2L).blockUnparsed()));
         awaitNotifications(1);
 
         final List<PersistedNotification> notifications = blockMessaging.getSentPersistedNotifications();
@@ -1383,7 +1376,7 @@ class ExpandedCloudStoragePluginTest
                         "cloud.storage.expanded.uploadTimeoutSeconds", "1"));
 
         try {
-            plugin.handleVerification(verifiedNotification(1L, testBlock(1L).blockUnparsed()));
+            plugin.handleVerifiedBlock(verifiedBlock(1L, testBlock(1L).blockUnparsed()));
             assertTrue(sendEntered.await(5, TimeUnit.SECONDS), "the drain tick must enter the send");
 
             final long startNanos = System.nanoTime();

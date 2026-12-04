@@ -182,8 +182,8 @@ public class CloudStorageDownloadPlugin
     ///
     /// Forwards to the awaiter.
     @Override
-    public void handleVerification(@NonNull final VerificationNotification notification) {
-        awaiter.handleVerification(notification);
+    public void handleFailedVerification(@NonNull final VerificationNotification notification) {
+        awaiter.handleFailedVerification(notification);
     }
 
     /// {@inheritDoc}
