@@ -19,7 +19,9 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Flow;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
@@ -38,12 +40,18 @@ import org.hiero.block.node.app.fixtures.plugintest.SimpleInMemoryHistoricalBloc
 import org.hiero.block.node.spi.blockmessaging.BlockItems;
 import org.hiero.block.node.spi.bulkhead.BlockReadBulkhead;
 import org.hiero.block.node.spi.historicalblocks.BlockAccessor;
+import org.hiero.block.node.spi.throttle.MethodWeight;
+import org.hiero.block.node.spi.throttle.PerClientThrottleSettings;
+import org.hiero.block.node.spi.throttle.WeightClass;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 public class BlockAccessServicePluginTest
         extends GrpcPluginTestBase<BlockAccessServicePlugin, BlockingExecutor, ScheduledExecutorService> {
+
+    /// The newest block after [#setup] sends blocks `0` to `24`.
+    private static final long NEWEST_BLOCK = 24L;
 
     private final BlockAccessServicePlugin plugin = new BlockAccessServicePlugin();
     private final FailableHistoricalBlockFacility historicalFacility = new FailableHistoricalBlockFacility();
@@ -58,6 +66,59 @@ public class BlockAccessServicePluginTest
     @BeforeEach
     void setup() {
         sendBlocks(25);
+    }
+
+    @Test
+    @DisplayName("The plugin reports live and historical throttle settings, ceilings and a weigher")
+    void throttleSpecReportsBothWeightClasses() {
+        assertTrue(plugin.weigher().isPresent());
+        assertEquals(
+                Set.of(
+                        new MethodWeight("getBlock", WeightClass.STANDARD),
+                        new MethodWeight("getBlock", WeightClass.HEAVY)),
+                plugin.weightedPerClientSettings().keySet());
+        assertEquals(
+                Set.of(WeightClass.STANDARD, WeightClass.HEAVY),
+                plugin.weightedGlobalConcurrencyCeilings().keySet());
+        // historical must be stricter than live by default
+        final PerClientThrottleSettings live =
+                plugin.weightedPerClientSettings().get(new MethodWeight("getBlock", WeightClass.STANDARD));
+        final PerClientThrottleSettings historical =
+                plugin.weightedPerClientSettings().get(new MethodWeight("getBlock", WeightClass.HEAVY));
+        assertTrue(historical.ratePerSecond() < live.ratePerSecond());
+    }
+
+    @Test
+    @DisplayName(
+            "getBlock is HEAVY more than throttle.global.historicalThresholdBlocks behind the newest available block")
+    void weigherUsesGlobalThresholdBehindNewestBlock() {
+        restartWithHistoricalThreshold(10);
+        assertEquals(WeightClass.HEAVY, classifyGetBlock(NEWEST_BLOCK - 11));
+    }
+
+    @Test
+    @DisplayName(
+            "getBlock is STANDARD exactly throttle.global.historicalThresholdBlocks behind the newest available block")
+    void weigherThresholdBoundaryIsStandard() {
+        restartWithHistoricalThreshold(10);
+        assertEquals(WeightClass.STANDARD, classifyGetBlock(NEWEST_BLOCK - 10));
+    }
+
+    private void restartWithHistoricalThreshold(final long thresholdBlocks) {
+        start(
+                plugin,
+                plugin.methods().getFirst(),
+                new SimpleInMemoryHistoricalBlockFacility(),
+                Map.of("throttle.global.historicalThresholdBlocks", Long.toString(thresholdBlocks)));
+        sendBlocks((int) NEWEST_BLOCK + 1);
+    }
+
+    private WeightClass classifyGetBlock(final long blockNumber) {
+        final BlockRequest request =
+                BlockRequest.newBuilder().blockNumber(blockNumber).build();
+        return plugin.weigher()
+                .orElseThrow()
+                .classify(plugin.methods().getFirst(), BlockRequest.PROTOBUF.toBytes(request));
     }
 
     /**
