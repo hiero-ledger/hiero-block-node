@@ -19,6 +19,7 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Flow;
@@ -48,6 +49,9 @@ import org.junit.jupiter.api.Test;
 
 public class BlockAccessServicePluginTest
         extends GrpcPluginTestBase<BlockAccessServicePlugin, BlockingExecutor, ScheduledExecutorService> {
+
+    /// The newest block after [#setup] sends blocks `0` to `24`.
+    private static final long NEWEST_BLOCK = 24L;
 
     private final BlockAccessServicePlugin plugin = new BlockAccessServicePlugin();
     private final FailableHistoricalBlockFacility historicalFacility = new FailableHistoricalBlockFacility();
@@ -82,6 +86,39 @@ public class BlockAccessServicePluginTest
         final PerClientThrottleSettings historical =
                 plugin.weightedPerClientSettings().get(new MethodWeight("getBlock", WeightClass.HEAVY));
         assertTrue(historical.ratePerSecond() < live.ratePerSecond());
+    }
+
+    @Test
+    @DisplayName(
+            "getBlock is HEAVY more than throttle.global.historicalThresholdBlocks behind the newest available block")
+    void weigherUsesGlobalThresholdBehindNewestBlock() {
+        restartWithHistoricalThreshold(10);
+        assertEquals(WeightClass.HEAVY, classifyGetBlock(NEWEST_BLOCK - 11));
+    }
+
+    @Test
+    @DisplayName(
+            "getBlock is STANDARD exactly throttle.global.historicalThresholdBlocks behind the newest available block")
+    void weigherThresholdBoundaryIsStandard() {
+        restartWithHistoricalThreshold(10);
+        assertEquals(WeightClass.STANDARD, classifyGetBlock(NEWEST_BLOCK - 10));
+    }
+
+    private void restartWithHistoricalThreshold(final long thresholdBlocks) {
+        start(
+                plugin,
+                plugin.methods().getFirst(),
+                new SimpleInMemoryHistoricalBlockFacility(),
+                Map.of("throttle.global.historicalThresholdBlocks", Long.toString(thresholdBlocks)));
+        sendBlocks((int) NEWEST_BLOCK + 1);
+    }
+
+    private WeightClass classifyGetBlock(final long blockNumber) {
+        final BlockRequest request =
+                BlockRequest.newBuilder().blockNumber(blockNumber).build();
+        return plugin.weigher()
+                .orElseThrow()
+                .classify(plugin.methods().getFirst(), BlockRequest.PROTOBUF.toBytes(request));
     }
 
     /**
