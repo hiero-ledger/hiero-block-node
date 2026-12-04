@@ -186,3 +186,5 @@ task clear-release
 ```
 
 > **See also:** [Resetting and Upgrading the Block Node](./resetting-and-upgrading-the-block-node.md) - covers when and why to reset or upgrade, pre- and post-operation checks, rollback, and troubleshooting that complement the one-line commands above.
+>
+> **See also:** [Monitoring with the Block Node Grafana Dashboards](./monitoring-with-grafana-dashboards.md) - turn on the chart's Prometheus and Grafana stack and open the Block Node dashboards.
