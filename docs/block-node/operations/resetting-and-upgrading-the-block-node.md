@@ -29,6 +29,7 @@ Before you begin, ensure you have:
   - `NAMESPACE` - Kubernetes namespace the Block Node was installed into.
   - `VERSION` - the chart version (and image appVersion) to upgrade to.
   - `POD` - Block Node pod name (only needed for `reset-file-store` / `reset-upgrade`).
+- For the `serverStatus` checks, `grpcurl` and the Block Node proto bundle in `~/bn-proto` (see [Block Node gRPC API Quickstart](../api-quickstart.md#prerequisites)). The commands use the Status API port `40982`, which applies when per-service ports are set (for example with the LFH profile). With the base chart, all APIs share port `40840`.
 - A maintenance window if the Block Node is serving downstream Mirror Nodes or other subscribers. Upgrade restarts the pod and briefly interrupts subscribe streams; reset additionally interrupts ingestion until the new pod re-establishes its publisher connection.
 
 ## When and why to upgrade
@@ -55,6 +56,8 @@ Reset the Block Node only when there is a concrete reason to discard local data.
 **Why it matters:** Reset is destructive. The Block Node wipes its live and historic block stores on disk and restarts; the pod will report an empty range (`firstAvailableBlock = lastAvailableBlock = uint64_max`) and must be backfilled from another Block Node that holds the relevant history (Consensus Nodes cannot supply it - they only retain a minimal recent buffer). Mirror Nodes pointed at the reset Block Node will see `NOT_AVAILABLE` until enough blocks have been backfilled to satisfy their `start_block_number`. On a mature network, full backfill can take days or weeks.
 
 > **Caution:** Reset cannot be undone from inside the Block Node. If you need a recoverable snapshot of the data before resetting, copy the contents of the live and archive PVCs to off-cluster storage first.
+
+Unless you restore such a copy, the reset Block Node gets its history back by backfilling from the Block Nodes listed as its backfill sources, so configure them before you reset. See [Backfill Plugin Configuration](../configuration.md#backfill-plugin-configuration).
 
 ## Zero-downtime upgrade
 
@@ -118,7 +121,9 @@ VERSION=<target-version>
 task helm-upgrade
 ```
 
-This runs `helm upgrade $RELEASE oci://ghcr.io/hiero-ledger/hiero-block-node/block-node-server --version $VERSION -n $NAMESPACE --install --values values-override/bare-metal-values.yaml` followed by `kubectl get all -n $NAMESPACE`. The `--install` flag makes the operation idempotent - if for any reason the release is missing, it is installed; otherwise it is upgraded in place.
+This runs `helm upgrade $RELEASE oci://ghcr.io/hiero-ledger/hiero-block-node/block-node-server --version $VERSION -n $NAMESPACE --install --values values-override/<values>.yaml` followed by `kubectl get all -n $NAMESPACE`. `<values>` is a placeholder in the Taskfile: replace it with your values file before you run the task. The `--install` flag makes the operation idempotent - if for any reason the release is missing, it is installed; otherwise it is upgraded in place.
+
+> **Note:** `task helm-upgrade` applies only that values file and does not reuse the values of the previous release. Keep all your custom settings, such as plugins, backfill sources, and the monitoring stack, in that file. Settings kept only in another values file are removed by the upgrade.
 
 **The StatefulSet rolls the pod**: the existing pod terminates, a new pod with the updated image starts, and the PVCs that hold live and historic block data are remounted unchanged.
 
@@ -209,7 +214,9 @@ Use this when the on-disk data is corrupt and you simply want to start the curre
 task reset-file-store
 ```
 
-This execs into the pod and removes the live and historic block-store contents managed by the deployed Block Node plugins, then deletes the pod. The StatefulSet recreates the pod and the new pod starts with empty data directories. PVCs are preserved (the data is wiped inside the PVC, not by destroying the PVC). The exact paths cleared depend on which storage plugins are enabled in the running chart; see [`tools-and-tests/scripts/node-operations/Taskfile.yml`](https://github.com/hiero-ledger/hiero-block-node/blob/main/tools-and-tests/scripts/node-operations/Taskfile.yml) for the canonical commands run by `task reset-file-store`.
+This execs into the pod and removes the contents of the live and historic block stores (`/opt/hiero/block-node/data/live` and `data/historic`), the application state (`application-state`), and the `backfill` folder, then deletes the pod. The StatefulSet recreates the pod and the new pod starts with empty data directories. PVCs are preserved (the data is wiped inside the PVC, not by destroying the PVC). See [`tools-and-tests/scripts/node-operations/Taskfile.yml`](https://github.com/hiero-ledger/hiero-block-node/blob/main/tools-and-tests/scripts/node-operations/Taskfile.yml) for the exact commands.
+
+> **Note:** When backfill sources are configured, the chart mounts the `backfill` folder read-only, so `task reset-file-store` cannot clear it and stops before it deletes the pod. Reset with the Block Node stopped instead: `task shutdown-bn`, then `task reset-file-store-offline`, then `task start-bn`. `reset-file-store-offline` clears the live, archive, and application-state volumes and does not touch the backfill sources. The same applies to `task reset-upgrade`, which runs `reset-file-store` first.
 
 ### Path B: Reset and upgrade in one step
 
@@ -244,11 +251,11 @@ grpcurl -plaintext -emit-defaults \
   {
     "firstAvailableBlock": "18446744073709551615",
     "lastAvailableBlock": "18446744073709551615",
-    "onlyLatestState": false
+    "onlyLatestState": true
   }
   ```
 
-  Both values at `uint64_max` confirm an empty Block Node. The pod is ready to re-ingest blocks from a Consensus Node or backfill from an upstream Block Node.
+  The response also includes `nextExpectedBlock`. Both block values at `uint64_max` confirm an empty Block Node. The pod is ready to re-ingest blocks from a Consensus Node or backfill from an upstream Block Node.
 
 - **Expected after ingestion resumes:** `firstAvailableBlock` populates with the first block the reset Block Node ingests (or backfills) and `lastAvailableBlock` advances as Consensus Nodes publish.
 
@@ -312,7 +319,13 @@ After the reset, `serverStatusDetail` returns an empty `tssData` until the new T
 
 ### Path A: Solo Provisioner-managed deployments
 
-`sudo solo-provisioner block node uninstall` removes the StatefulSet but leaves PVs and PVCs intact - block data is preserved on disk. Note that `reconfigure --with-reset` is an exception to this rule: it wipes data inside volumes and also deletes the PVs and PVCs. If you need to remove PVs and PVCs without a reconfigure, the only supported path is a full cluster teardown:
+`sudo solo-provisioner block node uninstall` removes the StatefulSet but leaves PVs and PVCs intact - block data is preserved on disk. With `--with-reset`, `uninstall` also wipes the data on disk and keeps the PVs and PVCs. To remove the PVs and PVCs as well, use `--purge-storage`:
+
+```bash
+sudo solo-provisioner block node uninstall --profile=<profile> --purge-storage
+```
+
+To decommission the whole Kubernetes cluster instead:
 
 ```bash
 sudo solo-provisioner kube cluster uninstall
@@ -328,7 +341,7 @@ If you need to remove the Block Node entirely - PVCs, PVs, namespace, the lot - 
 task clear-release
 ```
 
-This runs `helm uninstall $RELEASE -n $NAMESPACE`, deletes the live, logging, and archive PVCs and PVs, and deletes the namespace. It is the inverse of `task helm-release` and prepares the cluster for a fresh install rather than a reset.
+This runs `helm uninstall $RELEASE -n $NAMESPACE`, deletes the application-state, archive, live, logging, and plugins PVCs and PVs, and deletes the namespace. It is the inverse of `task helm-release` and prepares the cluster for a fresh install rather than a reset.
 
 > **Caution:** `clear-release` is more destructive than `reset-upgrade`. It removes the Kubernetes namespace and all resources within it, including any non–Block-Node resources you may have placed in the same namespace. Confirm the namespace is dedicated to the Block Node before running.
 
