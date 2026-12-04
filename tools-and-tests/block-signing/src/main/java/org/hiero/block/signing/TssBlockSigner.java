@@ -20,6 +20,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.locks.ReentrantLock;
 import org.hiero.block.api.RosterEntry;
@@ -342,6 +343,10 @@ public final class TssBlockSigner implements BlockSigner {
     /// Runs the 4-phase threshold-Schnorr protocol for the single signer and returns the aggregate
     /// signature over `message`. R1 takes an empty roster; R2/R3/Aggregate take the full roster plus
     /// the prior rounds' messages. Only the genesis proof construction needs it.
+    ///
+    /// The last argument of each phase is the library's per-signer flag array for invalid round
+    /// messages: empty for R1, which consumes none, and one `true` per signer for the later phases.
+    /// The library writes into it, so every call gets a fresh array.
     private static byte[] aggregateSchnorr(
             final SchnorrKeys schnorr, final byte[][] schnorrPublicKeys, final byte[] message, final byte[] entropy) {
         final boolean[] signers = {true};
@@ -360,7 +365,8 @@ public final class TssBlockSigner implements BlockSigner {
                             null,
                             null,
                             null,
-                            null))
+                            null,
+                            new boolean[0]))
         };
         final byte[][] round2 = {
             require(
@@ -376,7 +382,8 @@ public final class TssBlockSigner implements BlockSigner {
                             signers,
                             round1,
                             null,
-                            null))
+                            null,
+                            initialMessageValidity(signers)))
         };
         final byte[][] round3 = {
             require(
@@ -392,7 +399,8 @@ public final class TssBlockSigner implements BlockSigner {
                             signers,
                             round1,
                             round2,
-                            null))
+                            null,
+                            initialMessageValidity(signers)))
         };
         return require(
                 "Aggregate",
@@ -407,7 +415,22 @@ public final class TssBlockSigner implements BlockSigner {
                         signers,
                         round1,
                         round2,
-                        round3));
+                        round3,
+                        initialMessageValidity(signers)));
+    }
+
+    /// Returns a fresh all-`true` flag array with one entry per actual signer in `signers`, the
+    /// starting value the library expects for its invalid-round-message flags.
+    private static boolean[] initialMessageValidity(final boolean[] signers) {
+        int signerCount = 0;
+        for (final boolean signer : signers) {
+            if (signer) {
+                signerCount++;
+            }
+        }
+        final boolean[] validMessages = new boolean[signerCount];
+        Arrays.fill(validMessages, true);
+        return validMessages;
     }
 
     private static byte[] random32(final SecureRandom random) {

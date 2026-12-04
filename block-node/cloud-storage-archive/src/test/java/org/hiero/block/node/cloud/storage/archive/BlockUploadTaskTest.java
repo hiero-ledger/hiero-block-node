@@ -38,6 +38,7 @@ import java.util.concurrent.TimeUnit;
 import org.hiero.block.api.BlockRange;
 import org.hiero.block.api.NetworkData;
 import org.hiero.block.api.RangedAddressBookHistory;
+import org.hiero.block.api.RangedTssDataHistory;
 import org.hiero.block.api.TssData;
 import org.hiero.block.internal.BlockItemUnparsed;
 import org.hiero.block.internal.BlockUnparsed;
@@ -860,6 +861,11 @@ class BlockUploadTaskTest {
 
         @Override
         public TssData tssData() {
+            return null;
+        }
+
+        @Override
+        public RangedTssDataHistory rangedTssDataHistory() {
             return null;
         }
 
