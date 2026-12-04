@@ -226,19 +226,19 @@ public class BlockAccessServicePlugin implements BlockNodePlugin, BlockAccessSer
         this.blockReadBulkhead = serviceBuilder.blockReadBulkhead();
         this.applicationState = context.applicationStateFacility();
         final Configuration configuration = context.configuration();
-        final GetBlockHistoricalThrottleConfig historicalConfig =
-                configuration.getConfigData(GetBlockHistoricalThrottleConfig.class);
         final GlobalThrottleConfig globalThrottleConfig = configuration.getConfigData(GlobalThrottleConfig.class);
         this.throttleSettings = Map.of(
                 new MethodWeight(GET_BLOCK_METHOD, WeightClass.STANDARD),
                 configuration.getConfigData(GetBlockLiveThrottleConfig.class).toSettings(),
                 new MethodWeight(GET_BLOCK_METHOD, WeightClass.HEAVY),
-                historicalConfig.toSettings());
+                configuration
+                        .getConfigData(GetBlockHistoricalThrottleConfig.class)
+                        .toSettings());
         this.throttleCeilings = Map.of(
                 WeightClass.STANDARD, globalThrottleConfig.getBlockLiveMaxConcurrent(),
                 WeightClass.HEAVY, globalThrottleConfig.getBlockHistoricalMaxConcurrent());
         this.getBlockWeigher = new GetBlockWeigher(
-                () -> applicationState.availableBlockSet().max(), historicalConfig.historicalThresholdBlocks());
+                () -> applicationState.availableBlockSet().max(), globalThrottleConfig.historicalThresholdBlocks());
         // Register this service; a null port (the default) shares server.port
         final Integer port =
                 context.configuration().getConfigData(BlockAccessConfig.class).port();

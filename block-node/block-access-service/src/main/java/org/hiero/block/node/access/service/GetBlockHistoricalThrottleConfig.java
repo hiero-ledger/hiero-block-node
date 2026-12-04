@@ -15,9 +15,7 @@ import org.hiero.block.node.spi.throttle.MethodThrottleConfig;
 /// @param burstTolerance how many pacing intervals early a request may arrive and still be admitted
 /// @param maxConcurrentPerClient maximum concurrent in-flight calls for one client
 /// @param maxPermitHoldSeconds age after which a still-held permit is force-released; `0` never
-///     reaps
-/// @param historicalThresholdBlocks a request is historical if it targets a block more than this
-///     many blocks behind the current maximum available block
+///     reaps. Longer than the live default, so a slow archive read is not reaped mid-call
 @ConfigData("throttle.getBlockHistorical")
 public record GetBlockHistoricalThrottleConfig(
         @Loggable @ConfigProperty(defaultValue = "5") @Min(1)
@@ -29,9 +27,6 @@ public record GetBlockHistoricalThrottleConfig(
         @Loggable @ConfigProperty(defaultValue = "3") @Min(1)
         int maxConcurrentPerClient,
 
-        @Loggable @ConfigProperty(defaultValue = "10") @Min(0)
-        int maxPermitHoldSeconds,
-
-        @Loggable @ConfigProperty(defaultValue = "96000") @Min(0)
-        long historicalThresholdBlocks)
+        @Loggable @ConfigProperty(defaultValue = "60") @Min(0)
+        int maxPermitHoldSeconds)
         implements MethodThrottleConfig {}

@@ -8,7 +8,6 @@ import com.hedera.pbj.runtime.io.ReadableSequentialData;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.io.IOException;
-import java.nio.BufferUnderflowException;
 import java.util.function.LongSupplier;
 import org.hiero.block.node.spi.throttle.ContentAwareWeigher;
 import org.hiero.block.node.spi.throttle.WeightClass;
@@ -17,12 +16,14 @@ import org.hiero.block.node.spi.throttle.WeightClass;
 /// (historical/archived), by how far the requested block sits behind the current maximum
 /// available block.
 ///
-/// A request for the latest block, or one that cannot be classified (malformed, or with no block
-/// number), is always [WeightClass#STANDARD]: it is either inherently cheap or will be rejected as
-/// invalid by [BlockAccessServicePlugin] itself.
+/// A request for the latest block, or with no block number, is [WeightClass#STANDARD]: it is either
+/// inherently cheap or rejected as invalid by [BlockAccessServicePlugin] without a storage read.
+/// Bytes the scanner cannot read are [WeightClass#HEAVY], so a request this class misreads can never
+/// get the looser live limits.
 ///
 /// Reads only the `block_number` field (field 1) directly off the wire, without a full parse of a
-/// message the delegate parses again once the call is admitted.
+/// message the delegate parses again once the call is admitted. Like the delegate's parse, the last
+/// `block_number` on the wire wins.
 final class GetBlockWeigher implements ContentAwareWeigher {
     private static final int BLOCK_NUMBER_FIELD = 1;
     /// Sentinel meaning the field was not on the wire (the oneof is `retrieve_latest` or unset).
@@ -43,9 +44,9 @@ final class GetBlockWeigher implements ContentAwareWeigher {
     public WeightClass classify(@NonNull final Method method, @NonNull final Bytes requestBytes) {
         final long blockNumber;
         try {
-            blockNumber = readBlockNumber(requestBytes);
+            blockNumber = readLastBlockNumber(requestBytes);
         } catch (final IOException | RuntimeException e) {
-            return WeightClass.STANDARD;
+            return WeightClass.HEAVY;
         }
         // A block number of -1 means "latest", the same as retrieve_latest.
         if (blockNumber == BLOCK_NUMBER_NOT_PRESENT || blockNumber < 0) {
@@ -56,23 +57,24 @@ final class GetBlockWeigher implements ContentAwareWeigher {
                 : WeightClass.STANDARD;
     }
 
-    /// @return the `block_number` field's value, or [#BLOCK_NUMBER_NOT_PRESENT] if absent
-    private static long readBlockNumber(@NonNull final Bytes requestBytes) throws IOException {
+    /// @return the last `block_number` field's value on the wire, or [#BLOCK_NUMBER_NOT_PRESENT] if
+    ///     absent
+    /// @throws IOException if field 1 is not a varint, which the delegate's parse rejects too
+    private static long readLastBlockNumber(@NonNull final Bytes requestBytes) throws IOException {
         final ReadableSequentialData input = requestBytes.toReadableSequentialData();
+        long blockNumber = BLOCK_NUMBER_NOT_PRESENT;
         while (input.hasRemaining()) {
-            final int tag;
-            try {
-                tag = input.readVarInt(false);
-            } catch (final BufferUnderflowException e) {
-                break;
-            }
+            final int tag = input.readVarInt(false);
             final int field = tag >>> ProtoParserTools.TAG_FIELD_OFFSET;
             final ProtoConstants wireType = ProtoConstants.get(tag & ProtoConstants.TAG_WIRE_TYPE_MASK);
-            if (field == BLOCK_NUMBER_FIELD) {
-                return ProtoParserTools.readUint64(input);
+            if (field != BLOCK_NUMBER_FIELD) {
+                ProtoParserTools.skipField(input, wireType);
+            } else if (wireType == ProtoConstants.WIRE_TYPE_VARINT_OR_ZIGZAG) {
+                blockNumber = ProtoParserTools.readUint64(input);
+            } else {
+                throw new IOException("block_number has wire type " + wireType);
             }
-            ProtoParserTools.skipField(input, wireType);
         }
-        return BLOCK_NUMBER_NOT_PRESENT;
+        return blockNumber;
     }
 }

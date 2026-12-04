@@ -56,6 +56,13 @@ class WeightedThrottledServiceInterfaceTest {
 
     private WeightedThrottledServiceInterface weighted(
             final Map<MethodWeight, PerClientThrottleSettings> settings, final Map<WeightClass, Integer> ceilings) {
+        return weighted(settings, ceilings, weigher);
+    }
+
+    private WeightedThrottledServiceInterface weighted(
+            final Map<MethodWeight, PerClientThrottleSettings> settings,
+            final Map<WeightClass, Integer> ceilings,
+            final ContentAwareWeigher callWeigher) {
         return new WeightedThrottledServiceInterface(
                 delegate,
                 settings,
@@ -63,9 +70,13 @@ class WeightedThrottledServiceInterfaceTest {
                 new RemoteAddressKeyExtractor(MetricRegistry.builder()
                         .setMetricsExporter(new NoOpMetricsExporter())
                         .build()),
-                weigher,
+                callWeigher,
                 throttleMetrics,
                 Duration.ofMinutes(30));
+    }
+
+    private static WeightClass failToClassify(final ServiceInterface.Method method, final Bytes requestBytes) {
+        throw new IllegalStateException("weigher bug");
     }
 
     private static PerClientThrottleSettings concurrency(final int maxConcurrent) {
@@ -208,6 +219,19 @@ class WeightedThrottledServiceInterfaceTest {
         final CapturingPipeline next = new CapturingPipeline();
         call(service, "10.0.0.1", LIVE, next);
         assertTrue(next.errors.isEmpty());
+    }
+
+    @Test
+    @DisplayName("A weigher that throws classifies the call HEAVY")
+    void weigherFailureIsHeavy() {
+        final WeightedThrottledServiceInterface service = weighted(
+                Map.of(STANDARD_KEY, concurrency(5), HEAVY_KEY, concurrency(1)),
+                Map.of(WeightClass.STANDARD, 10, WeightClass.HEAVY, 10),
+                WeightedThrottledServiceInterfaceTest::failToClassify);
+        call(service, "10.0.0.1", LIVE, new CapturingPipeline()); // unclassifiable: takes the one HEAVY permit
+        final CapturingPipeline second = new CapturingPipeline();
+        call(service, "10.0.0.1", LIVE, second);
+        assertEquals(1, second.errors.size(), "the second unclassifiable call exceeds the HEAVY ceiling");
     }
 
     @Test

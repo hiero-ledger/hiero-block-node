@@ -16,7 +16,7 @@ import org.hiero.metrics.core.MetricRegistry;
 /// `docs/design/apis/api-throttling.md`'s Metrics section.
 ///
 /// Every call outcome is recorded against one counter, `throttle_calls`, labeled by
-/// `service`, `method`, and `outcome`, rather than a separate counter per outcome.
+/// `service`, `method`, `weight_class` and `outcome`, rather than a separate counter per outcome.
 ///
 /// Must be constructed exactly once per [MetricRegistry], shared across every throttled service
 /// registration, since registering the same metric name twice throws.
@@ -24,7 +24,7 @@ public final class ThrottleMetrics {
     static final String LABEL_SERVICE = "service";
     static final String LABEL_METHOD = "method";
     static final String LABEL_OUTCOME = "outcome";
-    static final String LABEL_WEIGHT_CLASS = "weightClass";
+    static final String LABEL_WEIGHT_CLASS = "weight_class";
 
     private final LongCounter callsCounter;
     private final LongCounter permitsReapedCounter;

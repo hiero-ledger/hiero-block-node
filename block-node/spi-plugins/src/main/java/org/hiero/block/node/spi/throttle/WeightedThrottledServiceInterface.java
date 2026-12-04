@@ -29,7 +29,8 @@ import java.util.concurrent.atomic.AtomicReference;
 ///
 /// Classification and the admission checks (see [ClientThrottle]) run together once per call,
 /// before the delegate's `onNext`. A weight class with no per-client entry for the method falls
-/// back to `STANDARD`'s per-client settings and `STANDARD`'s node-wide gate.
+/// back to `STANDARD`'s per-client settings and `STANDARD`'s node-wide gate. A weigher that throws
+/// classifies the call [WeightClass#HEAVY].
 ///
 /// A rejected call sends `RESOURCE_EXHAUSTED` to the client and then leaves the delegate's inbound
 /// pipeline without any terminal call: PBJ's `Pipelines`-built delegates forward `onComplete`
@@ -150,6 +151,17 @@ public final class WeightedThrottledServiceInterface implements ServiceInterface
                 delegateInbound, replies, releasePermit, keyExtractor.extractKey(options), method);
     }
 
+    /// Classifies a call, treating a weigher failure as [WeightClass#HEAVY] so a request the weigher
+    /// can't handle gets the strictest limits rather than failing the call.
+    @NonNull
+    private WeightClass classify(@NonNull final Method method, @NonNull final Bytes requestBytes) {
+        try {
+            return weigher.classify(method, requestBytes);
+        } catch (final RuntimeException e) {
+            return WeightClass.HEAVY;
+        }
+    }
+
     /// Admits a call to a method with no per-client settings at all, against only the node-wide
     /// ceiling of the classified weight class, or `STANDARD`'s if that class has none.
     @NonNull
@@ -235,7 +247,7 @@ public final class WeightedThrottledServiceInterface implements ServiceInterface
                 return;
             }
             decided = true;
-            final WeightClass weightClass = weigher.classify(method, requestBytes);
+            final WeightClass weightClass = classify(method, requestBytes);
             final ClientThrottle weightedThrottle = throttles.get(new MethodWeight(method.name(), weightClass));
             final ClientThrottle throttle = (weightedThrottle != null)
                     ? weightedThrottle
