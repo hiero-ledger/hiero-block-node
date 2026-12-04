@@ -1070,17 +1070,17 @@ class VerificationServicePluginTest {
                     Executors.newVirtualThreadPerTaskExecutor(),
                     new ScheduledBlockingExecutor(new LinkedBlockingQueue<>()));
             final Map<String, String> configOverrides =
-                    Map.ofEntries(Map.entry("verification.activeSessionsBufferSize", "13"));
+                    Map.ofEntries(Map.entry("verification.activeSessionsBufferSize", "7"));
             start(new VerificationServicePlugin(), new SimpleInMemoryHistoricalBlockFacility(), configOverrides);
         }
 
         /// This test aims to assert that when, after block 0 is verified, complete publisher blocks fill the
-        /// buffer of thirteen above the missing block 1, the highest stuck session is evicted to make room for
+        /// buffer of seven above the missing block 1, the highest stuck session is evicted to make room for
         /// the next one and reports a standard CANCELLED failure from the publisher. The fixtures hold six
         /// consecutive blocks, so the buffer is filled with copies of blocks 2 to 5, each a session of its own,
-        /// and every session waits for block 1, which never arrives. A fifth copy of block 5 then starts and
+        /// and every session waits for block 1, which never arrives. A third copy of block 5 then starts and
         /// finds the buffer full, so the newest earlier copy of block 5, the highest held stuck session, is
-        /// evicted before the fifth copy is added. The outcome does not depend on timing.
+        /// evicted before the third copy is added. The outcome does not depend on timing.
         @Test
         @DisplayName("Active Sessions Buffer - evicts the highest stuck high priority session when the buffer is full")
         void testEvictsTheHighestStuckHighPrioritySessionWhenTheBufferIsFull() throws IOException, ParseException {
@@ -1090,10 +1090,10 @@ class VerificationServicePluginTest {
             updateAddressBook(block0.nodeAddressBook());
             plugin.handleBlockItemsReceived(block0.asBlockItems());
             blockMessaging.getSentVerifiedBlocks(1);
-            publishCopies(loadedBlocks.get(2), 3);
-            publishCopies(loadedBlocks.get(3), 3);
-            publishCopies(loadedBlocks.get(4), 3);
-            publishCopies(block5, 5);
+            publishCopies(loadedBlocks.get(2), 2);
+            publishCopies(loadedBlocks.get(3), 2);
+            publishCopies(loadedBlocks.get(4), 1);
+            publishCopies(block5, 3);
             final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
             assertThat(notifications)
                     .hasSize(1)
@@ -1105,8 +1105,8 @@ class VerificationServicePluginTest {
 
         /// This test aims to assert that a high priority session that has only received its header is never
         /// evicted, even when it holds the highest block: after block 0 is verified, the active publisher
-        /// session for block 5 and backfilled copies of blocks 2, 3 and 4 fill the buffer of thirteen, all
-        /// waiting above the missing block 1, so all are stuck. When a fifth backfilled copy of block 4 is
+        /// session for block 5 and backfilled copies of blocks 2, 3 and 4 fill the buffer of seven, all
+        /// waiting above the missing block 1, so all are stuck. When a third backfilled copy of block 4 is
         /// admitted to the full buffer, the highest stuck session other than the active one, the newest held
         /// copy of block 4, is evicted to make room and reports CANCELLED with source BACKFILL, while the
         /// incomplete high priority session for block 5 stays.
@@ -1125,9 +1125,9 @@ class VerificationServicePluginTest {
             final BlockItems headerOnly =
                     new BlockItems(List.of(block5.getHeaderUnparsed()), block5.number(), true, false);
             plugin.handleBlockItemsReceived(headerOnly);
-            backfillCopies(loadedBlocks.get(2), 4);
-            backfillCopies(loadedBlocks.get(3), 4);
-            backfillCopies(block4, 5);
+            backfillCopies(loadedBlocks.get(2), 2);
+            backfillCopies(loadedBlocks.get(3), 2);
+            backfillCopies(block4, 3);
             final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
             assertThat(notifications)
                     .hasSize(1)
@@ -1139,8 +1139,8 @@ class VerificationServicePluginTest {
 
         /// This test aims to assert that a high priority session stuck above a missing block is evicted
         /// rather than the backfilled blocks below it, and that the backfilled run then verifies: after block 0
-        /// is verified, the complete high priority session for block 5 and twelve backfilled copies of block 2
-        /// fill the buffer of thirteen, waiting for block 1. When the backfilled block 1 is admitted to the
+        /// is verified, the complete high priority session for block 5 and six backfilled copies of block 2
+        /// fill the buffer of seven, waiting for block 1. When the backfilled block 1 is admitted to the
         /// full buffer, every held session still waits for it, and block 5, the highest, is evicted to make
         /// room and reports CANCELLED with source PUBLISHER. Block 1 then forms a run 1, 2 with block 0, and
         /// block 1 and every copy of block 2 verify, block 1 first.
@@ -1158,9 +1158,9 @@ class VerificationServicePluginTest {
             plugin.handleBlockItemsReceived(block0.asBlockItems());
             blockMessaging.getSentVerifiedBlocks(1);
             plugin.handleBlockItemsReceived(block5.asBlockItems());
-            backfillCopies(block2, 12);
+            backfillCopies(block2, 6);
             plugin.handleUnvalidatedBlock(block1.asUnvalidatedNotification(BlockSource.BACKFILL));
-            final List<VerifiedBlockEvent> verified = blockMessaging.getSentVerifiedBlocks(14);
+            final List<VerifiedBlockEvent> verified = blockMessaging.getSentVerifiedBlocks(8);
             final List<VerificationNotification> failures = blockMessaging.getSentVerificationNotifications(1);
             assertThat(failures)
                     .hasSize(1)
@@ -1170,7 +1170,7 @@ class VerificationServicePluginTest {
                     .returns(BlockSource.PUBLISHER, VerificationNotification::source);
             assertThat(verified)
                     .extracting(VerifiedBlockEvent::blockNumber)
-                    .hasSize(14)
+                    .hasSize(8)
                     .startsWith(block0.number(), block1.number())
                     .containsOnly(block0.number(), block1.number(), block2.number());
             assertThat(verified.getLast())
@@ -1182,7 +1182,7 @@ class VerificationServicePluginTest {
 
         /// This test aims to assert that backfilled blocks delivered in descending order are handled correctly.
         /// After block 0 is verified, backfilled copies of blocks 5, 4, 3 and 2, in that order, fill the buffer
-        /// of thirteen above the missing block 1, so every session is stuck, and the fourth copy of block 2
+        /// of seven above the missing block 1, so every session is stuck, and the second copy of block 2
         /// finds the buffer full and evicts the newest copy of block 5, the highest. The admission of the
         /// backfilled block 1 finds it full again, with every held session still waiting for block 1, and
         /// evicts the newest remaining copy of block 5. Both evictions report CANCELLED with source BACKFILL.
@@ -1200,12 +1200,12 @@ class VerificationServicePluginTest {
             updateAddressBook(block0.nodeAddressBook());
             plugin.handleBlockItemsReceived(block0.asBlockItems());
             blockMessaging.getSentVerifiedBlocks(1);
-            backfillCopies(block5, 4);
-            backfillCopies(loadedBlocks.get(4), 3);
-            backfillCopies(loadedBlocks.get(3), 3);
-            backfillCopies(loadedBlocks.get(2), 4);
+            backfillCopies(block5, 3);
+            backfillCopies(loadedBlocks.get(4), 2);
+            backfillCopies(loadedBlocks.get(3), 1);
+            backfillCopies(loadedBlocks.get(2), 2);
             plugin.handleUnvalidatedBlock(block1.asUnvalidatedNotification(BlockSource.BACKFILL));
-            final List<VerifiedBlockEvent> verified = blockMessaging.getSentVerifiedBlocks(14);
+            final List<VerifiedBlockEvent> verified = blockMessaging.getSentVerifiedBlocks(8);
             final List<VerificationNotification> failures = blockMessaging.getSentVerificationNotifications(2);
             assertThat(failures).hasSize(2).allSatisfy(failure -> assertThat(failure)
                     .returns(FailureInfo.standard(FailureType.CANCELLED), VerificationNotification::failureInfo)
@@ -1214,7 +1214,7 @@ class VerificationServicePluginTest {
             assertThat(verified)
                     .extracting(VerifiedBlockEvent::blockNumber)
                     .startsWith(block0.number(), block1.number())
-                    .containsExactlyInAnyOrder(0L, 1L, 2L, 2L, 2L, 2L, 3L, 3L, 3L, 4L, 4L, 4L, 5L, 5L);
+                    .containsExactlyInAnyOrder(0L, 1L, 2L, 2L, 3L, 4L, 4L, 5L);
         }
 
         /// Supply the given number of copies of a complete block, one after the other, as

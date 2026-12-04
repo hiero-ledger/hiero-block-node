@@ -20,35 +20,35 @@ class VerificationConfigTest {
     @DisplayName("Active Sessions Buffer Size")
     class ActiveSessionsBufferSize {
         /// This test aims to assert that the active sessions buffer size defaults to
-        /// 101, a prime as recommended for the limit, when it is not configured.
+        /// 31, a prime as recommended for the limit, when it is not configured.
         @Test
-        @DisplayName("activeSessionsBufferSize defaults to 101")
-        void testActiveSessionsBufferSizeDefaultsToOneHundredAndOne() {
+        @DisplayName("activeSessionsBufferSize defaults to 31")
+        void testActiveSessionsBufferSizeDefaultsToThirtyOne() {
             final VerificationConfig config = new TestConfigurationBuilder()
                     .withConfigDataType(VerificationConfig.class)
                     .getOrCreateConfig()
                     .getConfigData(VerificationConfig.class);
-            assertThat(config.activeSessionsBufferSize()).isEqualTo(101);
+            assertThat(config.activeSessionsBufferSize()).isEqualTo(31);
         }
 
         /// This test aims to assert that the smallest valid active sessions buffer
-        /// size, 13, is accepted.
+        /// size, 7, is accepted.
         @Test
-        @DisplayName("activeSessionsBufferSize accepts 13")
-        void testAcceptsAnActiveSessionsBufferSizeOfThirteen() {
+        @DisplayName("activeSessionsBufferSize accepts 7")
+        void testAcceptsAnActiveSessionsBufferSizeOfSeven() {
             final VerificationConfig config =
-                    builderWithBufferSize("13").getOrCreateConfig().getConfigData(VerificationConfig.class);
-            assertThat(config.activeSessionsBufferSize()).isEqualTo(13);
+                    builderWithBufferSize("7").getOrCreateConfig().getConfigData(VerificationConfig.class);
+            assertThat(config.activeSessionsBufferSize()).isEqualTo(7);
         }
 
-        /// This test aims to assert that an active sessions buffer size below 13 is
+        /// This test aims to assert that an active sessions buffer size below 7 is
         /// rejected when the configuration is built: the minimum keeps a full buffer
         /// large enough that the backup position of the eviction policy, at least the
         /// third session from the highest block down, has sessions on both sides of it.
         @ParameterizedTest
-        @ValueSource(strings = {"12", "0", "-1"})
-        @DisplayName("activeSessionsBufferSize below 13 is rejected")
-        void testRejectsAnActiveSessionsBufferSizeBelowThirteen(final String bufferSize) {
+        @ValueSource(strings = {"6", "0", "-1"})
+        @DisplayName("activeSessionsBufferSize below 7 is rejected")
+        void testRejectsAnActiveSessionsBufferSizeBelowSeven(final String bufferSize) {
             final TestConfigurationBuilder builder = builderWithBufferSize(bufferSize);
             assertThatExceptionOfType(ConfigViolationException.class).isThrownBy(builder::getOrCreateConfig);
         }

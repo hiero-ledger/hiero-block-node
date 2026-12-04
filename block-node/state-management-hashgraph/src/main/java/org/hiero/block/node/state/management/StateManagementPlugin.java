@@ -306,13 +306,25 @@ public final class StateManagementPlugin implements BlockNodePlugin, VerifiedBlo
     }
 
     /// Applies a verified block inline on the verified block thread when it is the next expected
-    /// one. Holds no block data between verified blocks: a stale block is dropped, and a block ahead
-    /// of the next expected one is dropped too and triggers a catch-up on the catch-up thread, so
-    /// this thread never reads history. The next verified block retries if history was not ready.
+    /// one. A call without an event is logged and skipped.
     ///
     /// {@inheritDoc}
     @Override
     public void handleVerifiedBlock(final VerifiedBlockEvent event) {
+        if (event == null) {
+            LOGGER.log(System.Logger.Level.WARNING, "Received a call to handle a verified block without an event");
+        } else {
+            applyVerifiedBlock(event);
+        }
+    }
+
+    /// Applies a verified block inline on the verified block thread when it is the next expected
+    /// one. Holds no block data between verified blocks: a stale block is dropped, and a block ahead
+    /// of the next expected one is dropped too and triggers a catch-up on the catch-up thread, so
+    /// this thread never reads history. The next verified block retries if history was not ready.
+    ///
+    /// @param event the verified block to apply
+    private void applyVerifiedBlock(final VerifiedBlockEvent event) {
         // A halt is terminal: restart re-derives state from the snapshot and history.
         if (applyHalted.get()) {
             return;

@@ -348,7 +348,9 @@ public class ExpandedCloudStoragePlugin implements BlockNodePlugin, VerifiedBloc
     /// The resulting {@link PersistedNotification} is published by {@link #drainTick}.
     @Override
     public void handleVerifiedBlock(final VerifiedBlockEvent event) {
-        if (s3Client == null) {
+        if (event == null) {
+            LOGGER.log(WARNING, "Received a call to handle a verified block without an event");
+        } else if (s3Client == null) {
             LOGGER.log(TRACE, "Skipping upload for block {0}: S3 client is not configured.", event.blockNumber());
         } else {
             final String objectKey = buildBlockObjectKey(event.blockNumber());

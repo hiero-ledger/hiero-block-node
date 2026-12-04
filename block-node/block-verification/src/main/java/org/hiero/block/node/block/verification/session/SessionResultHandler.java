@@ -265,18 +265,18 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
     private static final String LAST_VERIFIED_NOT_ADVANCED_MESSAGE =
             "Failed to increment last verified block number from {0}, for block {1}, current value is {2}";
 
-    /// Handle a successful verification result. The block is marked as recently
-    /// verified and the verified block is sent. Once messaging has taken it, the
-    /// last verified block is advanced and the verified metric is incremented.
+    /// Handle a successful verification result. The verified block is sent. Once
+    /// messaging has taken it, the block is marked as recently verified, the last
+    /// verified block is advanced and the verified metric is incremented.
     ///
-    /// The block is marked before it is sent: a persistence failure of the block
-    /// comes back on the notifications channel, possibly before this send returns,
-    /// and must find the mark to remove.
+    /// The plugins that receive the verified block are independent of this one, so
+    /// no order is assumed between the notifications they send about the block and
+    /// the mark set here.
     ///
     /// When messaging does not take the verified block, the block never reaches
     /// the plugins that store it, so it must be supplied again:
-    /// - the recently verified mark set for it is removed, so the failure reported
-    ///   for it is a standard failure and not an informational one;
+    /// - it is not marked as recently verified, so this attempt does not make the
+    ///   failure reported for it informational;
     /// - the last verified block is not advanced, so every later block keeps
     ///   waiting in its ordering stage for this one instead of being stored with
     ///   a gap before it;
@@ -293,11 +293,11 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
                 verificationResult.rootHash(),
                 verificationResult.block(),
                 verificationResult.source());
-        markRecentlyVerified(verifiedBlockNumber);
         // Sent before the last verified block advances: when messaging has no room
         // for the block, this waits, and every later block waits in ordering.
         final boolean hasUnknownErrorOccurred;
         if (outbox.send(event)) {
+            markRecentlyVerified(verifiedBlockNumber);
             // Note that the below CAS has an interaction with the `allSourcesRequireOrdering` config.
             // If that is set to `false`, it is possible that gaps can happen, because sources, other than
             // publisher, can supply a valid block, much higher than last verified. This concern is understood
@@ -318,8 +318,6 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
         } else {
             // @todo once we have the updates to the health plugin, mark the plugin
             //    unhealthy when a verified block could not be sent
-            // removed before the caller reports the failure, so it is not informational
-            recentlyVerifiedBlocks.removeLastOccurrence(verifiedBlockNumber);
             hasUnknownErrorOccurred = true;
         }
         return hasUnknownErrorOccurred;

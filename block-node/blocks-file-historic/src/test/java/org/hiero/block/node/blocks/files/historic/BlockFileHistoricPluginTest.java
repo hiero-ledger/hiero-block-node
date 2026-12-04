@@ -1048,6 +1048,20 @@ class BlockFileHistoricPluginTest {
         }
 
         /**
+         * This test aims to assert that a call to handle a verified block without an event is
+         * skipped: the call throws nothing, no block becomes available, no zip task is submitted
+         * and no persisted notification is sent.
+         */
+        @Test
+        @DisplayName("Test a call without an event is skipped")
+        void testCallWithoutAnEventIsSkipped() {
+            assertThatNoException().isThrownBy(() -> toTest.handleVerifiedBlock(null));
+            assertThat(toTest.availableBlocks().size()).isZero();
+            assertThat(pluginExecutor.wasAnyTaskSubmitted()).isFalse();
+            assertThat(blockMessaging.getSentPersistedNotifications()).isEmpty();
+        }
+
+        /**
          * This test aims to verify that the plugin will send a failed
          * {@link PersistedNotification} when the verified block passed in the
          * notification is empty.

@@ -72,11 +72,13 @@ public class MemoryRegressionTests extends BaseSuite {
             "MESSAGING_BLOCK_ITEM_QUEUE_SIZE",
             "128",
             "MESSAGING_BLOCK_NOTIFICATION_QUEUE_SIZE",
-            "16",
+            "128",
             "MESSAGING_UNVALIDATED_BLOCK_QUEUE_SIZE",
-            "16",
+            "4",
             "MESSAGING_VERIFIED_BLOCK_QUEUE_SIZE",
-            "16",
+            "4",
+            "VERIFICATION_ACTIVE_SESSIONS_BUFFER_SIZE",
+            "11",
             "MALLOC_ARENA_MAX",
             "2");
 

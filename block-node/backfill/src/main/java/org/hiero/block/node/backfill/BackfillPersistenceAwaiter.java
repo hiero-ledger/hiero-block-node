@@ -178,16 +178,12 @@ public class BackfillPersistenceAwaiter implements BlockNotificationHandler {
      * @param notification the verification notification
      */
     @Override
-    public void handleFailedVerification(@NonNull VerificationNotification notification) {
+    public void handleFailedVerification(VerificationNotification notification) {
         // We only care for backfilled blocks. Verification notifications are failures only: a verified
         // block is never delivered here, its waiter keeps waiting for persistence.
         if (notification.source() == BlockSource.BACKFILL) {
-            final long blockNumber = notification.blockNumber();
-            final Pending pending = pendingBlocks.get(blockNumber);
+            final Pending pending = pendingBlocks.get(notification.blockNumber());
             if (pending != null) {
-                // Echo of a failure already logged at its origin; keep at DEBUG to avoid a duplicate signal.
-                final String verificationFailedMsg = "Block [{0}] verification failed, marking block as not persisted";
-                LOGGER.log(DEBUG, verificationFailedMsg, blockNumber);
                 pending.complete(false);
             }
         }

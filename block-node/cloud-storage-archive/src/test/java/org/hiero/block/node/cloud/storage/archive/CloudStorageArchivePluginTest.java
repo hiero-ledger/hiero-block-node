@@ -607,6 +607,18 @@ class CloudStorageArchivePluginTest {
             assertThat(plugin.currentUploadFuture).isNull();
         }
 
+        /// This test aims to assert that a call to handle a verified block without an event is
+        /// skipped: the call throws nothing, no upload task is started, no block is held for a
+        /// group and no persisted notification is sent.
+        @Test
+        @DisplayName("Call without an event is skipped")
+        void testCallWithoutAnEventIsSkipped() {
+            assertThatNoException().isThrownBy(() -> plugin.handleVerifiedBlock(null));
+            assertThat(plugin.currentUploadFuture).isNull();
+            assertThat(plugin.currentGroupPending).isEmpty();
+            assertThat(blockMessaging.getSentPersistedNotifications()).isEmpty();
+        }
+
         /// Verifies that blocks arriving before the aligned first block of a group are treated as
         /// an ordinary gap: buffered in [CloudStorageArchivePlugin#gapBuffer] up to
         /// [CloudStorageArchiveConfig#gapBufferSize()], then flushed to a [TempArchiveUploadTask]

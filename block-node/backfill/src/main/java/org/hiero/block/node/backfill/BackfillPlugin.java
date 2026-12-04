@@ -670,8 +670,6 @@ public class BackfillPlugin implements BlockNodePlugin, BlockNotificationHandler
     @Override
     public void handleFailedVerification(VerificationNotification notification) {
         if (notification.source() == BlockSource.BACKFILL) {
-            final String blockVerificationFailedMsg = "Block verification failed, block=[{0}]";
-            LOGGER.log(DEBUG, blockVerificationFailedMsg, notification.blockNumber());
             metricsHolder.backfillFetchErrors().increment();
             pendingBackfillBlocks.updateAndGet(v -> Math.max(0, v - 1));
             // If a block verification fails, we will backfill it again later on the next gap detection run.
