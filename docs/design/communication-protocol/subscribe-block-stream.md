@@ -171,7 +171,7 @@ A request for a start block within the permitted future window but not yet produ
 
 ## Result Codes
 
-The terminal `status` message carries one of the following `Code` values. The Block Node sends exactly one `status` per session, as the final message.
+The terminal `status` message carries one of the following `Code` values. The Block Node sends exactly one `status` per session, as the final message, unless the stream ends from the subscriber side (see below).
 
 | Code                         | Value | When returned                                                                                                                                | Subscriber action                                                                     |
 |:-----------------------------|:-----:|:---------------------------------------------------------------------------------------------------------------------------------------------|:--------------------------------------------------------------------------------------|
@@ -184,6 +184,8 @@ The terminal `status` message carries one of the following `Code` values. The Bl
 | `NOT_AVAILABLE`              |   6   | `start_block_number` exceeds the future-block limit, a required block is absent from storage, or the Block Node is shutting down             | Call `serverStatus`; adjust the block range; retry with exponential back-off          |
 
 When the Block Node shuts down gracefully it closes each open session with `status(SUCCESS)`. New connection attempts received during shutdown are immediately closed with `NOT_AVAILABLE`.
+
+A stream can also end from the subscriber side. When the deadline the subscriber set for the call passes, the Block Node ends the session and sends nothing more, not even `status`; the subscriber's gRPC library reports `DEADLINE_EXCEEDED`. A cancel ends the session the same way once it reaches the Block Node; a cancel that does not reach it is detected at the next failed send or at the idle session limit. Do not set a deadline on an indefinite stream unless the stream should end then.
 
 Because `SUCCESS` does not imply all requested blocks were delivered (orderly shutdown, connection limit and idle session limit are also reported as `SUCCESS`), subscribers MUST NOT assume delivery is complete on receiving `SUCCESS` for an indefinite or partially-delivered stream.
 

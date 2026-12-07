@@ -12,6 +12,8 @@ import static org.hiero.block.node.app.fixtures.blocks.TestBlockBuilder.sampleRo
 import com.swirlds.config.api.Configuration;
 import com.swirlds.config.api.ConfigurationBuilder;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -36,6 +38,7 @@ import org.hiero.block.node.app.fixtures.plugintest.TestApplicationStateFacility
 import org.hiero.block.node.app.fixtures.plugintest.TestBlockMessagingFacility;
 import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.BlockNodePlugin;
+import org.hiero.block.node.spi.blockmessaging.BlockItemHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockItems;
 import org.hiero.block.node.spi.blockmessaging.NoBackPressureBlockItemHandler;
 import org.hiero.block.node.spi.bulkhead.BlockReadBulkhead;
@@ -2002,6 +2005,222 @@ class BlockStreamSubscriberSessionTest {
                     context,
                     sessionReadyLatch,
                     clock);
+        }
+    }
+
+    /**
+     * Tests for ending a session because its gRPC call ended from the client side, which the
+     * plugin reports through {@link BlockStreamSubscriberSession#cancel()}.
+     */
+    @Nested
+    @DisplayName("Cancel Tests")
+    class CancelTests {
+        /** Upper bound for waits, so a regression fails the test instead of hanging it. */
+        private static final long WAIT_TIMEOUT_SECONDS = 10L;
+
+        private ExecutorService executor;
+
+        @BeforeEach
+        void setupCancelTests() {
+            executor = Executors.newVirtualThreadPerTaskExecutor();
+        }
+
+        @AfterEach
+        void tearDownCancelTests() {
+            // shutdownNow(), not close(), so a regression fails fast instead of hanging the build.
+            executor.shutdownNow();
+        }
+
+        @Test
+        @DisplayName("should end a running live session")
+        void testCancelEndsRunningSession() throws Exception {
+            final BlockStreamSubscriberSession session = generateSession(liveRequest());
+            final Future<BlockStreamSubscriberSession> sessionFuture = startSession(session);
+
+            session.cancel();
+
+            assertThatNoException().isThrownBy(() -> sessionFuture.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        }
+
+        @Test
+        @DisplayName("should send no status response, since the call has already ended")
+        void testCancelSendsNoStatus() throws Exception {
+            final BlockStreamSubscriberSession session = generateSession(liveRequest());
+            final Future<BlockStreamSubscriberSession> sessionFuture = startSession(session);
+
+            session.cancel();
+            sessionFuture.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+            assertThat(responsePipeline.getOnNextCalls()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("should complete the response pipeline exactly once")
+        void testCancelCompletesResponseOnce() throws Exception {
+            final BlockStreamSubscriberSession session = generateSession(liveRequest());
+            final Future<BlockStreamSubscriberSession> sessionFuture = startSession(session);
+
+            session.cancel();
+            sessionFuture.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+            assertThat(responsePipeline.getOnCompleteCalls()).hasValue(1);
+        }
+
+        @Test
+        @DisplayName("should unregister the live block handler")
+        void testCancelUnregistersLiveHandler() throws Exception {
+            final RegisteredHandlersMessagingFacility messagingFacility = new RegisteredHandlersMessagingFacility();
+            final BlockNodeContext context =
+                    generateContext(blockNodeContext.configuration(), messagingFacility, historicalBlockFacility);
+            final BlockStreamSubscriberSession session = new BlockStreamSubscriberSession(
+                    SessionContext.create(clientId, liveRequest(), context, TEST_BLOCK_READ_BULKHEAD),
+                    responsePipeline,
+                    context,
+                    sessionReadyLatch);
+            final Future<BlockStreamSubscriberSession> sessionFuture = startSession(session);
+
+            session.cancel();
+            sessionFuture.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+            assertThat(messagingFacility.registeredHandlers).isEmpty();
+        }
+
+        @Test
+        @DisplayName("should report the session as cancelled")
+        void testCancelMarksSessionCancelled() throws Exception {
+            final BlockStreamSubscriberSession session = generateSession(liveRequest());
+            final Future<BlockStreamSubscriberSession> sessionFuture = startSession(session);
+
+            session.cancel();
+            sessionFuture.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+            assertThat(session.cancelled()).isTrue();
+        }
+
+        @Test
+        @DisplayName("should not report an already closed session as cancelled")
+        void testCancelAfterCloseIsIgnored() {
+            final BlockStreamSubscriberSession session = generateSession(liveRequest());
+            session.close(Code.SUCCESS);
+
+            session.cancel();
+
+            assertThat(session.cancelled()).isFalse();
+        }
+
+        @Test
+        @DisplayName("should end a session cancelled before it starts, without sending anything")
+        void testCancelBeforeStartSendsNothing() throws Exception {
+            final BlockStreamSubscriberSession session = generateSession(liveRequest());
+            session.cancel();
+
+            executor.submit(session).get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+            assertThat(responsePipeline.getOnNextCalls()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("should not report a session as cancelled when its call ends while the session is closing")
+        void testCancelDuringCloseIsIgnored() {
+            final CancellingResponsePipeline cancellingPipeline = new CancellingResponsePipeline();
+            final BlockStreamSubscriberSession session = new BlockStreamSubscriberSession(
+                    SessionContext.create(clientId, liveRequest(), blockNodeContext, TEST_BLOCK_READ_BULKHEAD),
+                    cancellingPipeline,
+                    blockNodeContext,
+                    sessionReadyLatch);
+            cancellingPipeline.session = session;
+
+            session.close(Code.SUCCESS);
+
+            assertThat(session.cancelled()).isFalse();
+        }
+
+        private Future<BlockStreamSubscriberSession> startSession(final BlockStreamSubscriberSession session)
+                throws InterruptedException {
+            final Future<BlockStreamSubscriberSession> sessionFuture = executor.submit(session);
+            assertThat(sessionReadyLatch.await(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                    .isTrue();
+            return sessionFuture;
+        }
+
+        private SubscribeStreamRequest liveRequest() {
+            return SubscribeStreamRequest.newBuilder()
+                    .startBlockNumber(-1L)
+                    .endBlockNumber(-1L)
+                    .build();
+        }
+    }
+
+    /** Tests that a session completes its response pipeline on every exit, even when closing fails partway. */
+    @Nested
+    @DisplayName("Response Completion Tests")
+    class ResponseCompletionTests {
+        @Test
+        @DisplayName("should complete the response pipeline when unregistering the live handler fails")
+        void testResponseCompletedWhenUnregisterFails() {
+            final BlockNodeContext context = generateContext(
+                    blockNodeContext.configuration(),
+                    new UnregisterFailingMessagingFacility(),
+                    historicalBlockFacility);
+            final SubscribeStreamRequest invalidRequest = SubscribeStreamRequest.newBuilder()
+                    .startBlockNumber(-2L)
+                    .endBlockNumber(-1L)
+                    .build();
+            final BlockStreamSubscriberSession session = new BlockStreamSubscriberSession(
+                    SessionContext.create(clientId, invalidRequest, context, TEST_BLOCK_READ_BULKHEAD),
+                    responsePipeline,
+                    context,
+                    sessionReadyLatch);
+
+            session.call();
+
+            assertThat(responsePipeline.getOnCompleteCalls()).hasValue(1);
+        }
+    }
+
+    /**
+     * Response pipeline that cancels its session during each send, as a client reset reaching the
+     * server while the session writes would.
+     */
+    private static final class CancellingResponsePipeline
+            extends TestResponsePipeline<SubscribeStreamResponseUnparsed> {
+        private volatile BlockStreamSubscriberSession session;
+
+        @Override
+        public void onNext(final SubscribeStreamResponseUnparsed item) {
+            super.onNext(item);
+            session.cancel();
+        }
+    }
+
+    /**
+     * Messaging facility that tracks which block item handlers are registered, so a test can
+     * check that a session unregistered its live block handler.
+     */
+    private static final class RegisteredHandlersMessagingFacility extends TestBlockMessagingFacility {
+        private final Set<BlockItemHandler> registeredHandlers = ConcurrentHashMap.newKeySet();
+
+        @Override
+        public void registerNoBackpressureBlockItemHandler(
+                final NoBackPressureBlockItemHandler handler,
+                final boolean cpuIntensiveHandler,
+                final String handlerName) {
+            registeredHandlers.add(handler);
+            super.registerNoBackpressureBlockItemHandler(handler, cpuIntensiveHandler, handlerName);
+        }
+
+        @Override
+        public void unregisterBlockItemHandler(final BlockItemHandler handler) {
+            registeredHandlers.remove(handler);
+            super.unregisterBlockItemHandler(handler);
+        }
+    }
+
+    /** Messaging facility whose unregister always fails, as a stopping facility might. */
+    private static final class UnregisterFailingMessagingFacility extends TestBlockMessagingFacility {
+        @Override
+        public void unregisterBlockItemHandler(final BlockItemHandler handler) {
+            throw new IllegalStateException("Messaging facility is stopping.");
         }
     }
 
