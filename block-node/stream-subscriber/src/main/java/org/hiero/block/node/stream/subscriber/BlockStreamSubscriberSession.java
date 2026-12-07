@@ -123,8 +123,8 @@ public class BlockStreamSubscriberSession implements Callable<BlockStreamSubscri
     private final AtomicBoolean interruptedStream = new AtomicBoolean(false);
 
     /**
-     * Whether this session's work loop should stop. Checks both the explicit
-     * {@link #interruptedStream} flag set by {@link #close(SubscribeStreamResponse.Code)} and the running
+     * Whether this session's work loop should stop. Checks both the explicit {@link #interruptedStream}
+     * flag set by {@link #close(SubscribeStreamResponse.Code)} or {@link #cancel()} and the running
      * thread's real interrupt status, so a future force-cancellation of this session's thread (e.g. via
      * {@code Future.cancel(true)}) is honored even if nothing ever calls {@code close()} directly. Only
      * meaningful when called from this session's own worker thread (i.e. from within {@link #call()} or
@@ -171,6 +171,12 @@ public class BlockStreamSubscriberSession implements Callable<BlockStreamSubscri
     private long lastProgressNanos;
     /** Whether this session was closed because it exceeded the idle session limit. */
     private volatile boolean closedForIdle;
+    /** Whether this session started to end, through close() or cancel(), so it ends for one reason only. */
+    private final AtomicBoolean endStarted = new AtomicBoolean(false);
+    /** Whether this session ended because its gRPC call ended from the client side. */
+    private volatile boolean cancelled;
+    /** Whether the response pipeline was completed, so it is completed exactly once. */
+    private final AtomicBoolean responseCompleted = new AtomicBoolean(false);
 
     /**
      * Constructor for the BlockStreamSubscriberSession class.
@@ -325,6 +331,9 @@ public class BlockStreamSubscriberSession implements Callable<BlockStreamSubscri
         } catch (final RuntimeException | ParseException e) {
             sessionFailedCause = e;
             close(SubscribeStreamResponse.Code.ERROR);
+        } finally {
+            // close() completes the response, unless it failed first or an Error skipped it.
+            completeResponseQuietly();
         }
         // todo Need to record a metric here with client ID tag, so we can record
         //    requested vs sent metrics.
@@ -861,6 +870,32 @@ public class BlockStreamSubscriberSession implements Callable<BlockStreamSubscri
         return closedForIdle;
     }
 
+    /**
+     * Whether this session ended because its gRPC call ended from the client side.
+     * This is package scope so that the plugin can read it.
+     *
+     * @return true if this session was cancelled
+     */
+    boolean cancelled() {
+        return cancelled;
+    }
+
+    /**
+     * End this session because its gRPC call ended from the client side: the call's deadline passed or a
+     * client reset reached the server. The transport has already ended the call, so nothing more is sent.
+     * <p>
+     * This runs on a transport thread, so it only sets flags and never writes or blocks. The session's own
+     * thread sees them within one poll, then closes without a status response. Does nothing if the session
+     * has already started to close.
+     */
+    void cancel() {
+        if (endStarted.compareAndSet(false, true)) {
+            // Set before the stop flag, so whoever sees the session stop also sees why.
+            cancelled = true;
+            interruptedStream.set(true);
+        }
+    }
+
     // Visible for testing.
     long getNextBlockToSend() {
         return nextBlockToSend.longValue();
@@ -871,6 +906,8 @@ public class BlockStreamSubscriberSession implements Callable<BlockStreamSubscri
      */
     synchronized void close(final SubscribeStreamResponse.Code endStreamResponseCode) {
         LOGGER.log(Level.TRACE, "Closing BlockStreamSubscriberSession for client {0}", sessionContext.clientId);
+        // A cancel that arrives from now on, e.g. during the status write below, no longer changes why it ended.
+        endStarted.set(true);
         // Clear a possible stale interrupt flag so it doesn't fail the sends below; restored in finally
         // since close() isn't always called from this session's own thread (e.g. stop() calls it too).
         final boolean wasInterrupted = Thread.interrupted();
@@ -888,7 +925,7 @@ public class BlockStreamSubscriberSession implements Callable<BlockStreamSubscri
                         SubscribeStreamResponseUnparsed.newBuilder().status(endStreamResponseCode);
                 responsePipeline.onNext(response.build());
             }
-            responsePipeline.onComplete();
+            completeResponse();
         } catch (final UncheckedIOException e) {
             // Unfortunately this is the "standard" way to end a stream, so log
             // at debug rather than emitting noise in the logs.
@@ -910,6 +947,22 @@ public class BlockStreamSubscriberSession implements Callable<BlockStreamSubscri
             if (wasInterrupted) {
                 Thread.currentThread().interrupt();
             }
+        }
+    }
+
+    /** Complete the response pipeline, unless it is already completed. */
+    private void completeResponse() {
+        if (responseCompleted.compareAndSet(false, true)) {
+            responsePipeline.onComplete();
+        }
+    }
+
+    private void completeResponseQuietly() {
+        try {
+            completeResponse();
+        } catch (final RuntimeException e) {
+            final String message = "Suppressed client error while completing the response for client %d%n%s";
+            LOGGER.log(Level.DEBUG, message.formatted(sessionContext.clientId, e.getMessage()), e);
         }
     }
 
