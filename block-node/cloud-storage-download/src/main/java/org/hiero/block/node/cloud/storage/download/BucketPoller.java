@@ -621,18 +621,7 @@ class BucketPoller implements Runnable {
                 if (compressed != null) {
                     metrics.copiesDownloaded().increment();
                     metrics.copyLatencyNs().increment(System.nanoTime() - started);
-                    try {
-                        copy = parse(compressed, nodeId);
-                    } catch (final UnusableBlockException e) {
-                        metrics.copiesRejected().increment();
-                        LOGGER.log(
-                                DEBUG,
-                                "Copy of block {0} in the folder of node {1} rejected: {2}",
-                                blockNumber,
-                                nodeId,
-                                e.getMessage());
-                        copy = new Copy(null, NO_NODE, true, null, List.of());
-                    }
+                    copy = parse(compressed, nodeId);
                 }
             }
             // a replacement reads only the folders this download did not
@@ -659,12 +648,15 @@ class BucketPoller implements Runnable {
             return compressed;
         }
 
-        /// Decompresses and parses a copy and checks that it is the block asked for.
+        /// Decompresses and parses a copy and checks that it is the block asked for. A copy that
+        /// is not is counted as rejected and logged.
         ///
-        /// @return the usable copy from the folder of the given node
-        private Copy parse(final byte[] compressed, final long nodeId) throws UnusableBlockException {
-            final BlockUnparsed block;
-            final BlockHeader header;
+        /// @return the usable copy from the folder of the given node, or a copy without a block
+        ///     when the object is not usable
+        private Copy parse(final byte[] compressed, final long nodeId) {
+            BlockUnparsed block = null;
+            Instant consensusTime = null;
+            String rejection = null;
             try {
                 block = ParseHelper.standardParse(
                         BlockUnparsed.PROTOBUF,
@@ -673,32 +665,39 @@ class BucketPoller implements Runnable {
                 final BlockItemUnparsed first =
                         block.blockItems().isEmpty() ? null : block.blockItems().getFirst();
                 if (first == null || !first.hasBlockHeader()) {
-                    throw new UnusableBlockException("does not start with a block header");
+                    rejection = "does not start with a block header";
+                } else {
+                    final BlockHeader header =
+                            ParseHelper.standardParse(BlockHeader.PROTOBUF, first.blockHeaderOrThrow());
+                    // verification rejects a header without a timestamp, so do not submit such a copy
+                    final Timestamp timestamp = header.blockTimestamp();
+                    if (header.number() != blockNumber) {
+                        rejection = "its header has block number " + header.number();
+                    } else if (timestamp == null) {
+                        rejection = "its header has no timestamp";
+                    } else {
+                        consensusTime = Instant.ofEpochSecond(timestamp.seconds(), timestamp.nanos());
+                    }
                 }
-                header = ParseHelper.standardParse(BlockHeader.PROTOBUF, first.blockHeaderOrThrow());
             } catch (final UncheckedIOException e) {
-                throw new UnusableBlockException(
-                        "cannot be decompressed: " + e.getCause().getMessage());
+                rejection = "cannot be decompressed: " + e.getCause().getMessage();
             } catch (final ParseException e) {
-                throw new UnusableBlockException("cannot be parsed: " + e.getMessage());
+                rejection = "cannot be parsed: " + e.getMessage();
             }
-            if (header.number() != blockNumber) {
-                throw new UnusableBlockException("its header has block number " + header.number());
+            final Copy copy;
+            if (rejection == null) {
+                copy = new Copy(block, nodeId, true, consensusTime, List.of());
+            } else {
+                metrics.copiesRejected().increment();
+                LOGGER.log(
+                        DEBUG,
+                        "Copy of block {0} in the folder of node {1} rejected: {2}",
+                        blockNumber,
+                        nodeId,
+                        rejection);
+                copy = new Copy(null, NO_NODE, true, null, List.of());
             }
-            // verification rejects a header without a timestamp, so do not submit such a copy
-            final Timestamp timestamp = header.blockTimestamp();
-            if (timestamp == null) {
-                throw new UnusableBlockException("its header has no timestamp");
-            }
-            final Instant consensusTime = Instant.ofEpochSecond(timestamp.seconds(), timestamp.nanos());
-            return new Copy(block, nodeId, true, consensusTime, List.of());
-        }
-    }
-
-    /// A downloaded object that is not the block asked for.
-    private static final class UnusableBlockException extends Exception {
-        private UnusableBlockException(final String message) {
-            super(message);
+            return copy;
         }
     }
 }
