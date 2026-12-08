@@ -32,8 +32,9 @@ up older ranges; this plugin owns the live edge.
    sensitive downstream observers) is explicitly out of scope for v1
    and tracked as a follow-up.
 5. Reuse the shared BN-to-BN client stack
-   (`BlockStreamSubscribeUnparsedClient`, `BlockNodeSource` peer config,
-   `PriorityHealthBasedStrategy` selection).
+   (`BlockStreamSubscribeUnparsedClient` with a new streaming entry point,
+   `BlockNodeSource` peer config, `PriorityHealthBasedStrategy`
+   selection).
 6. Provide operator instrumentation (metrics, logs) that make replication
    lag, reconnects, and failover visible.
 7. Tag every plugin-injected notification with a `BlockSource` value
@@ -86,7 +87,7 @@ up older ranges; this plugin owns the live edge.
 
   <dt>Slow Path (v1)</dt>
   <dd>Delivery path shipped in v1. Item sets from the peer are accumulated
-      by the <code>SubscribedBlockPublisher</code> until a complete block
+      by the <code>SubscribedBlockForwarder</code> until a complete block
       is assembled, then delivered as a single whole-block
       (<code>BlockUnparsed</code>) notification on the Unvalidated Blocks
       ring. Simplest downstream contract: the shape matches what
@@ -94,13 +95,13 @@ up older ranges; this plugin owns the live edge.
       Trade-off: one block-assembly interval of extra latency vs. the
       peer's wire feed.</dd>
 
-  <dt>Fast Path (future)</dt>
+  <dt>Fast Path / Immediate Streaming Mode (future)</dt>
   <dd>Future delivery path, not in v1. Each <code>BlockItemSetUnparsed</code>
       is forwarded onto the ring as it arrives, for latency-sensitive
-      downstream consumers such as a Tier 2 RFH observer. Needs
-      downstream support for partial-block item streams (verification
-      session accumulation or similar), which is why it is sequenced
-      after v1.</dd>
+      downstream consumers such as a Tier 2 RFH observer. Needs a
+      forwarder that makes the same ordering guarantees as the publisher
+      on a queue the verification plugin can consume, which is why it is
+      sequenced after v1.</dd>
 
   <dt>Unvalidated Blocks Ring</dt>
   <dd>The new ring buffer added by Epic #3612 (story #3614) for full blocks
@@ -128,12 +129,10 @@ up older ranges; this plugin owns the live edge.
   <dd>Ring message this plugin publishes. In v1 it carries a complete
       <code>BlockUnparsed</code> (slow path) plus attribution metadata
       (<code>BlockSource.SUBSCRIBER</code>, peer <code>node_id</code>, and
-      the assembled <code>block_number</code>). The future fast path
-      will extend this message with an alternative payload shape
-      (<code>BlockItemSetUnparsed</code>); the proto is shaped as a
-      <code>oneof</code> from day one so the fast-path addition is a
-      forward-compatible change, but only the full-block variant is
-      populated in v1.</dd>
+      the assembled <code>block_number</code>). The future fast path will
+      use a separate notification type for items, so a consumer handles
+      only the notification it cares about and can subscribe to just one
+      of them.</dd>
 </dl>
 
 ## Entities
@@ -151,19 +150,34 @@ up older ranges; this plugin owns the live edge.
   which makes the `@ConfigData("realTimeBlockSubscribe")` record visible to the
   platform config framework and its values injectable into the plugin.
 - **`SubscribeSessionRunner`** -- long-lived loop that owns active peer
-  selection and drives one `BlockStreamSubscribeUnparsedClient` call at a
-  time. Runs on a virtual thread.
-- **`SubscribedBlockPublisher`** -- thin adapter that receives frames from
-  the streaming callback and publishes `SubscribedBlockNotification`s
-  onto the **Unvalidated Blocks ring buffer**. v1 ships one strategy:
-  - **`FullBlockPublishStrategy`** (slow path) -- buffers item sets
+  selection and drives one streaming subscribe call at a time. Runs on a
+  virtual thread.
+- **Streaming entry point on `BlockStreamSubscribeUnparsedClient`** (new,
+  `block-node/base/src/main/java/org/hiero/block/node/base/client`). The
+  client's only call today, `getBatchOfBlocks(start, end)`, cannot drive a
+  live tail: it rejects `end_block_number < 0` (`uint64_max` is `-1L` in
+  Java), collects every block into a `List` that is only returned on
+  `onComplete`, so an open-ended stream would grow without bound, and it
+  enforces an overall timeout that would end a long-lived stream. This
+  plugin needs a new entry point with a per-frame callback, a cancel
+  handle and no overall deadline (pre-flight `serverStatus` calls keep
+  `grpcOverallTimeout`). It is listed as its own work item so
+  implementation stories size it.
+- **`SubscribedBlockForwarder`** -- thin adapter that receives frames from
+  the streaming callback and forwards `SubscribedBlockNotification`s
+  onto the **Unvalidated Blocks ring buffer**. Naming follows the
+  publisher plugin's convention: "streaming" means data coming in over a
+  gRPC stream, "forwarding" means data pushed downstream. v1 ships one
+  strategy:
+  - **`FullBlockForwardingStrategy`** (slow path) -- buffers item sets
     keyed by block number, emits one notification per `BlockUnparsed`
     when the block is complete (signalled by the peer's `BlockEnd`).
-  - *`ImmediatePublishStrategy` (fast path) is explicitly deferred to a
-    follow-up; the publisher's internal strategy interface is designed
-    so adding it later is a drop-in change.*
+  - *`ImmediateForwardingStrategy` (fast path, "immediate streaming mode")
+    is explicitly deferred to a follow-up; the forwarder's internal
+    strategy interface is designed so adding it later is a drop-in
+    change.*
 - **`SourceHealth` / `PriorityHealthBasedStrategy`** -- reused from
-  `backfill`. See Open Question #5 for shared-code location.
+  `backfill`. See Open Question #3 for shared-code location.
 - **`BlockNodeSourceConfig`** (proto) -- reused as-is; peer's `subscribe_port`
   field is used to dial the subscribe endpoint.
 
@@ -212,10 +226,16 @@ a single active peer in four steps:
   `SourceHealth`, backoff timer starts, next candidate is selected.
 
 - **Meaningfully delayed** -- the receiving side observes
-  `time_since_last_BlockEnd > staleThresholdMs`. Current stream is
-  cancelled, peer's `SourceHealth` is decremented (not fully failed -- it
-  may recover), and the next candidate is tried. Default threshold: 3×
-  expected block interval (e.g. 3000 ms for a 1 s cadence).
+  `time_since_last_BlockEnd > staleThresholdMs` and at least one
+  backoff-free candidate advertises a tip ahead of the last received
+  block (from the same `serverStatus` probe the peer-tip lag check uses).
+  Current stream is cancelled, peer's `SourceHealth` is decremented (not
+  fully failed -- it may recover), and that candidate is tried. If no
+  candidate is ahead, the stall is network-wide (for example a consensus
+  node freeze or upgrade, when every peer stops sending `BlockEnd`): keep
+  the stream and only report lag, so the runner does not cycle through
+  and degrade every peer. Default threshold: 3× expected block interval
+  (6000 ms for the current 2 s cadence).
 
 - **Peer-tip lag** -- periodic `serverStatus` polls (`peerTipPollInterval`)
   of every backoff-free candidate. If any candidate's advertised tip is
@@ -238,32 +258,32 @@ same consumption code with no new session types.
 |--------------|------------------------------------------------|----------------------|-------------------------------------------------|
 | v1 slow path | one notification per assembled `BlockUnparsed` | + one block interval | Whole block, ready to verify (same as backfill) |
 
-The notification is shaped as a `oneof` from day one so a future **fast
-path** addition is a forward-compatible protocol change. v1 populates
-only `full_block`:
+A future **fast path** adds a separate notification type for items
+instead of extending this one, so consumers can handle (or subscribe to)
+only one of the two. v1 has just this message:
 
 ```proto
 message SubscribedBlockNotification {
   uint64 block_number = 1;
   BlockSource source = 2;      // SUBSCRIBER
   uint64 peer_node_id = 3;     // operator-assigned peer id
-  oneof payload {
-    BlockUnparsed full_block = 4;   // v1
-    // BlockItemSetUnparsed items = 5;   // fast path, future (see Future Work)
-  }
+  BlockUnparsed full_block = 4;
 }
 ```
 
-**Fast path (future, not v1).** A follow-up adds a per-`BlockItemSetUnparsed`
-variant for latency-sensitive downstream consumers (e.g. a Tier 2 RFH
-observer). It requires:
+**Fast path (future, not v1).** A follow-up adds an "immediate streaming
+mode" that forwards each `BlockItemSetUnparsed` as it arrives, for
+latency-sensitive downstream consumers (e.g. a Tier 2 RFH observer).
+Verification sessions are a single type that already accept items as they
+are received, so the work is not a new session type. It requires:
 
-- a downstream verification path that accepts partial-block item streams
-  (either a new session type, or sharing the live-publisher
-  verification session shape), and
+- a forwarder that gives the same guarantees as the publisher (a new
+  block start before the previous `BlockEnd` means the partial block is
+  dropped), on a messaging queue that verification subscribes to, so the
+  existing session resolution, management and completion stay correct, and
 - a no-gaps coordination between this plugin and Backfill so item
-  streams only start publishing after prior blocks are fully accounted
-  for on the ring.
+  streams only start forwarding after prior blocks are fully accounted
+  for.
 
 Both are called out in [Future Work](#future-work).
 
@@ -281,7 +301,7 @@ Flow per received frame (v1 slow path):
 
 1. `SubscribeSessionRunner` receives a `BlockItemSetUnparsed` or
    `BlockEnd` from the peer subscribe stream.
-2. `SubscribedBlockPublisher` (via `FullBlockPublishStrategy`) buffers
+2. `SubscribedBlockForwarder` (via `FullBlockForwardingStrategy`) buffers
    item sets per block number. On `BlockEnd`, it assembles a
    `BlockUnparsed` for that block, builds a
    `SubscribedBlockNotification` with `source = SUBSCRIBER`,
@@ -290,25 +310,29 @@ Flow per received frame (v1 slow path):
 3. Notification is published on the Unvalidated Blocks ring buffer.
 
 On mid-block stream failure the plugin discards the partial in-flight
-buffer for the current block, logs at WARN, and lets the next session
-restart at the new peer's tip. Backfill fills the resulting gap on its
+buffer for the current block, logs at DEBUG at most (an incomplete block
+is an expected occurrence), and lets the next session open at the new
+peer's tip. Backfill fills the resulting gap on its
 own cadence; we do not emit anything for a partially-assembled block.
 
 This plugin's contract ends at the ring publish call. Downstream
 consumers subscribe per their own contract; this design does not
-prescribe their behaviour.
+prescribe their behaviour. The one thing the plugin listens for is the
+failed verification notification of a block it published (see
+[Security](#security)), used only to degrade the peer in `SourceHealth`.
 
 Known and expected consumers of the ring today:
 
 - **`VerificationServicePlugin`** consumes
   `SubscribedBlockNotification` the same way it consumes Backfill's
-  full-block notifications: pulls `payload.full_block`, verifies, and
-  forwards onto the Block Validations ring (#3613). No new session
-  type is required.
-- Persistence tiers, archive, subscriber fan-out, and notifier are
-  fed downstream of verification via the existing
-  `VerificationNotification` / `PersistedNotification` mechanism; no
-  new subscriptions are added on this ring for them.
+  full-block notifications: pulls `full_block`, verifies, and sends the
+  verified block onto the new verified block ring (#3613). No new
+  session type is required.
+- Persistence tiers, archive, subscriber fan-out, and notifier sit
+  downstream of verification. They consume that verified block ring,
+  while persistence results keep travelling on the existing notification
+  queue. These are two separate paths, and this plugin adds no
+  subscriptions on either for them.
 
 **Provenance -- `BlockSource.SUBSCRIBER`.** Every
 `SubscribedBlockNotification` published by this plugin carries a
@@ -367,7 +391,13 @@ parallel on non-overlapping ranges:
   `serverStatus`) and streams blocks from *now* forward. It does not wait
   for the archive to catch up.
 - **Backfill** closes the historical gap between the local tip and the
-  Subscribe Client's first received block, independently.
+  Subscribe Client's first received block, independently. To avoid
+  leaving that to Backfill's periodic scan, the Subscribe Client sends a
+  `NewestBlockKnownToNetworkNotification` with the peer's tip each time a
+  session opens. Backfill reacts to that notification by scheduling an
+  on-demand live-tail gap from its last persisted block to that tip, so
+  the gap starts filling right away and a stream that fails mid-block
+  does not wait for the next scheduled scan.
 
 The two ranges are non-overlapping by construction, so
 `VerificationServicePlugin` never sees the same block twice from these
@@ -439,7 +469,7 @@ Per session (one iteration of the streaming loop, driven inside `start()`):
 4. Open `subscribeBlockStream` with `start_block_number` and
    `end_block_number = uint64_max`.
 5. Consume the response stream:
-   - `BlockItemSet` -> hand to `SubscribedBlockPublisher`.
+   - `BlockItemSet` -> hand to `SubscribedBlockForwarder`.
    - `BlockEnd` -> in full-block mode, trigger notification emit; reset
      stale-watchdog timer.
    - Terminal `Code` (any) -> mark peer per code; fall through to reconnect.
@@ -461,7 +491,7 @@ flowchart TB
   subgraph Local["Local Block Node"]
     subgraph Plugin["RealTimeBlockSubscribePlugin"]
       SSR["SubscribeSessionRunner<br/>(virtual thread)"]
-      SBP["SubscribedBlockPublisher<br/>(FullBlock strategy, v1)"]
+      SBP["SubscribedBlockForwarder<br/>(FullBlock strategy, v1)"]
       SEL["PriorityHealthBasedStrategy"]
       SH["SourceHealth"]
     end
@@ -486,7 +516,7 @@ flowchart TB
     end
   end
 
-  SSR -->|"subscribeBlockStream<br/>start=tip+1, end=uint64_max"| PSS
+  SSR -->|"subscribeBlockStream<br/>start=peer_tip, end=uint64_max"| PSS
   PSS -->|"BlockItemSet / BlockEnd / Code"| SSR
   SSR --> SBP
   SBP -->|"SubscribedBlockNotification<br/>(full_block, v1)"| UR
@@ -515,7 +545,7 @@ sequenceDiagram
     participant UR as Unvalidated Blocks ring
     participant VER as VerificationServicePlugin
 
-    SC->>P1: subscribeBlockStream(tip+1, ∞)
+    SC->>P1: subscribeBlockStream(peerA_tip, ∞)
     P1-->>SC: BlockItemSet(N)
     P1-->>SC: BlockEnd(N)
     SC->>UR: SubscribedBlockNotification(N, full_block)
@@ -523,10 +553,12 @@ sequenceDiagram
     P1-->>SC: BlockItemSet(N+1)
     Note over SC: staleThresholdMs elapses<br/>with no BlockEnd
     SC-x P1: cancel + mark degraded
-    SC->>P2: subscribeBlockStream(N+1, ∞)
-    P2-->>SC: BlockItemSet(N+1)
-    P2-->>SC: BlockEnd(N+1)
-    SC->>UR: SubscribedBlockNotification(N+1, full_block)
+    SC->>P2: subscribeBlockStream(peerB_tip, ∞)
+    P2-->>SC: BlockItemSet(M)
+    P2-->>SC: BlockEnd(M)
+    SC->>UR: SubscribedBlockNotification(M, full_block)
+    Note over SC,UR: M = peerB_tip. Backfill fills N+1 to M-1
+    UR->>VER: consume
 ```
 
 ## Configuration
@@ -536,7 +568,7 @@ sequenceDiagram
 |            Field            |   Type   |  Default  |                                                                    Purpose                                                                    |
 |-----------------------------|----------|-----------|-----------------------------------------------------------------------------------------------------------------------------------------------|
 | `blockNodeSourcesPath`      | String   | `""`      | Path to peer-sources JSON (parsed as PBJ `BlockNodeSource`).                                                                                  |
-| `staleThresholdMs`          | long     | `3000`    | Time since last `BlockEnd` before failing over.                                                                                               |
+| `staleThresholdMs`          | long     | `6000`    | Time since last `BlockEnd` before failing over (when a candidate is ahead).                                                                   |
 | `initialRetryDelayMs`       | long     | `500`     | Base for exponential per-peer backoff.                                                                                                        |
 | `maxBackoffMs`              | long     | `60000`   | Cap on per-peer backoff.                                                                                                                      |
 | `reconnectMinDelayMs`       | long     | `250`     | Minimum sleep between session iterations.                                                                                                     |
@@ -587,9 +619,13 @@ from the ones below is omitted.
   Backfill (`enableTLS` toggle). No new key material is introduced.
 - Every block from a peer is verified locally by
   `VerificationServicePlugin` on the Unvalidated Blocks ring -- this is a
-  general BN invariant, not a peer-specific mitigation. A compromised or
-  byzantine peer produces repeated verification failures and eventual
-  peer eviction; local state is not corruptible via this path.
+  general BN invariant, not a peer-specific mitigation. Local state is
+  not corruptible via this path. To stop a bad peer from staying active
+  forever while every block fails, the plugin registers a block
+  notification handler for failed verification notifications. For a
+  failure whose `source` is `SUBSCRIBER`, it decrements the active peer's
+  `SourceHealth`; repeated failures put the peer in backoff and trigger
+  failover to the next candidate.
 - The peer-sources JSON file contains hostnames and ports; not secret, but
   its integrity matters. Same operational posture as Backfill's peer file.
 
@@ -623,7 +659,7 @@ land on the ring at the same version.
 
 1. `SubscribeSessionRunner` selects the highest-priority reachable peer
    on startup; on peer failure, selects the next by priority.
-2. `SubscribedBlockPublisher` (FullBlockPublishStrategy) buffers item
+2. `SubscribedBlockForwarder` (FullBlockForwardingStrategy) buffers item
    sets per block and emits exactly one `SubscribedBlockNotification`
    per complete block with `full_block` populated, keyed on `BlockEnd`.
 3. Stale watchdog fires: given a stream that stops sending `BlockEnd`
@@ -634,46 +670,52 @@ land on the ring at the same version.
 6. Config validation: missing peer file fails `init()`; zero-entry peer
    file fails `init()`.
 
-**Integration** (uses the `block-node-e2e-tests` harness -- the existing
-JUnit-driven Testcontainers harness under
-`tools-and-tests/block-node-e2e-tests/` that spins up BNs via the block
-node chart and drives them with the `blocks` CLI):
+**Integration** (uses the Solo-based harness under
+`tools-and-tests/scripts/solo-e2e-test/`, which deploys multi-BN
+topologies from the block node chart and supports pod restarts and
+NetworkChaos latency injection):
 
 1. **Tier 1 -> Tier 2, slow path.** One Tier 1 BN (publisher-enabled)
    and one Tier 2 BN (subscribe-client-enabled). Blocks pushed to Tier 1
    appear on Tier 2 through the Unvalidated Blocks -> Verification path
    with lag under threshold.
 2. **Mid-stream Tier 1 death.** Kill the Tier 1 peer mid-stream. Tier 2
-   logs failover, holds at last block, resumes without gap once the
-   peer is back.
+   logs failover, holds at last block, and once the peer is back the
+   next session opens at the peer's tip; Backfill closes the gap and the
+   local BN ends with no missing blocks.
 3. **Two Tier 1 peers, one dies.** Tier 2 configured with two Tier 1
    peers. Kill the active one. Tier 2 fails over to the second within
-   `staleThresholdMs`; verify no gap in the received block sequence.
-4. **Cold-start Tier 2 with `backfill.greedy=true`, historical gap.**
+   `staleThresholdMs`; after Backfill converges the local BN has no gap.
+4. **Network-wide stall.** All peers stop sending `BlockEnd` (for example
+   during a consensus node freeze). Tier 2 keeps the stream, reports lag
+   and does not cycle through or degrade the peers.
+5. **Bad peer.** A peer serves blocks that fail verification. Tier 2
+   degrades it in `SourceHealth` and fails over to the next candidate.
+6. **Cold-start Tier 2 with `backfill.greedy=true`, historical gap.**
    Tier 2 starts far behind. Subscribe Client opens a live subscribe
    at the peer's current tip, Backfill greedily fills the historical
    gap in parallel. The two ranges meet cleanly with no duplicates
    and no gap.
-5. **Cold-start Tier 2 with `backfill.greedy=false`, gap between last
+7. **Cold-start Tier 2 with `backfill.greedy=false`, gap between last
    stored and live.** Same setup as (4) but Backfill only runs on gap
    detection. Subscribe Client still holds the live tail; the
    historical gap fills at the Backfill cadence. Ends up with the same
    final state.
-6. **Overlap race.** Backfill and Subscribe Client both target the same
+8. **Overlap race.** Backfill and Subscribe Client both target the same
    block number briefly (Backfill nearing the range Subscribe Client is
    currently on). Verification dedupes, persistence writes each block
    once, `real_time_block_subscribe_blocks_received` and Backfill counters both
    increment for the overlap.
-7. **Mid-block stream drop.** Peer stops sending mid-block after
+9. **Mid-block stream drop.** Peer stops sending mid-block after
    emitting one or two `BlockItemSet`s. Tier 2 discards the partial
    in-flight buffer (nothing published), fails over, and the next
    session starts at the new peer's tip; Backfill fills the resulting
    gap on its own cadence.
-8. **Both plugins enabled on the same BN.** Enable both
-   `StreamPublisherPlugin` and `RealTimeBlockSubscribePlugin` on one BN, feed
-   blocks via both paths for the same range. Verification does not
-   double-persist (dedupe holds), and metrics reflect blocks arriving
-   from both `PUBLISHER` and `SUBSCRIBER` sources.
+10. **Both plugins enabled on the same BN.** Enable both
+    `StreamPublisherPlugin` and `RealTimeBlockSubscribePlugin` on one BN, feed
+    blocks via both paths for the same range. Verification does not
+    double-persist (dedupe holds), and metrics reflect blocks arriving
+    from both `PUBLISHER` and `SUBSCRIBER` sources.
 
 ## Future Work
 
@@ -686,10 +728,11 @@ sequenced after v1.
 
 Why not v1:
 
-- Downstream verification does not yet have a session type that accepts
-  partial-block item streams from a non-publisher producer; wiring one
-  up (or sharing the live-publisher verification session shape) is a
-  non-trivial change to a hot path.
+- Verification already accepts items as they are received, but only from
+  the publisher's queue. Forwarding items from this plugin needs a queue
+  that makes the same ordering guarantees as the publisher, and small
+  additions in verification to subscribe to it and route the items
+  through the same session resolution code.
 - The no-gaps invariant that `BlockStreamSubscriberSession` depends on
   requires coordination between this plugin and Backfill so item
   streams only start publishing after prior blocks are fully accounted
@@ -701,11 +744,10 @@ Why not v1:
 
 What the fast-path addition looks like once we get there:
 
-- Extend `SubscribedBlockNotification` with a `BlockItemSetUnparsed`
-  variant alongside `full_block` (the proto is already shaped as a
-  `oneof` for this).
-- Add `ImmediatePublishStrategy` to `SubscribedBlockPublisher`
-  (drop-in alongside `FullBlockPublishStrategy`).
+- Add a separate notification type for `BlockItemSetUnparsed` (not a
+  variant of `SubscribedBlockNotification`).
+- Add `ImmediateForwardingStrategy` to `SubscribedBlockForwarder`
+  (drop-in alongside `FullBlockForwardingStrategy`).
 - Add `deliveryMode` config toggle to pick between the two.
 - Add downstream handler(s) for the `items` variant, with the no-gaps
   coordination described above.
