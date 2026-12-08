@@ -11,14 +11,22 @@ import com.hedera.hapi.block.stream.Block;
 import com.hedera.hapi.block.stream.BlockItem;
 import com.hedera.hapi.block.stream.output.BlockHeader;
 import com.hedera.pbj.runtime.ParseException;
+import com.hedera.pbj.runtime.grpc.GrpcException;
+import com.hedera.pbj.runtime.grpc.GrpcStatus;
+import com.hedera.pbj.runtime.grpc.Pipeline;
+import com.hedera.pbj.runtime.grpc.ServiceInterface;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Flow;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import org.hiero.block.api.SubscribeStreamRequest;
@@ -1406,6 +1414,175 @@ class SubscriberServicePluginTest {
                     parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
                 }
             }
+        }
+    }
+
+    /**
+     * Plugin tests for a call that ends from the client side while its session runs. PBJ reports a passed
+     * deadline as an inbound {@code onError} and a client reset as an inbound {@code onComplete}, then drops
+     * every later response. The idle session limit keeps its 30-minute default, so only the end of the call
+     * can end these sessions within the test timeout.
+     */
+    @Nested
+    @DisplayName("Call Lifecycle Tests")
+    class CallLifecycleTests
+            extends GrpcPluginTestBase<SubscriberServicePlugin, ExecutorService, ScheduledBlockingExecutor> {
+        /** Responses for one block: its items, then its end of block. */
+        private static final int RESPONSES_PER_BLOCK = 2;
+
+        CallLifecycleTests() {
+            super(Executors.newSingleThreadExecutor(), new ScheduledBlockingExecutor(new LinkedBlockingQueue<>()));
+            final SubscriberServicePlugin toTest = new SubscriberServicePlugin();
+            start(toTest, toTest.methods().getFirst(), new SimpleInMemoryHistoricalBlockFacility());
+        }
+
+        @Test
+        @DisplayName("should end a streaming session when its call's deadline passes")
+        void testDeadlineEndsStreamingSession() {
+            final Pipeline<? super Bytes> requests = openStreamingLiveCall(new CallReplies());
+
+            requests.onError(new GrpcException(GrpcStatus.DEADLINE_EXCEEDED));
+            waitOnEmptyOpenSessions();
+
+            assertThat(plugin.getOpenSessions()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("should end a streaming session when a client reset reaches the server")
+        void testClientResetEndsStreamingSession() {
+            final Pipeline<? super Bytes> requests = openStreamingLiveCall(new CallReplies());
+
+            requests.onComplete();
+            waitOnEmptyOpenSessions();
+
+            assertThat(plugin.getOpenSessions()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("should count a session ended by its call as cancelled, not as an error")
+        void testEndedCallCountedAsCancelledNotError() {
+            final Pipeline<? super Bytes> requests = openStreamingLiveCall(new CallReplies());
+
+            requests.onError(new GrpcException(GrpcStatus.DEADLINE_EXCEEDED));
+            waitOnEmptyOpenSessions();
+
+            assertThat(List.of(
+                            getMetric(SubscriberServicePlugin.METRIC_SUBSCRIBER_CANCELLED_SESSIONS)
+                                    .getOrCreateNotLabeled()
+                                    .get(),
+                            getMetric(SubscriberServicePlugin.METRIC_SUBSCRIBER_ERRORS)
+                                    .getOrCreateNotLabeled()
+                                    .get()))
+                    .containsExactly(1L, 0L);
+        }
+
+        @Test
+        @DisplayName("should keep streaming after the client half-closes the call")
+        void testHalfCloseKeepsStreaming() {
+            final CallReplies replies = new CallReplies();
+            final Pipeline<? super Bytes> requests = openStreamingLiveCall(replies);
+
+            requests.clientEndStreamReceived();
+            blockMessaging.sendBlockItems(
+                    TestBlockBuilder.generateBlockWithNumber(1).asBlockItems());
+            awaitPluginResponses(List.of(replies.received), 2 * RESPONSES_PER_BLOCK);
+
+            assertThat(replies.received).hasSize(2 * RESPONSES_PER_BLOCK);
+        }
+
+        /**
+         * This order cannot happen on PBJ 0.16.5, which holds a call's end until its request is handled. It
+         * happens on PBJ 0.15.x (release/0.44), so this test keeps that case covered.
+         */
+        @Test
+        @DisplayName("should end the session when the call ended before its request arrived")
+        void testCallEndedBeforeRequestEndsSession() {
+            final Pipeline<? super Bytes> requests = openCall(new CallReplies());
+
+            requests.onError(new GrpcException(GrpcStatus.DEADLINE_EXCEEDED));
+            requests.onNext(SubscribeStreamRequest.PROTOBUF.toBytes(liveRequest()));
+            waitOnEmptyOpenSessions();
+
+            assertThat(plugin.getOpenSessions()).isEmpty();
+        }
+
+        /** Opens a live call and waits until it has streamed one block, so its session is running. */
+        private Pipeline<? super Bytes> openStreamingLiveCall(final CallReplies replies) {
+            final Pipeline<? super Bytes> requests = openCall(replies);
+            requests.onNext(SubscribeStreamRequest.PROTOBUF.toBytes(liveRequest()));
+            blockMessaging.sendBlockItems(
+                    TestBlockBuilder.generateBlockWithNumber(0).asBlockItems());
+            awaitPluginResponses(List.of(replies.received), RESPONSES_PER_BLOCK);
+            assertThat(replies.received)
+                    .as("the session must be streaming, otherwise this test proves nothing")
+                    .hasSize(RESPONSES_PER_BLOCK);
+            return requests;
+        }
+
+        private Pipeline<? super Bytes> openCall(final CallReplies replies) {
+            return serviceInterface.open(method, new ProtobufRequestOptions(), replies);
+        }
+
+        private SubscribeStreamRequest liveRequest() {
+            return SubscribeStreamRequest.newBuilder()
+                    .startBlockNumber(-1L)
+                    .endBlockNumber(-1L)
+                    .build();
+        }
+
+        /** Pumps the test scheduled executor until the reaper empties {@code openSessions}, bounded so a regression fails fast instead of hanging. */
+        private void waitOnEmptyOpenSessions() {
+            final long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!plugin.getOpenSessions().isEmpty() && System.nanoTime() < deadlineNanos) {
+                testThreadPoolManager.scheduledExecutor().executeSerially();
+                if (!plugin.getOpenSessions().isEmpty()) {
+                    parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+                }
+            }
+        }
+    }
+
+    /**
+     * Response pipeline that behaves like PBJ's: once the call ends, either way, it drops every later
+     * response. Unlike the base test pipeline, an error is an expected end of the call, not a test failure.
+     */
+    private static final class CallReplies implements Pipeline<Bytes> {
+        private final List<Bytes> received = new CopyOnWriteArrayList<>();
+        private final AtomicBoolean ended = new AtomicBoolean(false);
+
+        @Override
+        public void onSubscribe(final Flow.Subscription subscription) {
+            // Nothing to do: responses are never flow controlled here.
+        }
+
+        @Override
+        public void onNext(final Bytes item) {
+            if (!ended.get()) {
+                received.add(item);
+            }
+        }
+
+        @Override
+        public void onError(final Throwable throwable) {
+            ended.set(true);
+        }
+
+        @Override
+        public void onComplete() {
+            ended.set(true);
+        }
+    }
+
+    /** Request options for a gRPC call with protobuf content. */
+    private record ProtobufRequestOptions() implements ServiceInterface.RequestOptions {
+        @Override
+        public Optional<String> authority() {
+            return Optional.empty();
+        }
+
+        @Override
+        public String contentType() {
+            return ServiceInterface.RequestOptions.APPLICATION_GRPC_PROTO;
         }
     }
 
