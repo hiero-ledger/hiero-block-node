@@ -13,9 +13,6 @@ delete pairs, all serialized, where one archive open would do.
 The zip archive cache keeps a small number of opened zip filesystems and shares them across block reads,
 so consecutive reads from the same archive reuse one open filesystem.
 
-This document describes the cache and the decisions behind it, so that the team can agree on them before
-the implementation is reviewed.
-
 ## Goals
 
 * Reads of consecutive blocks from the same archive must reuse one open zip filesystem instead of opening
@@ -90,8 +87,8 @@ archive.
 
 A map from archive path to handle, bounded by `maxCachedZipArchives`. It offers:
 
-* `acquire(path)`: returns a handle with a reference already taken for the caller, opening the archive on a
-  miss;
+* `acquire(path)`: returns a handle on the file that is at the path now, with a reference already taken for
+  the caller, opening the archive on a miss;
 * `evict(path)`: called right after an archive is deleted or replaced;
 * `close()`: called when the plugin stops.
 
@@ -99,9 +96,9 @@ It is package-private and owned by `ZipBlockArchive`; nothing outside the histor
 
 ### ArchiveHandle
 
-The open `FileSystem` of one archive, an atomic reference count, the time it was last used (for LRU
-ordering) and a retired flag. Closing a handle (`AutoCloseable.close()`) releases the caller's reference;
-it does not close the filesystem by itself.
+The open `FileSystem` of one archive, the `fileKey()` of the file it was opened on, an atomic reference
+count, the time it was last used (for LRU ordering) and a retired flag. Closing a handle
+(`AutoCloseable.close()`) releases the caller's reference; it does not close the filesystem by itself.
 
 ### CachedZipBlockAccessor
 
@@ -122,17 +119,22 @@ only decides how to reach the entry's bytes.
 
 ### Reading a block
 
-1. `ZipBlockArchive.blockAccessor(blockNumber)` computes the archive path and returns no accessor if the
-   archive file does not exist.
-2. It calls `acquire(path)` on the cache. On a hit, the cached handle's reference count is incremented. On
-   a miss, the archive is opened with `FileSystems.newFileSystem(Path)` and inserted into the map.
-3. It looks up the block's entry in the handle's filesystem, using the same entry and compression detection
-   as today (`BlockPath.computeExistingBlockPath`, with an overload that takes an open filesystem). If the
-   entry is missing, the reference is released and no accessor is returned.
-4. Otherwise it returns a `CachedZipBlockAccessor` that owns the reference. Reading the block reads the entry
-   from the shared filesystem. Closing the accessor releases the reference.
+1. `ZipBlockArchive.blockAccessor(blockNumber)` computes the archive path and calls `acquire(path)` on the
+   cache.
+2. `acquire(path)` reads the archive's `BasicFileAttributes`. If the file does not exist, no accessor is
+   returned. If it does, its `fileKey()` identifies the file now at the path.
+3. If the cache holds a handle for the path, `acquire` takes a reference on it and uses it if the handle's
+   `fileKey()` matches. If it does not match, the archive was replaced: `acquire` retires the stale handle,
+   which removes it from the cache and closes it once its current readers release it, gives back its
+   reference and continues as on a miss. On a miss, it opens the archive with `FileSystems.newFileSystem(Path)`
+   and inserts the new handle. See [Deleted or replaced archives](#deleted-or-replaced-archives).
+4. `blockAccessor` looks up the block's entry in the handle's filesystem, using the same entry and compression
+   detection as today (`BlockPath.computeExistingBlockPath`, with an overload that takes an open filesystem).
+   If the entry is missing, the reference is released and no accessor is returned.
+5. If the entry exists, it returns a `CachedZipBlockAccessor` that owns the reference. Reading the block reads
+   the entry from the shared filesystem. Closing the accessor releases the reference.
 
-Any exception between steps 2 and 4 releases the reference before it is reported, so a failed lookup never
+Any exception between steps 3 and 5 releases the reference before it is reported, so a failed lookup never
 leaves a handle in use forever.
 
 `FileSystems.newFileSystem(Path)` creates an independent zip filesystem on every call, even for a file that
@@ -148,7 +150,9 @@ been claimed for closing.
   fails once the handle has been claimed.
 * Claiming a handle for closing is a single compare-and-set from `0` to `-1`. It only succeeds while nobody
   holds a reference, and after it succeeds nobody can take one.
-* A reader that finds a claimed handle in the map removes it and retries, opening a fresh handle.
+* A reader that finds a claimed handle in the map removes it with `remove(path, handle)` and retries,
+  opening a fresh handle. The conditional remove matters: a plain `remove(path)` could drop a fresh handle
+  that another thread has just inserted, and that handle, neither cached nor retired, would never be closed.
 * Two threads that miss on the same archive at the same time both open it; `putIfAbsent` keeps one, and the
   other closes its own filesystem and takes a reference on the cached one.
 
@@ -163,13 +167,15 @@ The table below lists the races the protocol has to survive and how each one end
 | A reader acquires while `evict(path)` retires it   | The reader sees the retired flag after taking its reference, releases it and retries.          |
 | The last reader releases while `evict(path)` runs  | Both try to claim the idle handle; the compare-and-set lets exactly one of them close it.      |
 | One accessor is closed from two threads            | An `AtomicBoolean` in the accessor lets only the first call release the reference.             |
+| A reader opens an archive while `evict(path)` runs | The reader re-reads the file's key after inserting and retires its handle if it changed.       |
 
 ### Eviction
 
 The cache is bounded by `maxCachedZipArchives`. After each insertion, while the map is larger than the
-bound, the least recently used idle handle is claimed and closed. Handles in use are never evicted, so the
-cache can stay above its bound while they are in use, by at most the number of archives being read at the
-same moment, and it shrinks on a later insertion once they are released. There is no eviction by time.
+bound, the least recently used idle handle is claimed, removed with `remove(path, handle)` and closed.
+Handles in use are never evicted, so the cache can stay above its bound while they are in use, by at most the
+number of archives being read at the same moment, and it shrinks on a later insertion once they are released.
+There is no eviction by time.
 
 Finding the least recently used handle scans the map. The map holds a handful of entries, so a scan is
 cheaper than keeping a separate ordered structure in step with it.
@@ -188,15 +194,31 @@ place (moving a completed batch into the historic store). `evict(path)`:
 A reader that took a reference just before the handle was retired sees the retired flag after taking the
 reference, gives the reference back, and retries with a fresh handle opened on the new file.
 
+`evict(path)` alone does not cover a reader that misses, opens the old file, and inserts its handle after
+`evict(path)` has already found nothing to remove: that handle would serve the old file until LRU pushes it
+out. Each handle therefore also stores the `fileKey()` of the file it was opened on, read before opening,
+and the cache checks it:
+
+* On a hit, the handle is used only if its key equals the key `acquire(path)` has just read. Otherwise the
+  reader retires the handle the way `evict(path)` does, gives back its reference and retries.
+* On a miss, after inserting its handle, the reader reads the file's attributes once more. If the file is
+  gone or its key changed, the reader retires its own handle. Either `evict(path)` ran after the insertion
+  and found the handle, or it ran before, and then the change it followed also happened before this check.
+
+The check on a hit costs nothing extra: a read needs one file system call to see whether the archive exists,
+and reading the attributes is that call. The second check costs one more call, on misses only. On Linux the
+key is the device and inode number. An inode number cannot be reused while a handle is open on the old
+file, so a replaced archive never has the key of a handle opened on the file it replaced. Where `fileKey()`
+returns `null`, the check is skipped and `evict(path)` alone applies.
+
 A reader that is already reading when retention deletes the archive finishes its read: the open
 filesystem holds the file open, and the operating system keeps a deleted file's data until the last open
 descriptor on it is closed. This gives the same guarantee the hard link gives today, without creating
 links.
 
-Between deleting or replacing the file and calling `evict(path)` there is a short window in which a new
-reader can still be served from the old handle. That reader gets the content of the old archive, which
-held the same block numbers and was valid when it was read. The design accepts this window instead of
-checking the file's identity on every read.
+A reader that read the file's attributes just before the archive was deleted or replaced can still be
+served from the old handle. It gets the content of the old archive, which held the same block numbers and
+was valid when the read started, as with any read that starts just before a delete.
 
 ### Plugin stop
 
@@ -227,8 +249,6 @@ not contend at all.
 
 ## Design decisions
 
-These are the choices the team is asked to approve. Each one lists the alternatives that were considered.
-
 ### 1. Cache open archives, not block contents
 
 Chosen: keep open zip filesystems and read each block from them on demand.
@@ -251,8 +271,9 @@ map.
 
 Rejected alternatives:
 
-* *A lock per handle or a global lock.* The team does not use `synchronized` or explicit locks in the block
-  node.
+* *A lock per handle or a global lock.* Every block read would take it, and a global lock would make readers of
+  different archives wait on each other. The compare-and-set protocol gives the same guarantees without making
+  readers wait.
 * *A cache library such as Caffeine.* It is not a dependency today, and its removal listeners close an entry
   when it is evicted, whether or not a reader is still using it. Readers would still need their own
   reference counting on top.
@@ -276,23 +297,29 @@ Rejected alternative: a background task that closes handles idle for longer than
 thread and a configuration value to save, with the default bound, four file descriptors and a few
 megabytes. It can be added later if the cost of idle handles turns out to matter.
 
-### 5. Explicit invalidation by the plugin
+### 5. Explicit invalidation plus a file identity check
 
-Chosen: the plugin calls `evict(path)` after each delete or replace. The plugin is the only writer of the
-historic store, so it knows exactly when an archive changes.
+Chosen: the plugin calls `evict(path)` after each delete or replace, and every acquire compares the
+`fileKey()` stored in the handle with the archive's current one. `evict(path)` closes a deleted archive's
+handle right away, so its disk space is freed without waiting for the next read; the identity check closes
+the race in which a reader inserts a handle on the old file after `evict(path)` has run.
 
-Rejected alternative: check the file's identity (for example `BasicFileAttributes.fileKey()` or the
-modification time) on every acquire. It adds a file system call to every read, which is part of what the
-cache is meant to remove, and it would still race with a change made just after the check.
+Rejected alternative: explicit invalidation only. It leaves that race open, and a replaced archive could then
+be served from the old file until LRU pushes the handle out.
 
 ### 6. Keep the old accessor behind a flag
 
-Chosen: `files.historic.cachedZipAccessorEnabled`, default `true`. With `false`, reads go through
-`ZipBlockAccessor` exactly as today.
+Chosen: `files.historic.cachedZipAccessorEnabled`, default `false` in the first release. With `false`, reads
+go through `ZipBlockAccessor` exactly as today. The default is flipped to `true` in a later release, once the
+cache has run on BNCE without problems.
 
-Reason: a shared, long-lived zip filesystem is new to the block node. If it causes a problem in production,
-operators can switch back with a configuration change instead of waiting for a release. The flag and
-`ZipBlockAccessor` can be removed once the cache has run in production for a release or two.
+Reason: a shared, long-lived zip filesystem is new to the block node. Shipping it off means an upgrade does
+not move every node to it at once, and once it is on, operators can switch back with a configuration change
+instead of waiting for a release. The flag and `ZipBlockAccessor` can be removed once the cache has run in
+production with the default on for a release or two.
+
+Rejected alternative: default `true` from the first release. Every node that upgrades would switch to the
+shared filesystem at the same time, before it has run anywhere under real load.
 
 Rejected alternative: replace `ZipBlockAccessor` outright. It is smaller, but leaves no way back without a
 release.
@@ -310,17 +337,25 @@ Caching them would gain nothing and would fill the cache with archives no reader
 
 ```mermaid
 stateDiagram-v2
-    [*] --> InUse: acquire (miss, opens the filesystem)
-    Idle --> InUse: acquire (hit)
-    InUse --> InUse: acquire / release (count > 0)
-    InUse --> Idle: last release
+    InUse: In use (in the cache, count > 0)
+    Idle: Idle (in the cache, count 0)
+    Retired: Retired (out of the cache, count > 0)
+    Closed: Closed (count -1)
+
+    [*] --> InUse: acquire misses, opens the archive
+    Idle --> InUse: acquire hits, fileKey matches
+    InUse --> Idle: last reader releases
+    InUse --> Retired: evict(path), or a reader finds a different fileKey
     Idle --> Closed: LRU eviction or evict(path)
-    InUse --> Retired: evict(path)
-    Retired --> Closed: last release
+    Retired --> Closed: last reader releases
     InUse --> Closed: plugin stop
     Idle --> Closed: plugin stop
     Closed --> [*]
 ```
+
+Readers can take and release more references while a handle is in use or retired without changing its state.
+Every arrow into Closed is the compare-and-set from `0` to `-1`, except plugin stop, which sets `-1`
+unconditionally.
 
 ### Reading a block
 
@@ -333,13 +368,15 @@ sequenceDiagram
     participant FS as Zip filesystem
 
     R->>A: blockAccessor(n)
-    A->>A: compute archive path, check that the file exists
+    A->>A: compute archive path
     A->>C: acquire(path)
+    C->>C: read the archive's attributes (exists, fileKey)
     alt cache hit
-        C->>H: take a reference
+        C->>H: take a reference, check that the handle's fileKey matches
     else cache miss
         C->>FS: FileSystems.newFileSystem(path)
         C->>C: putIfAbsent(path, new handle)
+        C->>C: read the attributes again, retire the handle if the file changed
         C->>C: evict least recently used idle handles over the bound
     end
     C-->>A: handle (reference held)
@@ -372,14 +409,15 @@ sequenceDiagram
 
 ## Configuration
 
-| Property                                  | Default | Description                                                                                                 |
-|:------------------------------------------|--------:|:------------------------------------------------------------------------------------------------------------|
-| `files.historic.cachedZipAccessorEnabled` |  `true` | Serve historic reads through the cache. `false` switches back to `ZipBlockAccessor`, which opens per block. |
-| `files.historic.maxCachedZipArchives`     |     `4` | Maximum idle archives kept open. Set to about the number of concurrent historic readers plus one.           |
+| Property                                  | Default | Description                                                                                       |
+|:------------------------------------------|--------:|:--------------------------------------------------------------------------------------------------|
+| `files.historic.cachedZipAccessorEnabled` | `false` | Serve historic reads through the cache. `false` keeps `ZipBlockAccessor`, which opens per block.  |
+| `files.historic.maxCachedZipArchives`     |     `4` | Maximum idle archives kept open. Set to about the number of concurrent historic readers plus one. |
 
 A reader usually has one archive in use, and two around an archive boundary, so the bound only needs room
-for the readers that run at the same time. `ZipBlockAccessor` stays available while the flag exists, so
-the cached path can be turned off without a release if a problem shows up in production.
+for the readers that run at the same time. The flag is off in the first release and is flipped once the
+cache has run on BNCE without problems (decision 6). `ZipBlockAccessor` stays available while the flag
+exists, so the cached path can be turned off again without a release if a problem shows up in production.
 
 `maxCachedZipArchives` has a minimum of 1. There is no maximum, because the right value depends on the
 number of readers and on the archive size; see [Cost of an open handle](#cost-of-an-open-handle).
@@ -418,8 +456,10 @@ The direction does not.
 
 * **Shared filesystem behaviour under load.** A long-lived zip filesystem shared by many readers is new to
   the block node. The fallback flag (decision 6) covers this.
-* **Stale reads in the invalidation window.** See [Deleted or replaced archives](#deleted-or-replaced-archives).
-  The data served is the old archive's, which was valid.
+* **A read that starts just before a delete or replace.** It is served from the old archive, which was
+  valid when the read started. See [Deleted or replaced archives](#deleted-or-replaced-archives).
+* **Platforms without a file key.** Where `fileKey()` returns `null`, only `evict(path)` protects against
+  stale handles, and the race it leaves open applies. The block node runs on Linux, where the key exists.
 * **Memory with very large archives.** See [Cost of an open handle](#cost-of-an-open-handle).
 * **A reader that never closes its accessor** keeps its handle open forever. This is already true of
   `ZipBlockAccessor`, whose link stays on disk until the next restart. The cache makes the cost one file
@@ -439,9 +479,15 @@ The direction does not.
   eviction.
 * After an archive is deleted or replaced and evicted, a new read sees the new file, and a reader still
   using the old handle can finish its read; the old filesystem closes on the last release.
+* A handle opened on an archive that is replaced before the handle is inserted is not served to the next
+  reader; one opened on an archive that is deleted before the handle is inserted is closed without waiting
+  for LRU eviction.
+* A cached handle whose `fileKey()` differs from the archive's current one is retired, and the read is
+  served from a fresh handle.
 * Many threads acquiring the same archive for the first time end up sharing one handle, with balanced
   reference counts.
 * Closing one accessor from several threads at once releases its reference exactly once.
 * A failed entry lookup releases the reference it took.
 * Stopping the plugin closes every cached archive.
-* With `cachedZipAccessorEnabled=false`, reads go through `ZipBlockAccessor` as before.
+* With the default configuration (`cachedZipAccessorEnabled=false`), reads go through `ZipBlockAccessor` as
+  before.
