@@ -1,4 +1,4 @@
-# Subscribe Client Plugin Design Document
+# Block Source Plugin Design Document
 
 ## Purpose
 
@@ -7,6 +7,14 @@ consuming a peer's `BlockStreamSubscribeService.subscribeBlockStream` RPC as
 a long-lived open-ended live tail. This provides cross-BN replication for
 deployments where the receiving BN is not directly connected to consensus
 node publishers.
+
+**Naming.** The plugin is called `block-source` (class `BlockSourcePlugin`,
+config `blockSource`, metrics `block_source_*`). It is a client of a peer's
+`BlockStreamSubscribeService` and does not implement that service, so the
+name avoids suggesting it exposes one. It is a source of blocks for the local
+BN, in the same way `BackfillPlugin` is. The existing `BlockSource` enum
+attributes where a block came from (`BlockSource.SUBSCRIBER` for this
+plugin) and is a different thing.
 
 Real-time replication complements the existing `BackfillPlugin` (which
 periodically fetches historical gaps). Backfill continues to own catching
@@ -66,7 +74,7 @@ up older ranges; this plugin owns the live edge.
 ## Terms
 
 <dl>
-  <dt>Subscribe Client</dt>
+  <dt>Block Source</dt>
   <dd>This plugin. Consumes a peer BN's <code>subscribeBlockStream</code> RPC as
       an open-ended live tail (<code>end_block_number = uint64_max</code>).</dd>
 
@@ -137,17 +145,17 @@ up older ranges; this plugin owns the live edge.
 
 ## Entities
 
-- **`RealTimeBlockSubscribePlugin`** implements `BlockNodePlugin`. Registers itself,
+- **`BlockSourcePlugin`** implements `BlockNodePlugin`. Registers itself,
   starts the streaming loop on `start()`, tears it down on `stop()`.
-- **`RealTimeBlockSubscribeConfiguration`** -- `@ConfigData("realTimeBlockSubscribe")`
+- **`BlockSourceConfiguration`** -- `@ConfigData("blockSource")`
   record with peer-sources file path, thresholds, tuning knobs. No
   delivery-mode toggle in v1 (slow path is the only mode shipped).
-- **`RealTimeBlockSubscribeConfigExtension`** implements
+- **`BlockSourceConfigExtension`** implements
   `com.swirlds.config.api.ConfigurationExtension`, discovered via the JPMS
   `provides` clause in `module-info.java` (same pattern
   `BackfillConfigExtension` uses). Its sole job is to return
-  `Set.of(RealTimeBlockSubscribeConfiguration.class)` from `getConfigDataTypes()`,
-  which makes the `@ConfigData("realTimeBlockSubscribe")` record visible to the
+  `Set.of(BlockSourceConfiguration.class)` from `getConfigDataTypes()`,
+  which makes the `@ConfigData("blockSource")` record visible to the
   platform config framework and its values injectable into the plugin.
 - **`SubscribeSessionRunner`** -- long-lived loop that owns active peer
   selection and drives one streaming subscribe call at a time. Runs on a
@@ -192,7 +200,7 @@ up older ranges; this plugin owns the live edge.
 ### Peer Configuration
 
 Peers are configured in an external JSON file whose path is set via
-`realTimeBlockSubscribe.blockNodeSourcesPath`. The file is parsed into the shared
+`blockSource.blockNodeSourcesPath`. The file is parsed into the shared
 PBJ message `BlockNodeSource` (from
 `protobuf-sources/src/main/proto/internal/block_node_source.proto`), which
 wraps `repeated BlockNodeSourceConfig nodes`. Each entry carries:
@@ -381,7 +389,7 @@ tag.
 Distinct plugins, distinct responsibilities, distinct data paths on the
 same new ring buffer:
 
-|    Concern     |                Subscribe Client                 |                                   Backfill                                    |
+|    Concern     |                  Block Source                   |                                   Backfill                                    |
 |----------------|-------------------------------------------------|-------------------------------------------------------------------------------|
 | Time horizon   | Peer tip -> ∞ (`end_block_number = uint64_max`) | Historical gaps and cold-start catchup                                        |
 | Trigger        | Continuous open-ended stream                    | Gap detection + periodic sweep                                                |
@@ -392,13 +400,13 @@ same new ring buffer:
 On cold start, if the local BN is far behind, the two plugins run in
 parallel on non-overlapping ranges:
 
-- **Subscribe Client** opens a live subscribe stream at
+- **Block Source** opens a live subscribe stream at
   `start_block_number = current peer tip` (from the pre-flight
   `serverStatus`) and streams blocks from *now* forward. It does not wait
   for the archive to catch up.
 - **Backfill** closes the historical gap between the local tip and the
-  Subscribe Client's first received block, independently. To avoid
-  leaving that to Backfill's periodic scan, the Subscribe Client sends a
+  Block Source's first received block, independently. To avoid
+  leaving that to Backfill's periodic scan, the Block Source sends a
   `NewestBlockKnownToNetworkNotification` with the peer's tip each time a
   session opens. Backfill reacts to that notification by scheduling an
   on-demand live-tail gap from its last persisted block to that tip, so
@@ -409,16 +417,16 @@ The two ranges are non-overlapping by construction, so
 `VerificationServicePlugin` never sees the same block twice from these
 two producers. A cold-starting BN therefore holds a growing archive-side
 front (advanced by Backfill) and an established live-side tail (advanced
-by Subscribe Client) simultaneously; the two meet when Backfill's cursor
-reaches the block Subscribe Client started at.
+by Block Source) simultaneously; the two meet when Backfill's cursor
+reaches the block Block Source started at.
 
-If the peer no longer holds the block that Subscribe Client's pre-flight
+If the peer no longer holds the block that Block Source's pre-flight
 picked (a rare race), the subscribe RPC returns `NOT_AVAILABLE`, the
 runner picks up a new tip from the next `serverStatus`, and reopens.
 
 ### Coexistence with the Publisher Plugin
 
-`StreamPublisherPlugin` and `RealTimeBlockSubscribePlugin` publish onto
+`StreamPublisherPlugin` and `BlockSourcePlugin` publish onto
 **different** ring buffers (existing item ring vs new Unvalidated Blocks
 ring), so they do not interfere at the messaging-facility layer. Both may
 be enabled simultaneously.
@@ -435,7 +443,7 @@ technically permitted:
   we subscribe to serves us blocks we already have from consensus, and
   the local BN spends CPU on redundant verification.
 
-In practice, `RealTimeBlockSubscribePlugin` is a Tier 2 plugin and
+In practice, `BlockSourcePlugin` is a Tier 2 plugin and
 `StreamPublisherPlugin` is a Tier 1 plugin, so operators following the
 prescribed chart plugin combinations do not enable both on the same BN
 and no startup warning is needed. The plugins remain safe together in
@@ -446,8 +454,8 @@ operating mode.
 Typical deployments:
 
 - **Tier 1 BN (primary)** -- `StreamPublisherPlugin` deployed,
-  `RealTimeBlockSubscribePlugin` not deployed. Receives directly from consensus.
-- **Tier 2 BN (replica)** -- `RealTimeBlockSubscribePlugin` deployed,
+  `BlockSourcePlugin` not deployed. Receives directly from consensus.
+- **Tier 2 BN (replica)** -- `BlockSourcePlugin` deployed,
   `StreamPublisherPlugin` not deployed. Mirrors a Tier 1 BN.
 
 ### Startup and Reconnection
@@ -455,7 +463,7 @@ Typical deployments:
 Plugin lifecycle follows the standard `BlockNodePlugin` split:
 
 - **`init()`** -- parse and validate the peer-sources JSON file, register
-  the config-data type via `RealTimeBlockSubscribeConfigExtension`, and prepare
+  the config-data type via `BlockSourceConfigExtension`, and prepare
   the `SubscribeSessionRunner` (but do not start it). Fail-fast on any
   validation error before the plugin transitions to running.
 - **`start()`** -- launch the `SubscribeSessionRunner` on its dedicated
@@ -495,7 +503,7 @@ flowchart TB
   end
 
   subgraph Local["Local Block Node"]
-    subgraph Plugin["RealTimeBlockSubscribePlugin"]
+    subgraph Plugin["BlockSourcePlugin"]
       SSR["SubscribeSessionRunner<br/>(virtual thread)"]
       SBP["SubscribedBlockForwarder<br/>(FullBlock strategy, v1)"]
       SEL["PriorityHealthBasedStrategy"]
@@ -545,7 +553,7 @@ Sequence for a healthy stream with mid-stream failover (v1 slow path):
 
 ```mermaid
 sequenceDiagram
-    participant SC as RealTimeBlockSubscribePlugin
+    participant SC as BlockSourcePlugin
     participant P1 as Peer A (priority 1)
     participant P2 as Peer B (priority 2)
     participant UR as Unvalidated Blocks ring
@@ -569,7 +577,7 @@ sequenceDiagram
 
 ## Configuration
 
-`@ConfigData("realTimeBlockSubscribe")` record:
+`@ConfigData("blockSource")` record:
 
 |            Field            |   Type   |  Default  |                                                                    Purpose                                                                    |
 |-----------------------------|----------|-----------|-----------------------------------------------------------------------------------------------------------------------------------------------|
@@ -599,13 +607,13 @@ Category: `blocknode`. All names use snake_case. Trimmed to the metrics
 with a concrete operator use case; anything the caller can already infer
 from the ones below is omitted.
 
-|                     Metric                      |      Type       |                                                                                                             Meaning                                                                                                             |
-|-------------------------------------------------|-----------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `real_time_block_subscribe_active_peer`         | ObservableGauge | `node_id` of the currently-active peer (or `-1` if none). Value comes from `BlockNodeSourceConfig.node_id` in the peer-sources JSON, which is operator-assigned and stable across upgrades. Answers "which peer are we on now". |
-| `real_time_block_subscribe_blocks_received`     | LongCounter     | Blocks with a `BlockEnd` received from the peer. Throughput signal.                                                                                                                                                             |
-| `real_time_block_subscribe_stream_terminations` | LongCounter     | All stream ends, labeled by cause (`clean`, `error`, `transport`, `stale`). One metric covers both "how many streams ended" and "why" -- subsumes a separate failovers counter.                                                 |
-| `real_time_block_subscribe_lag_ms`              | ObservableGauge | `now - lastBlockEndReceivedAt`. Primary operator health signal: rising lag = peer or transport in trouble.                                                                                                                      |
-| `real_time_block_subscribe_last_block_number`   | ObservableGauge | Highest block number for which a notification was emitted. Cross-check with the local BN's tip and (optionally) a peer's `serverStatus` to see how far behind consensus we are.                                                 |
+|               Metric               |      Type       |                                                                                                             Meaning                                                                                                             |
+|------------------------------------|-----------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `block_source_active_peer`         | ObservableGauge | `node_id` of the currently-active peer (or `-1` if none). Value comes from `BlockNodeSourceConfig.node_id` in the peer-sources JSON, which is operator-assigned and stable across upgrades. Answers "which peer are we on now". |
+| `block_source_blocks_received`     | LongCounter     | Blocks with a `BlockEnd` received from the peer. Throughput signal.                                                                                                                                                             |
+| `block_source_stream_terminations` | LongCounter     | All stream ends, labeled by cause (`clean`, `error`, `transport`, `stale`). One metric covers both "how many streams ended" and "why" -- subsumes a separate failovers counter.                                                 |
+| `block_source_lag_ms`              | ObservableGauge | `now - lastBlockEndReceivedAt`. Primary operator health signal: rising lag = peer or transport in trouble.                                                                                                                      |
+| `block_source_last_block_number`   | ObservableGauge | Highest block number for which a notification was emitted. Cross-check with the local BN's tip and (optionally) a peer's `serverStatus` to see how far behind consensus we are.                                                 |
 
 ## Exceptions
 
@@ -663,7 +671,7 @@ own story.
 
 `BackfillPlugin` will migrate `sendBackfilledBlockNotification` onto the
 Unvalidated Blocks ring as part of #3614. Coordinating this migration
-alongside the Subscribe Client integration is preferred so both producers
+alongside the Block Source integration is preferred so both producers
 land on the ring at the same version.
 
 ## Acceptance Tests
@@ -693,7 +701,7 @@ topologies from the block node chart and supports pod restarts and
 NetworkChaos latency injection):
 
 1. **Tier 1 -> Tier 2, slow path.** One Tier 1 BN (publisher-enabled)
-   and one Tier 2 BN (subscribe-client-enabled). Blocks pushed to Tier 1
+   and one Tier 2 BN (block-source-enabled). Blocks pushed to Tier 1
    appear on Tier 2 through the Unvalidated Blocks -> Verification path
    with lag under threshold.
 2. **Mid-stream Tier 1 death.** Kill the Tier 1 peer mid-stream. Tier 2
@@ -709,19 +717,19 @@ NetworkChaos latency injection):
 5. **Bad peer.** A peer serves blocks that fail verification. Tier 2
    degrades it in `SourceHealth` and fails over to the next candidate.
 6. **Cold-start Tier 2 with `backfill.greedy=true`, historical gap.**
-   Tier 2 starts far behind. Subscribe Client opens a live subscribe
+   Tier 2 starts far behind. Block Source opens a live subscribe
    at the peer's current tip, Backfill greedily fills the historical
    gap in parallel. The two ranges meet cleanly with no duplicates
    and no gap.
 7. **Cold-start Tier 2 with `backfill.greedy=false`, gap between last
    stored and live.** Same setup as (4) but Backfill only runs on gap
-   detection. Subscribe Client still holds the live tail; the
+   detection. Block Source still holds the live tail; the
    historical gap fills at the Backfill cadence. Ends up with the same
    final state.
-8. **Overlap race.** Backfill and Subscribe Client both target the same
-   block number briefly (Backfill nearing the range Subscribe Client is
+8. **Overlap race.** Backfill and Block Source both target the same
+   block number briefly (Backfill nearing the range Block Source is
    currently on). Verification dedupes, persistence writes each block
-   once, `real_time_block_subscribe_blocks_received` and Backfill counters both
+   once, `block_source_blocks_received` and Backfill counters both
    increment for the overlap.
 9. **Mid-block stream drop.** Peer stops sending mid-block after
    emitting one or two `BlockItemSet`s. Tier 2 discards the partial
@@ -729,7 +737,7 @@ NetworkChaos latency injection):
    session starts at the new peer's tip; Backfill fills the resulting
    gap on its own cadence.
 10. **Both plugins enabled on the same BN.** Enable both
-    `StreamPublisherPlugin` and `RealTimeBlockSubscribePlugin` on one BN, feed
+    `StreamPublisherPlugin` and `BlockSourcePlugin` on one BN, feed
     blocks via both paths for the same range. Verification does not
     double-persist (dedupe holds), and metrics reflect blocks arriving
     from both `PUBLISHER` and `SUBSCRIBER` sources.
@@ -780,7 +788,7 @@ Tracked as a follow-up ticket under epic #3597; not required for
    shared verification hook on the Unvalidated Blocks ring. Verification
    already runs at most once per block (idempotent by block number), so
    there is no double-verification in flight even when Backfill and
-   Subscribe Client both target the same range briefly. A trusts-the-peer
+   Block Source both target the same range briefly. A trusts-the-peer
    fast-path is not proposed; the value of `BlockSource.SUBSCRIBER` is
    pipeline-attribution and downstream prioritisation, not skipping
    verification.
@@ -810,5 +818,5 @@ Tracked as a follow-up ticket under epic #3597; not required for
    than a hard coupling. Action: audit the current `BlockNodeClient`
    construction path and, if the fallback is real, tighten it to
    read from the calling plugin's own `grpcOverallTimeout`
-   (`realTimeBlockSubscribe.grpcOverallTimeout` is already in the Config
+   (`blockSource.grpcOverallTimeout` is already in the Config
    table). If it is only a stale comment, update the proto docstring.
