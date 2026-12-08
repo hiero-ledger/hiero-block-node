@@ -237,32 +237,28 @@ class ThrottledServiceInterfaceTest {
     }
 
     @Test
-    @DisplayName("A delegate open() that throws releases the permits on both the per-client and global-only paths")
+    @DisplayName("A delegate open() that throws releases its permits")
     void throwingDelegateOpenReleasesPermits() {
-        // ONLY_METHOD has per-client settings; OTHER_METHOD has only a node-wide ceiling. Every
-        // ceiling is 1, so a leaked permit would reject the follow-up call.
+        // Both ceilings are 1, so a leaked permit would reject the follow-up call.
         final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
                 recordingService,
                 Map.of(ONLY_METHOD.name(), new PerClientThrottleSettings(100, 10, 1)),
                 Optional.empty(),
-                Map.of(ONLY_METHOD.name(), 1, OTHER_METHOD.name(), 1),
+                Map.of(ONLY_METHOD.name(), 1),
                 new RemoteAddressKeyExtractor(metricRegistry),
                 throttleMetrics,
                 Duration.ofDays(1));
+        final GrpcException failure = new GrpcException(GrpcStatus.INVALID_ARGUMENT, "simulated");
+        recordingService.failNextOpen = failure;
+        final GrpcException thrown = assertThrows(
+                GrpcException.class,
+                () -> throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), new CapturingPipeline()));
+        assertEquals(failure, thrown, "the delegate's exception must be rethrown unchanged");
 
-        for (final ServiceInterface.Method method : List.of(ONLY_METHOD, OTHER_METHOD)) {
-            final GrpcException failure = new GrpcException(GrpcStatus.INVALID_ARGUMENT, "simulated");
-            recordingService.failNextOpen = failure;
-            final GrpcException thrown = assertThrows(
-                    GrpcException.class, () -> throttled.open(method, optionsFor("10.0.0.1"), new CapturingPipeline()));
-            assertEquals(failure, thrown, "the delegate's exception must be rethrown unchanged");
+        final CapturingPipeline nextCallReplies = new CapturingPipeline();
+        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), nextCallReplies);
 
-            final CapturingPipeline nextCallReplies = new CapturingPipeline();
-            throttled.open(method, optionsFor("10.0.0.1"), nextCallReplies);
-            assertTrue(
-                    nextCallReplies.errors.isEmpty(),
-                    method.name() + ": the permit taken by the failed open() must have been released");
-        }
+        assertTrue(nextCallReplies.errors.isEmpty(), "the permit taken by the failed open() must have been released");
     }
 
     @Test
@@ -284,26 +280,19 @@ class ThrottledServiceInterfaceTest {
     }
 
     @Test
-    @DisplayName("A method with no configured settings falls back to the shared global ceiling only")
-    void unconfiguredMethodFallsBackToGlobalCeilingOnly() {
-        // OTHER_METHOD has no entry, so it must be ungated per-client and only subject to the global ceiling.
-        final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
-                recordingService,
-                Map.of(ONLY_METHOD.name(), new PerClientThrottleSettings(100, 10, 1)),
-                Optional.empty(),
-                Map.of(ONLY_METHOD.name(), 5, OTHER_METHOD.name(), 5),
-                new RemoteAddressKeyExtractor(metricRegistry),
-                throttleMetrics,
-                Duration.ofDays(1));
-
-        throttled.open(
-                ONLY_METHOD, optionsFor("10.0.0.1"), new CapturingPipeline()); // consumes the one per-client permit
-        final CapturingPipeline sameClientOtherMethod = new CapturingPipeline();
-        throttled.open(OTHER_METHOD, optionsFor("10.0.0.1"), sameClientOtherMethod);
-
-        assertTrue(
-                sameClientOtherMethod.errors.isEmpty(),
-                "an unconfigured method must not be gated by another method's per-client ceiling");
+    @DisplayName("Construction fails for a method with a node-wide ceiling but no per-client settings")
+    void ceilingWithoutPerClientSettingsFailsConstruction() {
+        // Its permits could never be reaped: the reaper works per client.
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new ThrottledServiceInterface(
+                        recordingService,
+                        Map.of(ONLY_METHOD.name(), new PerClientThrottleSettings(100, 10, 1)),
+                        Optional.empty(),
+                        Map.of(ONLY_METHOD.name(), 5, OTHER_METHOD.name(), 5),
+                        new RemoteAddressKeyExtractor(metricRegistry),
+                        throttleMetrics,
+                        Duration.ofDays(1)));
     }
 
     @Test

@@ -39,12 +39,14 @@ import org.hiero.block.node.app.config.ServerConfig;
 import org.hiero.block.node.spi.ServiceBuilder;
 import org.hiero.block.node.spi.bulkhead.BlockReadBulkhead;
 import org.hiero.block.node.spi.threading.ThreadPoolManager;
+import org.hiero.block.node.spi.throttle.ContentAwareWeigher;
 import org.hiero.block.node.spi.throttle.RemoteAddressKeyExtractor;
 import org.hiero.block.node.spi.throttle.StaleClientSweepable;
 import org.hiero.block.node.spi.throttle.ThrottleExempt;
 import org.hiero.block.node.spi.throttle.ThrottleMetrics;
 import org.hiero.block.node.spi.throttle.ThrottleSpec;
 import org.hiero.block.node.spi.throttle.ThrottledServiceInterface;
+import org.hiero.block.node.spi.throttle.WeightedThrottledServiceInterface;
 import org.hiero.metrics.core.MetricRegistry;
 
 /// Default implementation of [ServiceBuilder]. That builds HTTP and PBJ GRPC services.
@@ -127,14 +129,22 @@ public class ServiceBuilderImpl implements ServiceBuilder {
     ///
     /// Every registration is logged once, at startup, as throttled ([ThrottleSpec]), exempt
     /// ([ThrottleExempt]), or neither; the last case logs a warning since an admission-control gap
-    /// is more likely an oversight than a deliberate choice.
+    /// is more likely an oversight than a deliberate choice. A [ThrottleSpec] that configures no
+    /// limit at all, because the plugin's own configuration turned throttling off, is logged as such.
     ///
     /// If `service` also implements [ThrottleSpec], registers the resulting
     /// [ThrottledServiceInterface] in place of the raw service.
     @Override
     public void registerGrpcService(@Nullable Integer port, @NonNull ServiceInterface service) {
         if (service instanceof ThrottleSpec spec) {
-            LOGGER.log(INFO, "Registered gRPC service {0}: throttled", service.serviceName());
+            if (configuresAnyLimit(spec)) {
+                LOGGER.log(INFO, "Registered gRPC service {0}: throttled", service.serviceName());
+            } else {
+                LOGGER.log(
+                        INFO,
+                        "Registered gRPC service {0}: not throttled, its throttling is turned off by configuration",
+                        service.serviceName());
+            }
             registerThrottledGrpcService(port, service, spec);
         } else {
             if (service instanceof ThrottleExempt) {
@@ -144,7 +154,7 @@ public class ServiceBuilderImpl implements ServiceBuilder {
                         service.serviceName());
             } else {
                 LOGGER.log(
-                        INFO,
+                        WARNING,
                         "Registered gRPC service {0}: NOT throttled, and not marked exempt via ThrottleExempt; "
                                 + "confirm this is intentional",
                         service.serviceName());
@@ -155,19 +165,46 @@ public class ServiceBuilderImpl implements ServiceBuilder {
         }
     }
 
+    /// @return whether `spec` configures any per-client setting, node-wide ceiling or weigher
+    private static boolean configuresAnyLimit(@NonNull final ThrottleSpec spec) {
+        return spec.weigher().isPresent()
+                || spec.defaultPerClientSettings().isPresent()
+                || !spec.perClientSettings().isEmpty()
+                || !spec.globalConcurrencyCeilings().isEmpty();
+    }
+
     private void registerThrottledGrpcService(
             @Nullable final Integer port, @NonNull final ServiceInterface service, @NonNull final ThrottleSpec spec) {
-        final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
-                service,
-                spec.perClientSettings(),
-                spec.defaultPerClientSettings(),
-                spec.globalConcurrencyCeilings(),
-                keyExtractor,
-                throttleMetrics,
-                Duration.ofMinutes(globalThrottleConfig.clientStateTtlMinutes()));
-        throttledServices.add(throttled);
+        final Duration clientStateTtl = Duration.ofMinutes(globalThrottleConfig.clientStateTtlMinutes());
+        final ServiceInterface throttled;
+        final StaleClientSweepable sweepable;
+        final Optional<ContentAwareWeigher> weigher = spec.weigher();
+        if (weigher.isPresent()) {
+            final WeightedThrottledServiceInterface weighted = new WeightedThrottledServiceInterface(
+                    service,
+                    spec.weightedPerClientSettings(),
+                    spec.weightedGlobalConcurrencyCeilings(),
+                    keyExtractor,
+                    weigher.get(),
+                    throttleMetrics,
+                    clientStateTtl);
+            throttled = weighted;
+            sweepable = weighted;
+        } else {
+            final ThrottledServiceInterface single = new ThrottledServiceInterface(
+                    service,
+                    spec.perClientSettings(),
+                    spec.defaultPerClientSettings(),
+                    spec.globalConcurrencyCeilings(),
+                    keyExtractor,
+                    throttleMetrics,
+                    clientStateTtl);
+            throttled = single;
+            sweepable = single;
+        }
+        throttledServices.add(sweepable);
         ensureClientStateSweepStarted();
-        ensurePermitReaperScheduled(throttled.smallestPermitHoldSeconds());
+        ensurePermitReaperScheduled(sweepable.smallestPermitHoldSeconds());
         grpcBuilders.computeIfAbsent(resolve(port), k -> PbjRouting.builder()).service(throttled);
     }
 

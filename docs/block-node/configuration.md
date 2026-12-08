@@ -326,18 +326,23 @@ for the JSON schema.
 
 ### Throttle Configuration
 
-The `serverStatus`, `serverStatusDetail`, `getAddressBook` and `getTssData` gRPC methods are throttled per client and node-wide. All keys have defaults.
+The `serverStatus`, `serverStatusDetail`, `getBlock`, `subscribeBlockStream`, `getAddressBook` and `getTssData` gRPC methods are throttled per client and node-wide. `getBlock` and `subscribeBlockStream` are classified by the block they start at: a live/recent request and a historical one are throttled independently, each with its own limits. All keys have defaults.
 
 #### Global limits (prefix `throttle.global.`)
 
-| Config Key                      | Description                                                                                                           | Default |
-|:--------------------------------|:----------------------------------------------------------------------------------------------------------------------|--------:|
-| serverStatusMaxConcurrent       | Node-wide ceiling on concurrent in-flight `serverStatus` calls across all clients.                                    |   1,000 |
-| serverStatusDetailMaxConcurrent | Node-wide ceiling on concurrent in-flight `serverStatusDetail` calls across all clients.                              |   1,000 |
-| getAddressBookMaxConcurrent     | Node-wide ceiling on concurrent in-flight `getAddressBook` calls across all clients.                                  |     100 |
-| getTssDataMaxConcurrent         | Node-wide ceiling on concurrent in-flight `getTssData` calls across all clients.                                      |     500 |
-| clientStateTtlMinutes           | How long a throttled method keeps a client's rate and concurrency state after its last call before it can be evicted. |      30 |
-| clientStateSweepIntervalMinutes | How often the sweep that evicts stale client state runs.                                                              |       5 |
+| Config Key                       | Description                                                                                                                                                                                      | Default |
+|:---------------------------------|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------:|
+| serverStatusMaxConcurrent        | Node-wide ceiling on concurrent in-flight `serverStatus` calls across all clients.                                                                                                               |   1,000 |
+| serverStatusDetailMaxConcurrent  | Node-wide ceiling on concurrent in-flight `serverStatusDetail` calls across all clients.                                                                                                         |   1,000 |
+| getAddressBookMaxConcurrent      | Node-wide ceiling on concurrent in-flight `getAddressBook` calls across all clients.                                                                                                             |     100 |
+| getTssDataMaxConcurrent          | Node-wide ceiling on concurrent in-flight `getTssData` calls across all clients.                                                                                                                 |     500 |
+| getBlockLiveMaxConcurrent        | Node-wide ceiling on concurrent in-flight `getBlock` calls for a live/recent block across all clients.                                                                                           |     200 |
+| getBlockHistoricalMaxConcurrent  | Node-wide ceiling on concurrent in-flight `getBlock` calls for a historical block across all clients. Keep it below the block read bulkhead's permits, so historical reads cannot take them all. |      30 |
+| subscribeLiveMaxConcurrent       | Node-wide ceiling on concurrent open `subscribeBlockStream` calls that start live or at a recent block, across all clients.                                                                      |     200 |
+| subscribeHistoricalMaxConcurrent | Node-wide ceiling on concurrent open `subscribeBlockStream` calls that start at a historical block, across all clients.                                                                          |      50 |
+| historicalThresholdBlocks        | A request is historical if it targets a block more than this many blocks behind the newest available block. Shared by every method that tells live from historical requests.                     |  96,000 |
+| clientStateTtlMinutes            | How long a throttled method keeps a client's rate and concurrency state after its last call before it can be evicted.                                                                            |      30 |
+| clientStateSweepIntervalMinutes  | How often the sweep that evicts stale client state runs.                                                                                                                                         |       5 |
 
 #### Per-method limits (prefixes `throttle.serverStatus.`, `throttle.serverStatusDetail.`, `throttle.getAddressBook.` and `throttle.getTssData.`)
 
@@ -359,6 +364,32 @@ The defaults for the roster calls, `throttle.getAddressBook.` and `throttle.getT
 | maxConcurrentPerClient |       3 |
 | maxPermitHoldSeconds   |      60 |
 
+#### `getBlock` limits (prefixes `throttle.getBlockLive.` and `throttle.getBlockHistorical.`)
+
+The same four keys as the per-method limits above apply under each prefix, with these defaults. A request is historical if it targets a block more than `throttle.global.historicalThresholdBlocks` behind the newest available block. Requests for the latest block (`retrieve_latest`) are always live; a request the node cannot read is treated as historical.
+
+| Config Key             | `getBlockLive` | `getBlockHistorical` |
+|:-----------------------|---------------:|---------------------:|
+| ratePerSecond          |             20 |                    5 |
+| burstTolerance         |             10 |                    3 |
+| maxConcurrentPerClient |             10 |                    3 |
+| maxPermitHoldSeconds   |             10 |                   60 |
+
+#### `subscribeBlockStream` limits (prefixes `throttle.subscribeLive.` and `throttle.subscribeHistorical.`)
+
+The same four keys as the per-method limits above apply under each prefix, with these defaults. A subscription is historical if its first block is more than `throttle.global.historicalThresholdBlocks` behind the newest available block; a subscription from the first available block (start `-1`, a set end) uses that block. Live subscriptions, requests the node rejects as invalid, future start blocks and an empty node are live; a request the node cannot read is historical. A subscription keeps the class it was admitted with for its whole life.
+
+| Config Key             | `subscribeLive` | `subscribeHistorical` |
+|:-----------------------|----------------:|----------------------:|
+| ratePerSecond          |              10 |                     5 |
+| burstTolerance         |              20 |                    10 |
+| maxConcurrentPerClient |              20 |                     8 |
+| maxPermitHoldSeconds   |               0 |                     0 |
+
+Keep `maxPermitHoldSeconds` at `0` for both: a subscription has no fixed length, so reaping would free the slots of sessions that are still streaming. A subscription releases its permit when its call ends: when it completes, fails, is cancelled, passes its deadline, is closed by `subscriber.idleSessionTimeoutSeconds`, or the node stops. A cancel that never reaches the node (see [#3825](https://github.com/hiero-ledger/hiero-block-node/issues/3825)) keeps the permit until a send fails or the idle session limit closes the session, so keep that limit on; the node logs a warning at startup when it is `0`.
+
+The historical defaults are sized for block node to block node backfill, which opens short historical sessions about once a second per peer, up to two at a time. That rate follows from the default `BACKFILL_DELAY_BETWEEN_BATCHES` (1,000 ms). If peers backfill with a much shorter delay, raise `throttle.subscribeHistorical.ratePerSecond` on the block nodes they backfill from: a refused backfill session backs off for up to `BACKFILL_MAX_BACKOFF_MS` (5 minutes by default). `subscriber.throttleEnabled=false` turns subscribe admission control off entirely; use it only to rule throttling out while diagnosing a problem.
+
 #### When a client is rejected
 
 The client receives gRPC status `RESOURCE_EXHAUSTED` with a reason string: rate limit exceeded, per-client concurrency limit reached, or node-wide concurrency limit reached. The matching `outcome` label on the `throttle_calls` metric increments. See [metrics](./metrics.md).
@@ -366,6 +397,8 @@ The client receives gRPC status `RESOURCE_EXHAUSTED` with a reason string: rate 
 #### Operator note: client identity
 
 Client identity is the remote IP address. Behind a Kubernetes LoadBalancer Service with the default `externalTrafficPolicy: Cluster`, source IPs are SNATed, so all external clients share one key and therefore one per-client budget. Set `externalTrafficPolicy: Local` or raise the per-client limits. The helm chart has no setting for this today.
+
+**SNAT profile:** while client addresses are SNATed, set each per-client `maxConcurrentPerClient` to its node-wide ceiling (for example `throttle.subscribeLive.maxConcurrentPerClient=200` and `throttle.subscribeHistorical.maxConcurrentPerClient=50`), and raise `ratePerSecond` and `burstTolerance` to match the expected total traffic, so the per-client limits do not throttle all clients together.
 
 The opposite holds for IPv6: one client usually controls a whole /64, so it can rotate addresses to get fresh per-client budgets, and the client-state table has no size cap. Subnet-level limits are tracked in [#3573](https://github.com/hiero-ledger/hiero-block-node/issues/3573).
 
@@ -415,6 +448,7 @@ The opposite holds for IPv6: one client usually controls a whole /64, so it can 
 | SUBSCRIBER_PORT                                    | Dedicated port for the subscriber gRPC service. When unset, the service shares `SERVER_PORT`.                                                                                                                                         |   (unset) |
 | SUBSCRIBER_COMPLETED_SESSION_REAP_INTERVAL_SECONDS | How often the background reaper drains completed subscriber sessions, independent of new traffic.                                                                                                                                     |         5 |
 | SUBSCRIBER_IDLE_SESSION_TIMEOUT_SECONDS            | Seconds a session may send nothing before it ends with `SUCCESS`, releasing dead clients. Also ends healthy sessions while no blocks arrive (e.g. quiescence); they reconnect. Each session adds up to 10% random jitter. 0 disables. |      1800 |
+| SUBSCRIBER_THROTTLE_ENABLED                        | Whether `subscribeBlockStream` calls go through admission control (see [Throttle Configuration](#throttle-configuration)). `false` admits every call; use it only while diagnosing a problem.                                         |      true |
 
 ### TSS Bootstrap Plugin Configuration
 

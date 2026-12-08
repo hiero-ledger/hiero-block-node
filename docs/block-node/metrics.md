@@ -159,11 +159,12 @@ Observes inbound streams from publishers.
 **Plugin:** `stream-subscriber [block-node-stream-subscriber]`
 Observes outbound streams served to subscribers.
 
-|  Type   |               Name                |                           Description                           |
-|---------|-----------------------------------|-----------------------------------------------------------------|
-| Gauge   | `subscriber_open_connections`     | Connected subscribers                                           |
-| Counter | `subscriber_errors`               | Errors while streaming to subscribers                           |
-| Counter | `subscriber_idle_sessions_closed` | Subscriber sessions closed for exceeding the idle session limit |
+|  Type   |               Name                |                                    Description                                    |
+|---------|-----------------------------------|-----------------------------------------------------------------------------------|
+| Gauge   | `subscriber_open_connections`     | Connected subscribers                                                             |
+| Counter | `subscriber_errors`               | Errors while streaming to subscribers                                             |
+| Counter | `subscriber_idle_sessions_closed` | Subscriber sessions closed for exceeding the idle session limit                   |
+| Counter | `subscriber_cancelled_sessions`   | Subscriber sessions ended because their call was cancelled or its deadline passed |
 
 ---
 
@@ -278,17 +279,17 @@ Observes the server status API that provides information about the node.
 
 ### Throttle
 
-**Plugin:** `server-status [block-node-server-status]`
-Per-client and node-wide throttling of the `serverStatus`, `serverStatusDetail`, `getAddressBook` and `getTssData` methods. See [Throttle Configuration](./configuration.md#throttle-configuration).
+**Plugin:** shared SPI (`spi-plugins`), applied by `app` to every throttled gRPC service
+Per-client and node-wide throttling of the `serverStatus`, `serverStatusDetail`, `getAddressBook`, `getTssData`, `getBlock` and `subscribeBlockStream` methods. `weight_class` is `standard` for every method except `getBlock` and `subscribeBlockStream` requests that start at a historical block, or that the node cannot read, which are `heavy`. For `getBlock` and `subscribeBlockStream`, whose node-wide ceilings are per weight class, `throttle_in_flight` has `method="*"`. A subscription holds its permit, and counts in `throttle_in_flight`, until its call ends, so for `service="BlockStreamSubscribeService"` it tracks `subscriber_open_connections`. See [Throttle Configuration](./configuration.md#throttle-configuration).
 
-|  Type   |               Name                |                                                                                   Description                                                                                    |
-|---------|-----------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Counter | `throttle_calls`                  | Calls to a throttled method, labels: `service`, `method`, `outcome={admitted,rejected_global_concurrency,rejected_client_concurrency,rejected_rate}`                             |
-| Gauge   | `throttle_client_state_count`     | Number of distinct clients currently tracked by the throttle for a method, labels: `service`, `method`                                                                           |
-| Gauge   | `throttle_in_flight`              | Current node-wide count of in-flight calls holding a concurrency permit for a method, labels: `service`, `method`                                                                |
-| Gauge   | `throttle_clients_in_flight`      | Number of distinct clients currently holding at least one in-flight call for a method, labels: `service`, `method`                                                               |
-| Counter | `throttle_permits_reaped`         | Permits force-released by the sweep after exceeding `maxPermitHoldSeconds`, labels: `service`, `method`. A sustained non-zero rate means calls are abandoned without completing. |
-| Counter | `throttle_unknown_remote_address` | Calls whose client address could not be determined and were grouped under a shared fallback key                                                                                  |
+|  Type   |               Name                |                                                                                           Description                                                                                            |
+|---------|-----------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Counter | `throttle_calls`                  | Calls to a throttled method, labels: `service`, `method`, `weight_class={standard,heavy}`, `outcome={admitted,rejected_global_concurrency,rejected_client_concurrency,rejected_rate}`            |
+| Gauge   | `throttle_client_state_count`     | Number of distinct clients currently tracked by the throttle for a method, labels: `service`, `method`, `weight_class`                                                                           |
+| Gauge   | `throttle_in_flight`              | Current node-wide count of in-flight calls holding a concurrency permit for a method, labels: `service`, `method`, `weight_class`                                                                |
+| Gauge   | `throttle_clients_in_flight`      | Number of distinct clients currently holding at least one in-flight call for a method, labels: `service`, `method`, `weight_class`                                                               |
+| Counter | `throttle_permits_reaped`         | Permits force-released by the sweep after exceeding `maxPermitHoldSeconds`, labels: `service`, `method`, `weight_class`. A sustained non-zero rate means calls are abandoned without completing. |
+| Counter | `throttle_unknown_remote_address` | Calls whose client address could not be determined and were grouped under a shared fallback key                                                                                                  |
 
 > **Note:** The throttle counters are registered without a `_total` suffix; Prometheus appends `_total` at scrape time (for example `throttle_calls_total`).
 

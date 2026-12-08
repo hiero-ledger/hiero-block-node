@@ -84,6 +84,10 @@ If a Mirror Node falls behind the live stream, the Block Node silently switches 
 
 The Block Node closes the gRPC stream when (a) a finite requested range is fully served, (b) the connection reaches the connection lifetime limit configured for that Block Node, (c) an internal error or runtime exception is raised, or (d) the client disconnects. In every case other than (d), the Mirror Node must implement reconnection logic, typically with exponential backoff and a fresh [`serverStatus`](./glossary.md#serverstatus) check before each retry. The Mirror Node's importer ships with this logic built in and tunes it through the `block.stream.*` properties. See the [Connecting a Mirror Node to a Block Node](./operations/connecting-a-mirror-node-to-a-block-node.md#step-4-handle-disconnects-and-gaps) guide for the operator-facing details.
 
+### A Block Node can refuse a subscription
+
+A Block Node limits subscriptions per client address and node-wide, with separate limits for live and historical subscriptions. A refused subscription fails with gRPC status `RESOURCE_EXHAUSTED` before any response. Since Mirror Node v0.167.0, the importer sets a Block Node that rejects a call aside for one minute and uses another one. The default limit of 20 concurrent live subscriptions per client address is well above what the importer needs: one live session, plus one more while it resubscribes. Mirror Nodes that reach a Block Node through one shared address (for example a NAT gateway) share that budget; the Block Node operator can raise the per-client limits (see [Throttle Configuration](./configuration.md#throttle-configuration)).
+
 ## Further reading
 
 - [HIP-1056](https://hips.hedera.com/hip/hip-1056) - Block Streams specification.
