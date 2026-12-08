@@ -131,7 +131,7 @@ public class SubscriberThrottleApiTests {
     @DisplayName("A second live subscription is refused at the live per-client limit")
     void livePerClientLimitRefusesSecondSubscription() throws Exception {
         startWithBlocks(Map.of(LIVE_PER_CLIENT, ONE));
-        subscribeHeldLive().awaitFirstResponseOrEnd();
+        holdLive();
 
         assertThat(subscribe(UNBOUNDED, UNBOUNDED).awaitEnd()).isEqualTo(Status.Code.RESOURCE_EXHAUSTED);
     }
@@ -140,7 +140,7 @@ public class SubscriberThrottleApiTests {
     @DisplayName("A historical subscription is admitted while the client is at its live limit")
     void historicalAdmittedAtLiveLimit() throws Exception {
         startWithBlocks(Map.of(LIVE_PER_CLIENT, ONE));
-        subscribeHeldLive().awaitFirstResponseOrEnd();
+        holdLive();
 
         assertThat(subscribe(0L, UNBOUNDED).awaitFirstResponseOrEnd()).isNull();
     }
@@ -149,7 +149,7 @@ public class SubscriberThrottleApiTests {
     @DisplayName("A live subscription is refused at the node-wide live ceiling")
     void nodeWideLiveCeilingRefuses() throws Exception {
         startWithBlocks(Map.of("throttle.global.subscribeLiveMaxConcurrent", ONE));
-        subscribeHeldLive().awaitFirstResponseOrEnd();
+        holdLive();
         final Subscription refused = subscribe(UNBOUNDED, UNBOUNDED);
         refused.awaitEnd();
 
@@ -160,7 +160,7 @@ public class SubscriberThrottleApiTests {
     @DisplayName("A fast second live subscription is refused by the rate limit")
     void rateLimitRefuses() throws Exception {
         startWithBlocks(Map.of(LIVE_RATE, ONE, LIVE_BURST, "0"));
-        subscribeHeldLive().awaitFirstResponseOrEnd();
+        holdLive();
         final Subscription refused = subscribe(UNBOUNDED, UNBOUNDED);
         refused.awaitEnd();
 
@@ -171,7 +171,7 @@ public class SubscriberThrottleApiTests {
     @DisplayName("throttle_in_flight counts a held subscription, so the release checks below are not vacuous")
     void inFlightCountsHeldSubscription() throws Exception {
         startWithBlocks(Map.of());
-        subscribeHeldLive().awaitFirstResponseOrEnd();
+        holdLive();
 
         assertThat(subscribeInFlight()).isEqualTo(1L);
     }
@@ -199,8 +199,7 @@ public class SubscriberThrottleApiTests {
     @DisplayName("A cancelled subscription on a closed channel is released at the next block")
     void cancelAndChannelShutdownReleases() throws Exception {
         startWithBlocks(Map.of(LIVE_PER_CLIENT, ONE));
-        final Subscription live = subscribeHeldLive();
-        live.awaitFirstResponseOrEnd();
+        final Subscription live = holdLive();
         live.cancel();
         channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
         // The cancel may not reach the node (#3825); the send of the next block then fails.
@@ -227,8 +226,7 @@ public class SubscriberThrottleApiTests {
     @DisplayName("A cancelled idle subscription is released without any further block")
     void cancelOnlyReleases() throws Exception {
         startWithBlocks(Map.of(LIVE_PER_CLIENT, ONE));
-        final Subscription live = subscribeHeldLive();
-        live.awaitFirstResponseOrEnd();
+        final Subscription live = holdLive();
         live.cancel();
 
         assertThat(awaitReleased()).containsExactly(0L, 0L);
@@ -251,8 +249,14 @@ public class SubscriberThrottleApiTests {
         }
     }
 
-    private Subscription subscribeHeldLive() {
-        return subscribe(LATEST_BLOCK, UNBOUNDED);
+    /// Opens a live subscription from the latest block with no end, and waits until it streams.
+    /// Every test that holds one relies on its permit, so a held call that ended fails here.
+    private Subscription holdLive() throws InterruptedException {
+        final Subscription held = subscribe(LATEST_BLOCK, UNBOUNDED);
+        assertThat(held.awaitFirstResponseOrEnd())
+                .as("precondition: the held live subscription must be admitted and streaming")
+                .isNull();
+        return held;
     }
 
     private Subscription subscribe(final long start, final long end) {

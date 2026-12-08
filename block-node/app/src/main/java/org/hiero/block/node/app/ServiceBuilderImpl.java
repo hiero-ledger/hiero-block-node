@@ -129,14 +129,22 @@ public class ServiceBuilderImpl implements ServiceBuilder {
     ///
     /// Every registration is logged once, at startup, as throttled ([ThrottleSpec]), exempt
     /// ([ThrottleExempt]), or neither; the last case logs a warning since an admission-control gap
-    /// is more likely an oversight than a deliberate choice.
+    /// is more likely an oversight than a deliberate choice. A [ThrottleSpec] that configures no
+    /// limit at all, because the plugin's own configuration turned throttling off, is logged as such.
     ///
     /// If `service` also implements [ThrottleSpec], registers the resulting
     /// [ThrottledServiceInterface] in place of the raw service.
     @Override
     public void registerGrpcService(@Nullable Integer port, @NonNull ServiceInterface service) {
         if (service instanceof ThrottleSpec spec) {
-            LOGGER.log(INFO, "Registered gRPC service {0}: throttled", service.serviceName());
+            if (configuresAnyLimit(spec)) {
+                LOGGER.log(INFO, "Registered gRPC service {0}: throttled", service.serviceName());
+            } else {
+                LOGGER.log(
+                        INFO,
+                        "Registered gRPC service {0}: not throttled, its throttling is turned off by configuration",
+                        service.serviceName());
+            }
             registerThrottledGrpcService(port, service, spec);
         } else {
             if (service instanceof ThrottleExempt) {
@@ -155,6 +163,14 @@ public class ServiceBuilderImpl implements ServiceBuilder {
                     .computeIfAbsent(resolve(port), k -> PbjRouting.builder())
                     .service(service);
         }
+    }
+
+    /// @return whether `spec` configures any per-client setting, node-wide ceiling or weigher
+    private static boolean configuresAnyLimit(@NonNull final ThrottleSpec spec) {
+        return spec.weigher().isPresent()
+                || spec.defaultPerClientSettings().isPresent()
+                || !spec.perClientSettings().isEmpty()
+                || !spec.globalConcurrencyCeilings().isEmpty();
     }
 
     private void registerThrottledGrpcService(

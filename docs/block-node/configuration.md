@@ -388,7 +388,7 @@ The same four keys as the per-method limits above apply under each prefix, with 
 
 Keep `maxPermitHoldSeconds` at `0` for both: a subscription has no fixed length, so reaping would free the slots of sessions that are still streaming. A subscription releases its permit when its call ends: when it completes, fails, is cancelled, passes its deadline, is closed by `subscriber.idleSessionTimeoutSeconds`, or the node stops. A cancel that never reaches the node (see [#3825](https://github.com/hiero-ledger/hiero-block-node/issues/3825)) keeps the permit until a send fails or the idle session limit closes the session, so keep that limit on; the node logs a warning at startup when it is `0`.
 
-The historical defaults are sized for block node to block node backfill, which opens short historical sessions about once a second per peer, up to two at a time. `subscriber.throttleEnabled=false` turns subscribe admission control off entirely; use it only to rule throttling out while diagnosing a problem.
+The historical defaults are sized for block node to block node backfill, which opens short historical sessions about once a second per peer, up to two at a time. That rate follows from the default `BACKFILL_DELAY_BETWEEN_BATCHES` (1,000 ms). If peers backfill with a much shorter delay, raise `throttle.subscribeHistorical.ratePerSecond` on the block nodes they backfill from: a refused backfill session backs off for up to `BACKFILL_MAX_BACKOFF_MS` (5 minutes by default). `subscriber.throttleEnabled=false` turns subscribe admission control off entirely; use it only to rule throttling out while diagnosing a problem.
 
 #### When a client is rejected
 

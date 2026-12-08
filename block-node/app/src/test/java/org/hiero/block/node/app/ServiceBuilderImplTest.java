@@ -35,15 +35,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.logging.Handler;
 import java.util.logging.Level;
-import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import org.hiero.block.node.app.config.BlockReadBulkheadConfig;
 import org.hiero.block.node.app.config.GlobalThrottleConfig;
 import org.hiero.block.node.app.config.ServerConfig;
 import org.hiero.block.node.app.config.WebServerHttp2Config;
+import org.hiero.block.node.app.fixtures.logging.TestLogHandler;
 import org.hiero.block.node.spi.threading.ThreadPoolManager;
 import org.hiero.block.node.spi.throttle.ContentAwareWeigher;
 import org.hiero.block.node.spi.throttle.MethodWeight;
@@ -461,16 +459,30 @@ class ServiceBuilderImplTest {
     @Test
     @DisplayName("registerGrpcService warns about a service that is neither throttled nor exempt")
     void registerGrpcService_unthrottledService_logsWarning() {
-        final WarningRecordingHandler warnings = new WarningRecordingHandler();
-        final Logger logger = Logger.getLogger(ServiceBuilderImpl.class.getName());
-        logger.addHandler(warnings);
-        try {
-            serviceBuilder.registerGrpcService(CONSUMER_PORT, mock(ServiceInterface.class));
-        } finally {
-            logger.removeHandler(warnings);
-        }
+        final TestLogHandler logHandler = logRegistration(mock(ServiceInterface.class));
 
-        assertEquals(1, warnings.countContaining("NOT throttled"));
+        assertEquals(1, logHandler.countContaining(Level.WARNING, "NOT throttled"));
+    }
+
+    @Test
+    @DisplayName("registerGrpcService logs a ThrottleSpec service that configures no limit as not throttled")
+    void registerGrpcService_throttleSpecWithoutLimits_logsThrottlingOff() {
+        final TestLogHandler logHandler = logRegistration(new TestThrottledService("OffService", Map.of(), Map.of()));
+
+        assertEquals(1, logHandler.countContaining(Level.INFO, "its throttling is turned off by configuration"));
+    }
+
+    /// Registers `service` and returns what [ServiceBuilderImpl] logged while doing it.
+    private TestLogHandler logRegistration(final ServiceInterface service) {
+        final TestLogHandler logHandler = new TestLogHandler();
+        final Logger logger = Logger.getLogger(ServiceBuilderImpl.class.getName());
+        logger.addHandler(logHandler);
+        try {
+            serviceBuilder.registerGrpcService(CONSUMER_PORT, service);
+        } finally {
+            logger.removeHandler(logHandler);
+        }
+        return logHandler;
     }
 
     @Test
@@ -793,31 +805,5 @@ class ServiceBuilderImplTest {
             }
         }
         return count;
-    }
-
-    /** Records the messages of WARNING and more severe log records. */
-    private static final class WarningRecordingHandler extends Handler {
-        private final List<String> messages = new CopyOnWriteArrayList<>();
-
-        @Override
-        public void publish(final LogRecord record) {
-            if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
-                messages.add(record.getMessage());
-            }
-        }
-
-        @Override
-        public void flush() {
-            // Nothing is buffered.
-        }
-
-        @Override
-        public void close() {
-            // Nothing to release.
-        }
-
-        private long countContaining(final String text) {
-            return messages.stream().filter(message -> message.contains(text)).count();
-        }
     }
 }
