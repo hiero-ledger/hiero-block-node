@@ -45,3 +45,7 @@ updates:
       default-days: 5
     schedule:
       interval: weekly
+    ignore:
+      # Held at 0.7.12: newer conventions break -SNAPSHOT publishing on main (#4113).
+      # Remove once hiero-ledger/hiero-gradle-conventions#581 ships in a release (#4188).
+      - dependency-name: "org.hiero.gradle.build"
