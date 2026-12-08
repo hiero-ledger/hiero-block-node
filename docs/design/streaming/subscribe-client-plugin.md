@@ -176,6 +176,12 @@ up older ranges; this plugin owns the live edge.
     is explicitly deferred to a follow-up; the forwarder's internal
     strategy interface is designed so adding it later is a drop-in
     change.*
+- **Failed verification handler** -- a `BlockNotificationHandler` the plugin
+  registers for failed verification notifications. For a failure whose
+  `source` is `SUBSCRIBER` it decrements the active peer's `SourceHealth`,
+  so a peer that keeps serving bad blocks goes into backoff and the runner
+  fails over (see [Security](#security)). Notifications from other sources
+  are ignored.
 - **`SourceHealth` / `PriorityHealthBasedStrategy`** -- reused from
   `backfill`. See Open Question #3 for shared-code location.
 - **`BlockNodeSourceConfig`** (proto) -- reused as-is; peer's `subscribe_port`
@@ -648,6 +654,13 @@ Block Messaging Facility**:
   [#3613](https://github.com/hiero-ledger/hiero-block-node/issues/3613)
   is on the downstream path even though this plugin is oblivious to it.
 
+This plugin also needs a **streaming entry point on
+`BlockStreamSubscribeUnparsedClient`** (`block-node/base/.../client`): a
+per-frame callback, a cancel handle and no overall deadline. The existing
+`getBatchOfBlocks` cannot drive a live tail (see Entities). It must exist
+before `SubscribeSessionRunner` can be implemented, so it is sized as its
+own story.
+
 `BackfillPlugin` will migrate `sendBackfilledBlockNotification` onto the
 Unvalidated Blocks ring as part of #3614. Coordinating this migration
 alongside the Subscribe Client integration is preferred so both producers
@@ -669,6 +682,10 @@ land on the ring at the same version.
 5. Backoff is exponential per peer and resets on successful reconnect.
 6. Config validation: missing peer file fails `init()`; zero-entry peer
    file fails `init()`.
+7. Peer eviction: a failed verification notification with source
+   `SUBSCRIBER` decrements the active peer's `SourceHealth`, and repeated
+   failures put the peer in backoff and trigger failover. A notification
+   from any other source is ignored.
 
 **Integration** (uses the Solo-based harness under
 `tools-and-tests/scripts/solo-e2e-test/`, which deploys multi-BN
