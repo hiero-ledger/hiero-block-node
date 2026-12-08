@@ -90,9 +90,9 @@ class PersistenceAwaiter {
     /// Ends the wait for a tracked block when our copy fails verification.
     ///
     /// @param notification the verification notification
-    void handleVerification(@NonNull final VerificationNotification notification) {
-        // success still waits for persistence; only a failure of our own copy ends the wait
-        if (!notification.success() && notification.source() == BlockSource.CLOUD_STORAGE) {
+    void handleFailedVerification(@NonNull final VerificationNotification notification) {
+        // verification notifications are failures only; only a failure of our own copy ends the wait
+        if (notification.source() == BlockSource.CLOUD_STORAGE) {
             final Pending tracked = pending.get(notification.blockNumber());
             if (tracked != null) {
                 tracked.complete(Outcome.FAILED);

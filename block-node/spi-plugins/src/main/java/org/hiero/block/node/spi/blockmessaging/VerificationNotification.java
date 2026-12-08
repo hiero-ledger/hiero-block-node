@@ -1,31 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.block.node.spi.blockmessaging;
 
-import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.Objects;
 
-/// Simple record for block verification notifications.
+/// Notification that a block failed verification. It is sent on the block notification ring to every block
+/// notification handler and carries no block data. A block that passed verification is sent as a
+/// [VerifiedBlockEvent] on the verified block ring instead.
 ///
-/// @param success     `true` if the block was verified successfully, `false` otherwise
-/// @param failureInfo the failure info; must be `null` if verification is successful and `non-null` otherwise
-/// @param blockNumber the block number this notification is for
-/// @param blockHash   the hash of the block, if verification is successful
-/// @param block       the block, if verification is successful; may also be present on failure for diagnostics
-/// @param source      the source of the message
-public record VerificationNotification(
-        boolean success,
-        FailureInfo failureInfo,
-        long blockNumber,
-        Bytes blockHash,
-        org.hiero.block.internal.BlockUnparsed block,
-        BlockSource source) {
+/// The failure info and the source are always set: a failure without them is a bug, so
+/// construction fails at once and handlers never check for missing values.
+///
+/// The block number is negative only on a very rare occasion: a failure occurred before the
+/// number of the block could be determined. It is then
+/// [org.hiero.block.node.spi.BlockNodePlugin#UNKNOWN_BLOCK_NUMBER] and names no block, so a
+/// handler must not treat it as one.
+///
+/// @param failureInfo the failure info, never `null`
+/// @param blockNumber the block number this notification is for, or
+///     [org.hiero.block.node.spi.BlockNodePlugin#UNKNOWN_BLOCK_NUMBER] in the very rare case that a
+///     failure occurred before the number of the block could be determined
+/// @param source      the source of the block that failed verification, never `null`
+public record VerificationNotification(FailureInfo failureInfo, long blockNumber, BlockSource source) {
+    /// Constructor, fails on any missing value.
     public VerificationNotification {
-        if (success && failureInfo != null) {
-            throw new IllegalArgumentException("Verification is successful, but a failure reason is provided");
-        }
-        if (!success && failureInfo == null) {
-            throw new IllegalArgumentException("Verification failed, but no failure reason is provided");
-        }
+        Objects.requireNonNull(failureInfo, "A verification failure needs its failure info");
+        Objects.requireNonNull(source, "A verification failure needs its source");
     }
 
     /// The type of failure when verification fails.

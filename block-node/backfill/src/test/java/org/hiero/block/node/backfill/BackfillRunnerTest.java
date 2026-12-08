@@ -879,13 +879,10 @@ class BackfillRunnerTest {
             // A released latch is not the same as a persisted block: the gap must not advance.
             long lastSuccessful = runSingleBlockGapWithOutcome(
                     10L,
-                    notification -> messaging.sendBlockVerification(new VerificationNotification(
-                            false,
+                    notification -> messaging.sendFailedBlockVerification(new VerificationNotification(
                             VerificationNotification.FailureInfo.standard(
                                     VerificationNotification.FailureType.MISSING_VERIFICATION_DATA),
                             notification.blockNumber(),
-                            null,
-                            null,
                             BlockSource.BACKFILL)));
 
             // then

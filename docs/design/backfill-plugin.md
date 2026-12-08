@@ -38,8 +38,8 @@ Detect missing gaps in the stored block sequence and autonomously fetch missing 
     verified yet. Backfill sends one with source BACKFILL for every block fetched from a peer.</dd>
 
   <dt>BlockSource</dt>
-  <dd>An Enum added to VerificationNotification and PersistedNotification to indicate the
-    original source of a block. Values: PUBLISHER (from consensus), BACKFILL (from peers).</dd>
+  <dd>An Enum carried on VerifiedBlockEvent, VerificationNotification (verification failures) and
+    PersistedNotification to indicate the original source of a block. Values: PUBLISHER (from consensus), BACKFILL (from peers).</dd>
 
   <dt>Chunk</dt>
   <dd>A contiguous range of blocks fetched in a single operation, bounded by the peer's available range,

@@ -18,6 +18,8 @@ import org.hiero.block.node.spi.blockmessaging.PublisherStatusUpdateNotification
 import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
+import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -50,8 +52,8 @@ class BlockNotificationRingEventTest {
     @DisplayName("Should set and get verification notification correctly")
     void shouldSetAndGetVerificationNotification() {
         final BlockNotificationRingEvent event = new BlockNotificationRingEvent();
-        final VerificationNotification notification =
-                new VerificationNotification(true, null, 1, null, null, BlockSource.PUBLISHER);
+        final VerificationNotification notification = new VerificationNotification(
+                FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), 1, BlockSource.PUBLISHER);
         event.set(notification);
         assertEquals(notification, event.getVerificationNotification());
         assertNull(event.getPersistedNotification(), "Persisted notification should be null");
@@ -151,8 +153,8 @@ class BlockNotificationRingEventTest {
         final BlockNotificationRingEvent event = new BlockNotificationRingEvent();
         final PersistedNotification persistedNotification =
                 new PersistedNotification(2, true, 10, BlockSource.PUBLISHER);
-        final VerificationNotification verificationNotification =
-                new VerificationNotification(true, null, 1, null, null, BlockSource.PUBLISHER);
+        final VerificationNotification verificationNotification = new VerificationNotification(
+                FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), 1, BlockSource.PUBLISHER);
 
         // First set persisted notification
         event.set(persistedNotification);
@@ -172,8 +174,8 @@ class BlockNotificationRingEventTest {
     @DisplayName("Setting persisted notification should clear verification notification")
     void settingPersistedNotificationShouldClearVerificationNotification() {
         final BlockNotificationRingEvent event = new BlockNotificationRingEvent();
-        final VerificationNotification verificationNotification =
-                new VerificationNotification(true, null, 1, null, null, BlockSource.PUBLISHER);
+        final VerificationNotification verificationNotification = new VerificationNotification(
+                FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), 1, BlockSource.PUBLISHER);
         final PersistedNotification persistedNotification =
                 new PersistedNotification(2, true, 10, BlockSource.PUBLISHER);
 
@@ -195,10 +197,10 @@ class BlockNotificationRingEventTest {
     @DisplayName("Should allow reuse with different verification notifications")
     void shouldAllowReuseWithDifferentVerificationNotifications() {
         final BlockNotificationRingEvent event = new BlockNotificationRingEvent();
-        final VerificationNotification notification1 =
-                new VerificationNotification(true, null, 1, null, null, BlockSource.PUBLISHER);
-        final VerificationNotification notification2 =
-                new VerificationNotification(true, null, 1, null, null, BlockSource.PUBLISHER);
+        final VerificationNotification notification1 = new VerificationNotification(
+                FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), 1, BlockSource.PUBLISHER);
+        final VerificationNotification notification2 = new VerificationNotification(
+                FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), 1, BlockSource.PUBLISHER);
 
         event.set(notification1);
         assertEquals(notification1, event.getVerificationNotification());
