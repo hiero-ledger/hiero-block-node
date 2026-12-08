@@ -28,9 +28,11 @@ import java.util.concurrent.atomic.AtomicReference;
 /// (acquiring resources, I/O), since a rejected call never reaches the delegate's `onNext`.
 ///
 /// Classification and the admission checks (see [ClientThrottle]) run together once per call,
-/// before the delegate's `onNext`. A weight class with no per-client entry for the method falls
-/// back to `STANDARD`'s per-client settings and `STANDARD`'s node-wide gate. A weigher that throws
-/// classifies the call [WeightClass#HEAVY].
+/// before the delegate's `onNext`. Every method of the delegate needs a `STANDARD` per-client entry,
+/// since the node-wide gates cover the whole service and the permit reaper works per client.
+/// A weight class with no per-client entry for the method falls back to `STANDARD`'s per-client
+/// settings and `STANDARD`'s node-wide gate. A weigher that throws classifies the call
+/// [WeightClass#HEAVY].
 ///
 /// A rejected call sends `RESOURCE_EXHAUSTED` to the client and then leaves the delegate's inbound
 /// pipeline without any terminal call: PBJ's `Pipelines`-built delegates forward `onComplete`
@@ -45,7 +47,6 @@ public final class WeightedThrottledServiceInterface implements ServiceInterface
     private final ServiceInterface delegate;
     private final ClientKeyExtractor keyExtractor;
     private final ContentAwareWeigher weigher;
-    private final ThrottleMetrics throttleMetrics;
     private final Map<WeightClass, GlobalConcurrencyGate> globalGates;
     private final Map<MethodWeight, ClientThrottle> throttles;
 
@@ -69,7 +70,6 @@ public final class WeightedThrottledServiceInterface implements ServiceInterface
         this.delegate = delegate;
         this.keyExtractor = keyExtractor;
         this.weigher = weigher;
-        this.throttleMetrics = throttleMetrics;
 
         if (!globalConcurrencyCeilings.containsKey(WeightClass.STANDARD)) {
             throw new IllegalArgumentException(
@@ -109,11 +109,13 @@ public final class WeightedThrottledServiceInterface implements ServiceInterface
                             key.weightClass(),
                             clientStateTtl));
         });
+        for (final Method method : delegate.methods()) {
+            methods.add(method.name());
+        }
         if (!methodsWithStandard.containsAll(methods)) {
             methods.removeAll(methodsWithStandard);
             throw new IllegalArgumentException("perClientSettings for " + delegate.serviceName()
-                    + " must include a WeightClass.STANDARD entry for every configured method; missing for "
-                    + methods);
+                    + " must include a WeightClass.STANDARD entry for every method; missing for " + methods);
         }
         this.throttles = Map.copyOf(built);
     }
@@ -160,23 +162,6 @@ public final class WeightedThrottledServiceInterface implements ServiceInterface
         } catch (final RuntimeException e) {
             return WeightClass.HEAVY;
         }
-    }
-
-    /// Admits a call to a method with no per-client settings at all, against only the node-wide
-    /// ceiling of the classified weight class, or `STANDARD`'s if that class has none.
-    @NonNull
-    private AdmissionResult globalOnlyAdmit(@NonNull final String method, @NonNull final WeightClass weightClass) {
-        final WeightClass effective = globalGates.containsKey(weightClass) ? weightClass : WeightClass.STANDARD;
-        final AdmissionResult result =
-                globalGates.get(effective).tryAdmit(delegate.serviceName() + "." + method + " (" + effective + ")");
-        throttleMetrics.recordCall(
-                delegate.serviceName(),
-                method,
-                effective,
-                result.admitted()
-                        ? ThrottleMetrics.Outcome.ADMITTED
-                        : ThrottleMetrics.Outcome.REJECTED_GLOBAL_CONCURRENCY);
-        return result;
     }
 
     /// {@inheritDoc}
@@ -252,9 +237,7 @@ public final class WeightedThrottledServiceInterface implements ServiceInterface
             final ClientThrottle throttle = (weightedThrottle != null)
                     ? weightedThrottle
                     : throttles.get(new MethodWeight(method.name(), WeightClass.STANDARD));
-            final AdmissionResult result = (throttle != null)
-                    ? throttle.tryAdmit(clientKey, System.nanoTime())
-                    : globalOnlyAdmit(method.name(), weightClass);
+            final AdmissionResult result = throttle.tryAdmit(clientKey, System.nanoTime());
             if (!result.admitted()) {
                 rejected = true;
                 replies.onError(new GrpcException(GrpcStatus.RESOURCE_EXHAUSTED, result.rejectionReason()));

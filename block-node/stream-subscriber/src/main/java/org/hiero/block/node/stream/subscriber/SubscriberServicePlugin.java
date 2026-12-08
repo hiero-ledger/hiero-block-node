@@ -7,11 +7,13 @@ import com.hedera.pbj.runtime.grpc.GrpcException;
 import com.hedera.pbj.runtime.grpc.Pipeline;
 import com.hedera.pbj.runtime.grpc.Pipelines;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
+import com.swirlds.config.api.Configuration;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionService;
 import java.util.concurrent.ConcurrentSkipListMap;
@@ -29,10 +31,16 @@ import org.hiero.block.api.SubscribeStreamResponse;
 import org.hiero.block.api.SubscribeStreamResponse.Code;
 import org.hiero.block.internal.SubscribeStreamResponseUnparsed;
 import org.hiero.block.internal.SubscribeStreamResponseUnparsed.Builder;
+import org.hiero.block.node.app.config.GlobalThrottleConfig;
 import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.BlockNodePlugin;
 import org.hiero.block.node.spi.ServiceBuilder;
 import org.hiero.block.node.spi.bulkhead.BlockReadBulkhead;
+import org.hiero.block.node.spi.throttle.ContentAwareWeigher;
+import org.hiero.block.node.spi.throttle.MethodWeight;
+import org.hiero.block.node.spi.throttle.PerClientThrottleSettings;
+import org.hiero.block.node.spi.throttle.ThrottleSpec;
+import org.hiero.block.node.spi.throttle.WeightClass;
 import org.hiero.block.node.stream.subscriber.BlockStreamSubscriberSession.SessionContext;
 import org.hiero.metrics.LongCounter;
 import org.hiero.metrics.LongGauge;
@@ -46,7 +54,7 @@ import org.hiero.metrics.core.MetricRegistry;
  * <p>The plugin registers itself with the service builder during initialization and manages
  * the lifecycle of subscriber connections.
  */
-public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubscribeServiceInterface {
+public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubscribeServiceInterface, ThrottleSpec {
     /** Metric key for the number of open subscriber connections */
     public static final MetricKey<LongGauge> METRIC_SUBSCRIBER_OPEN_CONNECTIONS =
             MetricKey.of("subscriber_open_connections", LongGauge.class).addCategory(METRICS_CATEGORY);
@@ -68,6 +76,12 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
     private BlockReadBulkhead blockReadBulkhead;
     /** A handler for client requests */
     private SubscribeBlockStreamHandler clientHandler;
+    /** Per-client settings per weight class for subscribeBlockStream, computed once in {@link #init}. */
+    private volatile Map<MethodWeight, PerClientThrottleSettings> throttleSettings = Map.of();
+    /** Node-wide ceilings per weight class, computed once in {@link #init}. */
+    private volatile Map<WeightClass, Integer> throttleCeilings = Map.of();
+    /** Classifies subscribe requests as live or historical, created in {@link #init}; null if throttling is off. */
+    private volatile ContentAwareWeigher subscribeWeigher;
 
     /*==================== BlockNodePlugin Methods ====================*/
 
@@ -78,10 +92,43 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
     public void init(@NonNull final BlockNodeContext context, @NonNull final ServiceBuilder serviceBuilder) {
         this.context = requireNonNull(context);
         this.blockReadBulkhead = serviceBuilder.blockReadBulkhead();
+        final SubscriberConfig subscriberConfig = context.configuration().getConfigData(SubscriberConfig.class);
+        if (subscriberConfig.throttleEnabled()) {
+            configureThrottling(subscriberConfig);
+        } else {
+            LOGGER.log(Level.INFO, "Admission control for subscribeBlockStream is off (subscriber.throttleEnabled)");
+        }
         // register us as a service; a null port (the default) shares server.port
-        final Integer port =
-                context.configuration().getConfigData(SubscriberConfig.class).port();
-        serviceBuilder.registerGrpcService(port, this);
+        serviceBuilder.registerGrpcService(subscriberConfig.port(), this);
+    }
+
+    /**
+     * Build the admission settings, ceilings and weigher, before the service is registered, since
+     * registration reads them through {@link ThrottleSpec}.
+     */
+    private void configureThrottling(@NonNull final SubscriberConfig subscriberConfig) {
+        final Configuration configuration = context.configuration();
+        final GlobalThrottleConfig globalThrottleConfig = configuration.getConfigData(GlobalThrottleConfig.class);
+        final String methodName = BlockStreamSubscribeServiceMethod.subscribeBlockStream.name();
+        this.throttleSettings = Map.of(
+                new MethodWeight(methodName, WeightClass.STANDARD),
+                configuration.getConfigData(SubscribeLiveThrottleConfig.class).toSettings(),
+                new MethodWeight(methodName, WeightClass.HEAVY),
+                configuration
+                        .getConfigData(SubscribeHistoricalThrottleConfig.class)
+                        .toSettings());
+        this.throttleCeilings = Map.of(
+                WeightClass.STANDARD, globalThrottleConfig.subscribeLiveMaxConcurrent(),
+                WeightClass.HEAVY, globalThrottleConfig.subscribeHistoricalMaxConcurrent());
+        this.subscribeWeigher = new SubscribeStreamWeigher(
+                context.applicationStateFacility()::availableBlockSet,
+                globalThrottleConfig.historicalThresholdBlocks());
+        if (subscriberConfig.idleSessionTimeoutSeconds() == 0) {
+            LOGGER.log(
+                    Level.WARNING,
+                    "subscriber.idleSessionTimeoutSeconds is 0: a subscriber whose cancel never reaches the node "
+                            + "keeps its admission permit until the connection closes");
+        }
     }
 
     @Override
@@ -133,6 +180,29 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
     public void subscribeBlockStream(
             SubscribeStreamRequest request, Pipeline<? super SubscribeStreamResponse> replies) {
         // This method is not used as wr override the open method directly, but is required by the interface.
+    }
+
+    /*==================== ThrottleSpec Methods ====================*/
+
+    /** {@inheritDoc} */
+    @NonNull
+    @Override
+    public Optional<ContentAwareWeigher> weigher() {
+        return Optional.ofNullable(subscribeWeigher);
+    }
+
+    /** {@inheritDoc} */
+    @NonNull
+    @Override
+    public Map<MethodWeight, PerClientThrottleSettings> weightedPerClientSettings() {
+        return throttleSettings;
+    }
+
+    /** {@inheritDoc} */
+    @NonNull
+    @Override
+    public Map<WeightClass, Integer> weightedGlobalConcurrencyCeilings() {
+        return throttleCeilings;
     }
 
     // Visible for Testing

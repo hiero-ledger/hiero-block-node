@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -71,6 +72,15 @@ public class SubscriberIdleSessionApiTests {
 
     private static final String METRICS_PORT_PROPERTY = "metrics.exporter.openmetrics.http.port";
     private static final String METRICS_PORT = "16007";
+    /**
+     * All subscribers share one client address, and {@link #SUBSCRIBER_COUNT} equals the default live
+     * per-client limit, so these tests raise the subscribe limits they would otherwise run into.
+     */
+    private static final Map<String, String> SUBSCRIBE_THROTTLE_OVERRIDES = Map.of(
+            "throttle.subscribeLive.maxConcurrentPerClient", "100",
+            "throttle.subscribeLive.ratePerSecond", "1000",
+            "throttle.subscribeLive.burstTolerance", "1000");
+
     private static final String OPEN_CONNECTIONS_METRIC = "subscriber_open_connections";
     private static final String METRICS_ENDPOINT = "http://localhost:" + METRICS_PORT + "/metrics";
     private static final int SUBSCRIBER_COUNT = 20;
@@ -101,6 +111,7 @@ public class SubscriberIdleSessionApiTests {
         System.setProperty(REAP_INTERVAL_PROPERTY, REAP_INTERVAL_SECONDS);
         System.setProperty(METRICS_ENABLED_PROPERTY, "true");
         System.setProperty(METRICS_PORT_PROPERTY, METRICS_PORT);
+        SUBSCRIBE_THROTTLE_OVERRIDES.forEach(System::setProperty);
         app = new BlockNodeApp(new ServiceLoaderFunction(), false);
         app.start();
         assertThat(app.blockNodeState()).isEqualTo(State.RUNNING);
@@ -121,6 +132,7 @@ public class SubscriberIdleSessionApiTests {
         System.clearProperty(REAP_INTERVAL_PROPERTY);
         System.clearProperty(METRICS_ENABLED_PROPERTY);
         System.clearProperty(METRICS_PORT_PROPERTY);
+        SUBSCRIBE_THROTTLE_OVERRIDES.keySet().forEach(System::clearProperty);
     }
 
     @Test

@@ -146,7 +146,7 @@ public class ServiceBuilderImpl implements ServiceBuilder {
                         service.serviceName());
             } else {
                 LOGGER.log(
-                        INFO,
+                        WARNING,
                         "Registered gRPC service {0}: NOT throttled, and not marked exempt via ThrottleExempt; "
                                 + "confirm this is intentional",
                         service.serviceName());

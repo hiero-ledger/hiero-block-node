@@ -251,7 +251,11 @@ dead pipeline, the write throws and that exception does reach `onError`, or, if 
 attempted, once the connection's own `idleConnectionTimeoutMinutes` reaper closes the underlying socket. That
 reaper is bounded but slow (a multi-hour window at today's default), and even then is only discovered by the
 plugin on its *next* write attempt, not proactively. A cancelled-but-abandoned subscription on a quiet chain can
-therefore hold its permit well past when the call actually needed it. This does not threaten the node-wide
+therefore hold its permit well past when the call actually needed it. For `subscribeBlockStream` the subscriber's
+idle session limit (`subscriber.idleSessionTimeoutSeconds`, 30 minutes by default) bounds this, and the node warns at
+startup when that limit is off. Helidon also closes a connection whose older stream is reset after a newer one
+opened ([helidon#12771](https://github.com/helidon-io/helidon/issues/12771)), which releases such permits early.
+The upstream fix is tracked in [pbj#977](https://github.com/hashgraph/pbj/issues/977). This does not threaten the node-wide
 concurrency ceiling's correctness, since the accounted total never exceeds the configured value, but it can
 reduce real available capacity for legitimate clients while a phantom permit is held. Tracked as a general
 streaming-resource-lifecycle follow-up in
@@ -279,6 +283,40 @@ inbound pipeline, unconditionally, before admission is known. Classification and
 together in the wrapping pipeline's `onNext`, before the delegate's `onNext` is called. The outcome matches the
 unweighted case (a rejected call's business logic never runs, nothing is charged twice); only the point where that
 decision happens moves, from `open()` to `onNext`.
+
+**Classifying `subscribeBlockStream`.** The weigher reads `start_block_number` and `end_block_number` straight off
+the wire; like the parse, the last value of each wins, and an absent field is 0. It reads the available blocks once
+per call, and only when the class depends on them:
+
+| Request (start, end)                       | Class                                                 |
+|:-------------------------------------------|:------------------------------------------------------|
+| (-1, -1), live                             | live, without reading the available blocks            |
+| other negative values, or 0 <= end < start | live: the session rejects it as invalid, with no read |
+| (-1, N), from the first available block    | by the distance of the first available block          |
+| (S, -1) or (S, E)                          | by the distance of S; a future S is live              |
+| empty request, read as (0, 0)              | by the distance of block 0                            |
+| nothing stored yet                         | live                                                  |
+| unreadable bytes                           | historical                                            |
+
+**Two subscribe ceilings, not one shared budget.** Live and historical subscriptions each have a node-wide ceiling
+(`subscribeLiveMaxConcurrent`, `subscribeHistoricalMaxConcurrent`), like `getBlock`. Ceilings never pool across
+weight classes, so a burst of historical catch-up cannot take the slots Mirror Node's live session needs. There is no
+peer exemption: the historical defaults are sized for block node to block node backfill (short sessions, about one a
+second per peer, up to two at a time). One shared subscribe budget across both classes would need a hierarchical
+gate, and is not planned.
+
+**When a subscription releases its permit.** Subscriptions use `maxPermitHoldSeconds = 0`: they have no fixed
+length, so reaping would free the slots of live sessions. The permit is released when the call ends:
+
+| The call ends by                                                | Release                                                                                                              |
+|:----------------------------------------------------------------|:---------------------------------------------------------------------------------------------------------------------|
+| normal completion, or an invalid request                        | the session completes the response                                                                                   |
+| a failed send                                                   | PBJ fails the response                                                                                               |
+| the client's deadline                                           | PBJ fails the call; the session ends too ([#4196](https://github.com/hiero-ledger/hiero-block-node/issues/4196))     |
+| a client cancel or reset that reaches the node                  | PBJ completes the call; the session ends too ([#4196](https://github.com/hiero-ledger/hiero-block-node/issues/4196)) |
+| the idle session limit (`subscriber.idleSessionTimeoutSeconds`) | the session closes with `SUCCESS`                                                                                    |
+| the node stopping                                               | every session closes with `SUCCESS`                                                                                  |
+| a cancel that never reaches the node                            | late: see the known gap above                                                                                        |
 
 **An unconfigured heavier weight class falls back to `STANDARD`'s own ceiling, including its global gate.** A
 weighted method must configure a `STANDARD` entry for every weight class it wants its own ceiling for; if the
@@ -351,12 +389,13 @@ already used for that plugin's other configuration — **one entry per method it
 for the whole service. A service with several methods can configure each of them with independent numbers, configure
 only some of them, or configure none at all.
 
-A method with no entry (and no [`defaultPerClientSettings`](#extensibility) override — see below) gets **no
-per-client gate at all**: nothing tracks that specific client's rate or concurrency for it. It is still subject to
-the node-wide concurrency ceiling for its weight class, which is mandatory and always shared — see
-["Client-state bookkeeping"](#client-state-bookkeeping). This is a deliberate opt-in model: an operator decides
-which methods are worth individually tracking per client, rather than every method on a service being forced into
-the same bucket by construction.
+A method with no entry (and no [`defaultPerClientSettings`](#extensibility) override — see below) is **not
+throttled**: it has no per-client gate and no node-wide ceiling. The reverse is not allowed: a method with a
+node-wide ceiling must also have per-client settings, and registration fails otherwise. The permit reaper works per
+client, so a permit taken against a ceiling alone could never be reaped. A weighted service's ceilings cover the whole
+service, so every one of its methods needs per-client settings. This is a deliberate opt-in model: an operator
+decides which methods are worth throttling, rather than every method on a service being forced into the same bucket
+by construction.
 
 A method's node-wide concurrency ceiling is different from its per-client settings: it represents an allocation of
 one shared, node-wide capacity budget (connections, heap, disk I/O), which is inherently a node-level view rather
@@ -504,12 +543,12 @@ sequenceDiagram
     participant P as Plugin Service
 
     C->>D: open(method, options, responses)
-    D->>D: global concurrency check (always runs)
-    alt method has PerClientThrottleSettings configured
+    alt method not configured
+        Note over D: not throttled, no check runs
+    else method has PerClientThrottleSettings and a ceiling
+        D->>D: global concurrency check
         D->>D: per-client concurrency check
         D->>D: GCRA rate check
-    else method not configured
-        Note over D: no per-client gate exists — only the global check above applies
     end
     alt any check rejects
         D-->>C: RESOURCE_EXHAUSTED
@@ -600,7 +639,7 @@ rather than sharing one — e.g. `getBlock` has independent live and historical 
 tier's tuning, including how much stricter the historical policy is, stays fully independent. The same independence
 applies across methods on one service: `BlockNodeService` configures `serverStatus` and `serverStatusDetail`
 separately, each with its own triple, even though both currently use the same numbers. A method with no triple at
-all simply has no per-client gate — see ["Configuration ownership"](#configuration-ownership).
+all is not throttled — see ["Configuration ownership"](#configuration-ownership).
 
 A single shared, node-level configuration record holds one node-wide concurrency ceiling per `(service, weight
 class)` — e.g. `serverStatus` and `serverStatusDetail` share one ceiling for `BlockNodeService`, even though each

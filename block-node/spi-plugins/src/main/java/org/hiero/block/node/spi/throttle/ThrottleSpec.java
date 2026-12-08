@@ -15,8 +15,8 @@ import java.util.Optional;
 public interface ThrottleSpec {
     /// This service's per-client rate/concurrency settings, one entry per method this service
     /// wants gated individually, keyed by method name (e.g. `"serverStatus"`). A method with no
-    /// entry here, and no [#defaultPerClientSettings], gets only its [#globalConcurrencyCeilings]
-    /// entry, if any, and no per-client gate.
+    /// entry here, and no [#defaultPerClientSettings], is not throttled, and must then have no
+    /// [#globalConcurrencyCeilings] entry either.
     ///
     /// @return the per-method settings map; may be empty
     @NonNull
@@ -37,9 +37,9 @@ public interface ThrottleSpec {
     /// This service's node-wide concurrency ceilings, keyed by method name, read from the
     /// centrally-owned node-level config (`GlobalThrottleConfig` in the `app` module) rather than
     /// chosen by the plugin. Each method has its own ceiling. Every method with a per-client gate
-    /// (explicit or via [#defaultPerClientSettings]) must have an entry; a method with an entry
-    /// but no per-client gate is limited by its ceiling alone. A method in neither is not
-    /// throttled.
+    /// (explicit or via [#defaultPerClientSettings]) must have an entry, and every entry needs a
+    /// per-client gate: the permit reaper works per client, so a ceiling-only permit could never
+    /// be reaped. Registration fails otherwise. A method in neither is not throttled.
     ///
     /// @return the node-wide concurrency ceiling per method name
     @NonNull
@@ -59,8 +59,8 @@ public interface ThrottleSpec {
     }
 
     /// Per-client settings for a weighted service, one entry per `(method, weight class)`. Every
-    /// configured method must include a [WeightClass#STANDARD] entry, which is also the fallback
-    /// for any weight class with no entry of its own. Only used when [#weigher] is present.
+    /// method of the service must include a [WeightClass#STANDARD] entry, which is also the
+    /// fallback for any weight class with no entry of its own. Only used when [#weigher] is present.
     ///
     /// @return the per-`(method, weight class)` settings; may be empty
     @NonNull

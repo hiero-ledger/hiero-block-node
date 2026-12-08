@@ -7,7 +7,8 @@ import com.swirlds.config.api.validation.annotation.Min;
 import org.hiero.block.node.base.Loggable;
 
 /// Node-wide concurrency ceilings for throttled gRPC methods, one field per method (per weight class
-/// for `getBlock`), plus the shared live/historical threshold and mechanism-wide client-state tuning.
+/// for `getBlock` and `subscribeBlockStream`), plus the shared live/historical threshold and
+/// mechanism-wide client-state tuning.
 ///
 /// These ceilings allocate the node's total shared capacity across every throttled API, a
 /// node-level view no single plugin can reason about on its own, unlike per-client rate and
@@ -25,6 +26,10 @@ import org.hiero.block.node.base.Loggable;
 /// @param getBlockHistoricalMaxConcurrent maximum concurrent in-flight `getBlock` calls for a
 ///     historical/archived block, across all clients; keep it below the shared block-read
 ///     bulkhead's permit count so historical reads cannot take every permit
+/// @param subscribeLiveMaxConcurrent maximum concurrent open `subscribeBlockStream` calls that
+///     start live or at a recent block, across all clients
+/// @param subscribeHistoricalMaxConcurrent maximum concurrent open `subscribeBlockStream` calls
+///     that start at a historical block, across all clients
 /// @param historicalThresholdBlocks a request is historical if it targets a block more than this
 ///     many blocks behind the current maximum available block; shared by every method that
 ///     classifies requests as live or historical, so they agree on what counts as historical
@@ -50,6 +55,12 @@ public record GlobalThrottleConfig(
 
         @Loggable @ConfigProperty(defaultValue = "30") @Min(1)
         int getBlockHistoricalMaxConcurrent,
+
+        @Loggable @ConfigProperty(defaultValue = "200") @Min(1)
+        int subscribeLiveMaxConcurrent,
+
+        @Loggable @ConfigProperty(defaultValue = "50") @Min(1)
+        int subscribeHistoricalMaxConcurrent,
 
         @Loggable @ConfigProperty(defaultValue = "96000") @Min(0)
         long historicalThresholdBlocks,

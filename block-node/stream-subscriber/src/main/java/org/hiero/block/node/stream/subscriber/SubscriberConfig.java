@@ -48,6 +48,10 @@ import org.hiero.block.node.base.Loggable;
  *     sessions while no blocks arrive (network quiescence, freeze or publisher outage), so the
  *     default is long enough that this costs one reconnect per subscriber every 30 minutes.
  *     {@code 0} disables the limit.
+ * @param throttleEnabled Whether {@code subscribeBlockStream} calls go through admission control
+ *     ({@code throttle.subscribeLive.*}, {@code throttle.subscribeHistorical.*} and the
+ *     {@code throttle.global.subscribe*MaxConcurrent} ceilings). {@code false} admits every call,
+ *     as before throttling; use it only to rule throttling out while diagnosing a problem.
  */
 // spotless:off - long annotations on record components must stay on one line
 @ConfigData("subscriber")
@@ -60,7 +64,8 @@ public record SubscriberConfig(
         @Loggable @ConfigProperty(defaultValue = "131_072_000") @Min(1_048_576) @Max(1_610_612_736) int maxProtobufMessageSizeBytes,
         @Loggable @ConfigProperty(defaultValue = ConfigProperty.NULL_DEFAULT_VALUE) Integer port,
         @Loggable @ConfigProperty(defaultValue = "5") @Min(1) long completedSessionReapIntervalSeconds,
-        @Loggable @ConfigProperty(defaultValue = "1800") @Min(0) long idleSessionTimeoutSeconds) {
+        @Loggable @ConfigProperty(defaultValue = "1800") @Min(0) long idleSessionTimeoutSeconds,
+        @Loggable @ConfigProperty(defaultValue = "true") boolean throttleEnabled) {
     /** Default for {@code maxProtobufMessageSizeBytes}; must match the {@code @ConfigProperty(defaultValue = ...)} literal above. */
     public static final int DEFAULT_MAX_PROTOBUF_MESSAGE_SIZE_BYTES = 131_072_000;
 }

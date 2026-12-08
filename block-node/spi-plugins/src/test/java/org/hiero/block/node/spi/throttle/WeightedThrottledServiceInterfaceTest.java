@@ -235,13 +235,9 @@ class WeightedThrottledServiceInterfaceTest {
     }
 
     @Test
-    @DisplayName("A method with no per-client settings is limited by the node-wide ceiling alone")
-    void globalOnlyMethod() {
-        final WeightedThrottledServiceInterface service = weighted(Map.of(), Map.of(WeightClass.STANDARD, 1));
-        call(service, "10.0.0.1", LIVE, new CapturingPipeline());
-        final CapturingPipeline other = new CapturingPipeline();
-        call(service, "10.0.0.2", LIVE, other);
-        assertEquals(1, other.errors.size());
+    @DisplayName("Construction fails for a method with no per-client settings, whose permits could never be reaped")
+    void methodWithoutPerClientSettingsFailsConstruction() {
+        assertThrows(IllegalArgumentException.class, () -> weighted(Map.of(), Map.of(WeightClass.STANDARD, 1)));
     }
 
     @Test

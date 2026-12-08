@@ -22,8 +22,10 @@ import java.util.Optional;
 /// Each of `delegate`'s methods is gated independently. A method with per-client settings (named
 /// in `perClientSettings`, or covered by `defaultPerClientSettings`) gets its own [ClientThrottle]
 /// with its own rate bucket, concurrency ceiling, and client-state table. Each method with a
-/// node-wide ceiling gets its own [GlobalConcurrencyGate]. A method with a ceiling but no
-/// per-client settings is limited by that ceiling alone; a method with neither is not throttled.
+/// node-wide ceiling gets its own [GlobalConcurrencyGate]. Every method with per-client settings
+/// needs a ceiling, and every method with a ceiling needs per-client settings: the permit reaper
+/// works per client, so a ceiling-only permit could never be reaped. Construction fails otherwise.
+/// A method with neither is not throttled.
 ///
 /// The concurrency permit is released via the *outgoing* `responses` pipeline passed into
 /// `open()`, not the pipeline `open()` returns: for a server-streaming call the returned pipeline
@@ -37,7 +39,6 @@ import java.util.Optional;
 public final class ThrottledServiceInterface implements ServiceInterface, StaleClientSweepable {
     private final ServiceInterface delegate;
     private final ClientKeyExtractor keyExtractor;
-    private final ThrottleMetrics throttleMetrics;
     private final Map<String, GlobalConcurrencyGate> globalGates;
     private final Map<String, ClientThrottle> perMethodThrottles;
 
@@ -63,7 +64,6 @@ public final class ThrottledServiceInterface implements ServiceInterface, StaleC
             @NonNull final Duration clientStateTtl) {
         this.delegate = delegate;
         this.keyExtractor = keyExtractor;
-        this.throttleMetrics = throttleMetrics;
 
         final Map<String, GlobalConcurrencyGate> gates = new HashMap<>();
         globalConcurrencyCeilings.forEach((method, ceiling) -> {
@@ -104,6 +104,12 @@ public final class ThrottledServiceInterface implements ServiceInterface, StaleC
             }
         });
         this.perMethodThrottles = Map.copyOf(throttles);
+        for (final String method : globalGates.keySet()) {
+            if (!perMethodThrottles.containsKey(method)) {
+                throw new IllegalArgumentException("Node-wide concurrency ceiling configured for "
+                        + delegate.serviceName() + "." + method + " without per-client settings");
+            }
+        }
     }
 
     /// @return the ceiling gate for `method`, failing fast at construction if a per-client gate was
@@ -143,13 +149,10 @@ public final class ThrottledServiceInterface implements ServiceInterface, StaleC
             @NonNull final RequestOptions options,
             @NonNull final Pipeline<? super Bytes> replies) {
         final ClientThrottle configured = perMethodThrottles.get(method.name());
-        final GlobalConcurrencyGate gate = globalGates.get(method.name());
-        if (configured == null && gate == null) {
+        if (configured == null) {
             return delegate.open(method, options, replies);
         }
-        final AdmissionResult result = (configured != null)
-                ? configured.tryAdmit(keyExtractor.extractKey(options), System.nanoTime())
-                : globalOnlyAdmit(gate, method.name());
+        final AdmissionResult result = configured.tryAdmit(keyExtractor.extractKey(options), System.nanoTime());
         if (!result.admitted()) {
             replies.onError(new GrpcException(GrpcStatus.RESOURCE_EXHAUSTED, result.rejectionReason()));
             return Pipelines.noop();
@@ -163,20 +166,6 @@ public final class ThrottledServiceInterface implements ServiceInterface, StaleC
             result.releasePermit().run();
             throw e;
         }
-    }
-
-    /// Admits a call to a method with no per-client gate configured, see
-    /// [ThrottleSpec#perClientSettings]. Only the method's node-wide concurrency ceiling applies.
-    @NonNull
-    private AdmissionResult globalOnlyAdmit(@NonNull final GlobalConcurrencyGate gate, @NonNull final String method) {
-        final AdmissionResult result = gate.tryAdmit(delegate.serviceName() + "." + method);
-        throttleMetrics.recordCall(
-                delegate.serviceName(),
-                method,
-                result.admitted()
-                        ? ThrottleMetrics.Outcome.ADMITTED
-                        : ThrottleMetrics.Outcome.REJECTED_GLOBAL_CONCURRENCY);
-        return result;
     }
 
     /// {@inheritDoc}

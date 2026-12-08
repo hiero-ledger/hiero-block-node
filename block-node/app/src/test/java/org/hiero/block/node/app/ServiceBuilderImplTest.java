@@ -35,6 +35,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.hiero.block.node.app.config.BlockReadBulkheadConfig;
 import org.hiero.block.node.app.config.GlobalThrottleConfig;
 import org.hiero.block.node.app.config.ServerConfig;
@@ -73,7 +78,7 @@ class ServiceBuilderImplTest {
         final SocketOptions socketOptions = SocketOptions.builder().build();
         ServerConfig testConfig = new ServerConfig(0, 0, 0, PUBLISHER_PORT, 0, 0, 0, 0, false, 0, 0);
         final GlobalThrottleConfig globalThrottleConfig =
-                new GlobalThrottleConfig(1000, 1000, 500, 500, 200, 30, 96_000L, 30, 5);
+                new GlobalThrottleConfig(1000, 1000, 500, 500, 200, 30, 200, 50, 96_000L, 30, 5);
         final BlockReadBulkheadConfig blockReadBulkheadConfig = new BlockReadBulkheadConfig(50);
         final MetricRegistry metricRegistry = MetricRegistry.builder().build();
         final ThreadPoolManager threadPoolManager = mock(ThreadPoolManager.class);
@@ -187,7 +192,7 @@ class ServiceBuilderImplTest {
                 new ServerConfig(0, 0, 0, PUBLISHER_PORT, 0, 0, 0, 0, false, 0, 0),
                 Http2Config.builder().build(),
                 SocketOptions.builder().build(),
-                new GlobalThrottleConfig(1000, 1000, 500, 500, 200, 30, 96_000L, 30, 5),
+                new GlobalThrottleConfig(1000, 1000, 500, 500, 200, 30, 200, 50, 96_000L, 30, 5),
                 new BlockReadBulkheadConfig(50),
                 MetricRegistry.builder().build(),
                 threadPoolManager);
@@ -451,6 +456,21 @@ class ServiceBuilderImplTest {
         serviceBuilder.registerHttpService(path, CONSUMER_PORT, emptyServices);
 
         verify(spyBuilder).register(eq(path), eq(emptyServices));
+    }
+
+    @Test
+    @DisplayName("registerGrpcService warns about a service that is neither throttled nor exempt")
+    void registerGrpcService_unthrottledService_logsWarning() {
+        final WarningRecordingHandler warnings = new WarningRecordingHandler();
+        final Logger logger = Logger.getLogger(ServiceBuilderImpl.class.getName());
+        logger.addHandler(warnings);
+        try {
+            serviceBuilder.registerGrpcService(CONSUMER_PORT, mock(ServiceInterface.class));
+        } finally {
+            logger.removeHandler(warnings);
+        }
+
+        assertEquals(1, warnings.countContaining("NOT throttled"));
     }
 
     @Test
@@ -752,7 +772,7 @@ class ServiceBuilderImplTest {
         final ServerConfig serverConfig =
                 new ServerConfig(1_048_576, 32_768, 32_768, PUBLISHER_PORT, 0, 1_000, 1, 1, true, 1_024, 32);
         final GlobalThrottleConfig globalThrottleConfig =
-                new GlobalThrottleConfig(1000, 1000, 500, 500, 200, 30, 96_000L, 30, 5);
+                new GlobalThrottleConfig(1000, 1000, 500, 500, 200, 30, 200, 50, 96_000L, 30, 5);
         final BlockReadBulkheadConfig blockReadBulkheadConfig = new BlockReadBulkheadConfig(50);
         final MetricRegistry metricRegistry = MetricRegistry.builder().build();
         return new ServiceBuilderImpl(
@@ -773,5 +793,31 @@ class ServiceBuilderImplTest {
             }
         }
         return count;
+    }
+
+    /** Records the messages of WARNING and more severe log records. */
+    private static final class WarningRecordingHandler extends Handler {
+        private final List<String> messages = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void publish(final LogRecord record) {
+            if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
+                messages.add(record.getMessage());
+            }
+        }
+
+        @Override
+        public void flush() {
+            // Nothing is buffered.
+        }
+
+        @Override
+        public void close() {
+            // Nothing to release.
+        }
+
+        private long countContaining(final String text) {
+            return messages.stream().filter(message -> message.contains(text)).count();
+        }
     }
 }
