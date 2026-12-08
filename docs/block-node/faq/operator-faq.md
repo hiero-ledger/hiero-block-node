@@ -561,22 +561,22 @@ egress costs. This is one of the reasons the team advises operators to co-locate
 The `block-node-server` Helm chart creates the following resources in the target namespace.
 Resource names are based on the Helm release name (default: `block-node-server`):
 
-|               Kind               |                          Purpose                          |
-|----------------------------------|-----------------------------------------------------------|
-| `StatefulSet`                    | Runs the Block Node pod with stable network identity      |
-| `Service` (ClusterIP)            | Internal cluster endpoint on port 40840                   |
-| `Service` (LoadBalancer)         | External endpoint (if `service.type: LoadBalancer`)       |
-| `ServiceAccount`                 | Pod identity for RBAC                                     |
-| `ConfigMap` (config)             | Environment variables injected into the pod               |
-| `ConfigMap` (logging)            | Java logging configuration                                |
-| `ConfigMap` (sources)            | `block-node-sources.json` for backfill and roster queries |
-| `Secret`                         | Credentials (e.g. S3 keys)                                |
-| `ServiceMonitor`                 | Prometheus scrape configuration (port 16007)              |
-| `Ingress`                        | TLS termination (if `ingress.enabled: true`)              |
-| `ConfigMap` (Grafana dashboard)  | Pre-built Grafana dashboard (if monitoring enabled)       |
-| `ConfigMap` (Grafana datasource) | Grafana datasource pointing at the metrics endpoint       |
+|               Kind               |                                            Purpose                                            |
+|----------------------------------|-----------------------------------------------------------------------------------------------|
+| `StatefulSet`                    | Runs the Block Node pod with stable network identity                                          |
+| `Service` (ClusterIP)            | Internal cluster endpoint on port 40840                                                       |
+| `Service` (LoadBalancer)         | External endpoint (if `service.type: LoadBalancer`)                                           |
+| `ServiceAccount`                 | Pod identity for RBAC                                                                         |
+| `ConfigMap` (config)             | Environment variables injected into the pod                                                   |
+| `ConfigMap` (logging)            | Java logging configuration                                                                    |
+| `ConfigMap` (sources)            | `block-node-sources.json` for backfill and roster queries                                     |
+| `Secret`                         | Credentials (e.g. S3 keys)                                                                    |
+| `ServiceMonitor`                 | Prometheus scrape configuration for port 16007 (if the monitoring stack is enabled)           |
+| `Ingress`                        | TLS termination (if `ingress.enabled: true`)                                                  |
+| `ConfigMap` (Grafana dashboard)  | One per pre-built Grafana dashboard (if the monitoring stack is enabled)                      |
+| `ConfigMap` (Grafana datasource) | Grafana data sources for the stack's Prometheus and Loki (if the monitoring stack is enabled) |
 
-> See `charts/block-node-server/templates/` in the repository for the full template set.
+> See `charts/block-node-server/templates/` in the repository for the full template set. The monitoring stack is off by default; see [Monitoring with the Block Node Grafana Dashboards](../operations/monitoring-with-grafana-dashboards.md).
 
 ---
 
