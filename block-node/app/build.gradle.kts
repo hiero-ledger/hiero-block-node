@@ -138,6 +138,7 @@ dependencies {
 
     // Extended functionality
     blockNodePlugins(project(":backfill"))
+    blockNodePlugins(project(":real-time-block-subscribe-plugin"))
 }
 
 val catalogPluginPaths: List<String> =
@@ -236,6 +237,7 @@ testModuleInfo {
     runtimeOnly("org.hiero.block.node.cloud.storage.expanded")
     runtimeOnly("org.hiero.block.node.health")
     runtimeOnly("org.hiero.block.node.messaging")
+    runtimeOnly("org.hiero.block.node.realtimeblocksubscribe")
     runtimeOnly("org.hiero.block.node.roster.bootstrap.rsa")
     runtimeOnly("org.hiero.block.node.roster.bootstrap.tss")
     runtimeOnly("org.hiero.block.node.server.status")
