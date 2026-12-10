@@ -13,7 +13,7 @@ dependencies.constraints {
     val protobufVersion = "4.35.1"
     val hederaVersion = "0.80.0-alpha.4"
     val eclipseCollectionsVersion = "13.0.0"
-    val mockitoVersion = "5.24.0"
+    val mockitoVersion = "5.25.0"
     val testContainersVersion = "1.21.4"
     val buckyVersion = "0.1.0"
     val s3MockVersion = "4.11.0"
