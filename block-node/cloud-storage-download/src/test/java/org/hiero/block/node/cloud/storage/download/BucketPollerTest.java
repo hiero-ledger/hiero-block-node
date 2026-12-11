@@ -28,9 +28,7 @@ import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,14 +76,13 @@ class BucketPollerTest {
 
     private final S3Client s3Client = mock(S3Client.class);
     private final TestBlockMessagingFacility messaging = new TestBlockMessagingFacility();
-    private final PersistenceAwaiter awaiter = new PersistenceAwaiter();
     private final ExecutorService downloader = Executors.newVirtualThreadPerTaskExecutor();
     private final MetricsHolder metrics =
             MetricsHolder.createMetrics(MetricRegistry.builder().build());
     private final Persistence persistence = new Persistence();
     private RecordingPoller recordingPoller;
 
-    /// The download deadline of the next [#pullingPoller(int, long)].
+    /// The download deadline of the next [#pullingPoller(int, int, long)].
     private long downloadDeadlineMs = 60_000L;
 
     /// The consensus timestamp in the header of the blocks put in the bucket; none when `null`.
@@ -96,9 +93,8 @@ class BucketPollerTest {
         // no block is in the bucket unless a test lists it
         when(s3Client.listObjectsPage(anyString(), any(), any(), anyInt()))
                 .thenReturn(new S3Client.ListPage(List.of(), null));
-        messaging.registerBlockNotificationHandler(new AwaiterForwarder(), false, "awaiter");
         messaging.registerUnvalidatedBlockHandler(persistence, false, "persistence");
-        recordingPoller = new RecordingPoller(config(10, 90_000L), s3Client, messaging, awaiter, downloader, metrics);
+        recordingPoller = new RecordingPoller(config(10, 50, 3_600_000L), s3Client, messaging, downloader, metrics);
     }
 
     @AfterEach
@@ -106,7 +102,8 @@ class BucketPollerTest {
         downloader.shutdownNow();
     }
 
-    private static CloudStorageDownloadConfig config(final int downloadWindow, final long persistWaitTimeoutMs) {
+    private static CloudStorageDownloadConfig config(
+            final int downloadWindow, final int maxBlocksInFlight, final long pollIntervalMs) {
         return new CloudStorageDownloadConfig(
                 "http://localhost:9000",
                 "us-east-1",
@@ -114,20 +111,25 @@ class BucketPollerTest {
                 "access",
                 "secret",
                 PREFIX,
-                3_600_000L,
+                pollIntervalMs,
                 THRESHOLD,
                 downloadWindow,
-                persistWaitTimeoutMs,
+                maxBlocksInFlight,
                 10_000L);
     }
 
-    /// A poller that really pulls, answered by [#persistence].
-    private BucketPoller pullingPoller(final int downloadWindow, final long persistWaitTimeoutMs) {
+    /// A poller that really pulls, with no bound on the blocks in flight to speak of.
+    private BucketPoller pullingPoller(final int downloadWindow) {
+        return pullingPoller(downloadWindow, 50, 3_600_000L);
+    }
+
+    /// A poller that really pulls, its submissions recorded by [#persistence].
+    private BucketPoller pullingPoller(
+            final int downloadWindow, final int maxBlocksInFlight, final long pollIntervalMs) {
         final BucketPoller poller = new BucketPoller(
-                config(downloadWindow, persistWaitTimeoutMs),
+                config(downloadWindow, maxBlocksInFlight, pollIntervalMs),
                 s3Client,
                 messaging,
-                awaiter,
                 downloader,
                 metrics,
                 downloadDeadlineMs);
@@ -177,7 +179,7 @@ class BucketPollerTest {
     }
 
     private void assertCounts(final long pulled, final long alreadyStored) {
-        assertThat(metrics.blocksPulled().get()).as("pulled").isEqualTo(pulled);
+        assertThat(metrics.blocksSubmitted().get()).as("submitted").isEqualTo(pulled);
         assertThat(metrics.blocksAlreadyStored().get()).as("already stored").isEqualTo(alreadyStored);
     }
 
@@ -316,7 +318,7 @@ class BucketPollerTest {
     @Test
     @DisplayName("Behind by the threshold: the range is submitted in order, only from the source node's folder")
     void pullsRangeInOrderFromSourceNode() throws Exception {
-        final BucketPoller poller = pullingPoller(3, 90_000L);
+        final BucketPoller poller = pullingPoller(3);
         poller.handleTssDataUpdate(roster(3L, 4L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(4L, 4 + THRESHOLD);
@@ -325,15 +327,28 @@ class BucketPollerTest {
         assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
         assertCounts(THRESHOLD, 0);
         verify(s3Client, never()).openObjectStream(matches("blocks/3/.*\\.blk\\.zstd"));
-        // the completed pull probes again at once, from the end of the range
+        // the completed pull probes again at once, from the last submitted block
         verifyProbed(4L, 4 + 2 * THRESHOLD);
+    }
+
+    @Test
+    @DisplayName("The whole range is submitted without any persisted notification, and the poll returns")
+    void submitsWholeRangeWithoutWaiting() throws Exception {
+        final BucketPoller poller = pullingPoller(10);
+        poller.handleTssDataUpdate(roster(3L));
+        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+        probeFinds(3L, 4 + THRESHOLD);
+        blocksPresent(3L, 5, 4 + THRESHOLD);
+        assertTimeoutPreemptively(Duration.ofSeconds(10), poller::poll);
+        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+        assertCounts(THRESHOLD, 0);
     }
 
     @Test
     @DisplayName(
             "A completed pull probes again at once and does not repeat its range before the stored blocks catch up")
     void completedPullProbesAgainWithoutRepeating() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L));
         probeFinds(3L, THRESHOLD - 1);
         probeFinds(3L, 2 * THRESHOLD - 1);
@@ -344,9 +359,84 @@ class BucketPollerTest {
     }
 
     @Test
+    @DisplayName("The next poll does not submit the blocks already submitted, and probes after the last of them")
+    void nextPollDoesNotResubmit() throws Exception {
+        final BucketPoller poller = pullingPoller(10);
+        poller.handleTssDataUpdate(roster(3L));
+        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+        probeFinds(3L, 4 + THRESHOLD);
+        blocksPresent(3L, 5, 4 + THRESHOLD);
+        poller.poll();
+        poller.poll();
+        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+        assertCounts(THRESHOLD, 0);
+        // each poll probed after the last submitted block, not after the last stored one
+        verify(s3Client, times(2)).listObjectsPage(BlockKeys.blockKey(PREFIX, 3L, 4 + 2 * THRESHOLD), null, null, 1);
+    }
+
+    @Test
+    @DisplayName("A pull ends once the blocks in flight reach the bound")
+    void inFlightBoundEndsThePull() throws Exception {
+        final BucketPoller poller = pullingPoller(10, 3, 3_600_000L);
+        poller.handleTssDataUpdate(roster(3L));
+        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+        probeFinds(3L, 4 + THRESHOLD);
+        blocksPresent(3L, 5, 4 + THRESHOLD);
+        poller.poll();
+        assertThat(persistence.submitted).containsExactly(5L, 6L, 7L);
+        assertCounts(3, 0);
+        // nothing is stored yet, so the next poll submits nothing either
+        probeFinds(3L, 7 + THRESHOLD);
+        blocksPresent(3L, 8, 7 + THRESHOLD);
+        poller.poll();
+        assertThat(persistence.submitted).containsExactly(5L, 6L, 7L);
+        assertCounts(3, 0);
+    }
+
+    @Test
+    @DisplayName("A stored blocks update releases the blocks in flight and the next pull goes on after the last one")
+    void storedBlocksUpdateReleasesInFlight() throws Exception {
+        final BucketPoller poller = pullingPoller(10, 3, 3_600_000L);
+        poller.handleTssDataUpdate(roster(3L));
+        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+        probeFinds(3L, 4 + THRESHOLD);
+        blocksPresent(3L, 5, 4 + THRESHOLD);
+        poller.poll();
+        assertThat(persistence.submitted).containsExactly(5L, 6L, 7L);
+        poller.handleStoredBlocksUpdate(stored(range(0, 6)));
+        probeFinds(3L, 7 + THRESHOLD);
+        blocksPresent(3L, 8, 7 + THRESHOLD);
+        poller.poll();
+        // blocks 8 and 9 fill the bound again, the pull neither repeats 7 nor starts before it
+        assertThat(persistence.submitted).containsExactly(5L, 6L, 7L, 8L, 9L);
+        assertCounts(5, 0);
+    }
+
+    @Test
+    @DisplayName(
+            "Submissions that neither a stored block nor a new submission follows for a few polls are submitted again")
+    void stalledSubmissionsAreSubmittedAgain() throws Exception {
+        final BucketPoller poller = pullingPoller(10, 50, 20L);
+        poller.handleTssDataUpdate(roster(3L));
+        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+        probeFinds(3L, 4 + THRESHOLD);
+        blocksPresent(3L, 5, 4 + THRESHOLD);
+        poller.poll();
+        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+        // more than four poll intervals with no progress
+        Thread.sleep(300L);
+        blocksPresent(3L, 5, 4 + THRESHOLD);
+        poller.poll();
+        final List<Long> expected = new ArrayList<>(blocks(5, 4 + THRESHOLD));
+        expected.addAll(blocks(5, 4 + THRESHOLD));
+        assertThat(persistence.submitted).containsExactlyElementsOf(expected);
+        assertCounts(2 * THRESHOLD, 0);
+    }
+
+    @Test
     @DisplayName("A block stored by another source before its window starts is not downloaded")
     void blockStoredBeforeItsWindowIsNotDownloaded() throws Exception {
-        final BucketPoller poller = pullingPoller(2, 90_000L);
+        final BucketPoller poller = pullingPoller(2);
         poller.handleTssDataUpdate(roster(3L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
@@ -361,7 +451,7 @@ class BucketPollerTest {
     @Test
     @DisplayName("A block stored by another source while it downloads is not submitted")
     void blockStoredDuringDownloadIsNotSubmitted() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
@@ -372,81 +462,38 @@ class BucketPollerTest {
         assertCounts(THRESHOLD - 1, 1);
     }
 
-    @Test
-    @DisplayName("A block the publisher persists after submission ends the wait and the pull goes on")
-    void blockPersistedByOtherSourceEndsTheWait() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
-        poller.handleTssDataUpdate(roster(3L));
-        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
-        probeFinds(3L, 4 + THRESHOLD);
-        blocksPresent(3L, 5, 4 + THRESHOLD);
-        persistence.answer(5L, Answer.PERSIST_BY_PUBLISHER);
-        poller.poll();
-        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
-        assertCounts(THRESHOLD - 1, 1);
-    }
-
-    @Test
-    @DisplayName("A failed persist of the publisher's copy does not end the wait for ours")
-    void failedPersistOfOtherSourceKeepsWaiting() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
-        poller.handleTssDataUpdate(roster(3L));
-        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
-        probeFinds(3L, 4 + THRESHOLD);
-        blocksPresent(3L, 5, 4 + THRESHOLD);
-        persistence.answer(6L, Answer.PUBLISHER_FAILS_THEN_PERSIST);
-        poller.poll();
-        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
-        assertCounts(THRESHOLD, 0);
-    }
-
-    @Test
-    @DisplayName(
-            "A failed verification of a block another source stored meanwhile counts as stored and the pull goes on")
-    void failedVerificationOfStoredBlockGoesOn() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
-        poller.handleTssDataUpdate(roster(3L));
-        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
-        probeFinds(3L, 4 + THRESHOLD);
-        blocksPresent(3L, 5, 4 + THRESHOLD);
-        persistence.storeOnSubmit.put(6L, stored(range(0, 6)));
-        persistence.answer(6L, Answer.FAIL_VERIFICATION);
-        poller.poll();
-        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
-        assertCounts(THRESHOLD - 1, 1);
-    }
-
-    @Test
-    @DisplayName("With one node in the roster a failed verification ends the pull, since there is no other copy")
-    void failedVerificationWithOneNodeEndsThePull() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
-        poller.handleTssDataUpdate(roster(3L));
-        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
-        probeFinds(3L, 4 + THRESHOLD);
-        blocksPresent(3L, 5, 4 + THRESHOLD);
-        persistence.answer(6L, Answer.FAIL_VERIFICATION);
-        poller.poll();
-        assertThat(persistence.submitted).containsExactly(5L, 6L);
-        assertCounts(1, 0);
-        assertThat(metrics.blocksVerificationFailed().get()).isEqualTo(1L);
-        assertThat(metrics.copiesRejected().get()).isEqualTo(1L);
-    }
-
-    @Test
-    @DisplayName("A failed verification is retried once from another node's copy and the pull goes on")
-    void failedVerificationIsRetriedFromAnotherNode() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+    @ParameterizedTest
+    @EnumSource(
+            value = FailureType.class,
+            names = {
+                "BAD_BLOCK_PROOF",
+                "UNABLE_TO_PARSE",
+                "MISSING_MANDATORY_ITEM",
+                "MISSING_MANDATORY_FIELD",
+                "UNRECOGNIZED_PROOF_TYPE",
+                "UNSUPPORTED_STREAM_FORMAT"
+            })
+    @DisplayName("A copy that fails verification for its content is rejected, and the next poll takes the block from"
+            + " another folder")
+    void copyFaultIsTakenFromAnotherFolderNextPoll(final FailureType failureType) throws Exception {
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L, 4L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
+        probeFinds(3L, 5 + THRESHOLD);
         blocksPresent(3L, 5, 4 + THRESHOLD);
-        blockPresent(4L, 6L, 6L);
-        persistence.answer(6L, Answer.FAIL_VERIFICATION);
         poller.poll();
+        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+        verifyFailed(poller, 6L, FailureInfo.standard(failureType));
+        assertThat(metrics.copiesRejected().get()).isEqualTo(1L);
+        // the first poll read the stubbed streams of its whole window
+        blocksPresent(3L, 6, 5 + THRESHOLD);
+        blockPresent(4L, 6L, 6L);
+        poller.poll();
+        // the submissions went back to block 6, which now comes from node 4
         final List<Long> expected = new ArrayList<>(blocks(5, 4 + THRESHOLD));
-        expected.add(1, 6L);
+        expected.addAll(blocks(6, 5 + THRESHOLD));
         assertThat(persistence.submitted).containsExactlyElementsOf(expected);
-        assertCounts(THRESHOLD, 0);
         assertThat(metrics.blocksVerificationFailed().get()).isZero();
         assertThat(metrics.copiesRejected().get()).isEqualTo(1L);
         verify(s3Client).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
@@ -454,100 +501,123 @@ class BucketPollerTest {
     }
 
     @Test
-    @DisplayName("A second failed verification ends the pull")
-    void secondFailedVerificationEndsThePull() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
-        poller.handleTssDataUpdate(roster(3L, 4L, 5L));
+    @DisplayName("When every folder's copy of a block failed verification the pull ends as verification failed")
+    void everyFolderRejectedEndsThePull() throws Exception {
+        final BucketPoller poller = pullingPoller(10);
+        poller.handleTssDataUpdate(roster(3L, 4L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
+        probeFinds(3L, 5 + THRESHOLD);
         blocksPresent(3L, 5, 4 + THRESHOLD);
+        poller.poll();
+        verifyFailed(poller, 6L, FailureInfo.standard(FailureType.BAD_BLOCK_PROOF));
+        blocksPresent(3L, 6, 5 + THRESHOLD);
         blockPresent(4L, 6L, 6L);
-        blockPresent(5L, 6L, 6L);
-        persistence.answer(6L, Answer.FAIL_VERIFICATION, Answer.FAIL_VERIFICATION);
-        pollUntilPulled(poller);
-        assertThat(persistence.submitted).containsExactly(5L, 6L, 6L);
-        assertCounts(1, 0);
+        poller.poll();
+        final int submittedBefore = persistence.submitted.size();
+        verifyFailed(poller, 6L, FailureInfo.standard(FailureType.BAD_BLOCK_PROOF));
+        blocksPresent(3L, 6, 5 + THRESHOLD);
+        poller.poll();
+        assertThat(persistence.submitted).hasSize(submittedBefore);
         assertThat(metrics.blocksVerificationFailed().get()).isEqualTo(1L);
         assertThat(metrics.copiesRejected().get()).isEqualTo(2L);
     }
 
     @Test
-    @DisplayName("A failed verification with no usable copy in the other folders ends the pull")
+    @DisplayName("With one node in the roster a failed verification ends the next pull, since there is no other copy")
+    void failedVerificationWithOneNodeEndsThePull() throws Exception {
+        final BucketPoller poller = pullingPoller(10);
+        poller.handleTssDataUpdate(roster(3L));
+        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+        probeFinds(3L, 4 + THRESHOLD);
+        probeFinds(3L, 5 + THRESHOLD);
+        blocksPresent(3L, 5, 4 + THRESHOLD);
+        poller.poll();
+        verifyFailed(poller, 6L, FailureInfo.standard(FailureType.BAD_BLOCK_PROOF));
+        blocksPresent(3L, 6, 5 + THRESHOLD);
+        poller.poll();
+        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+        assertThat(metrics.blocksVerificationFailed().get()).isEqualTo(1L);
+        assertThat(metrics.copiesRejected().get()).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("A failed verification with no copy in the other folders ends the next pull as not present")
     void failedVerificationWithNoOtherCopyEndsThePull() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L, 4L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
+        probeFinds(3L, 5 + THRESHOLD);
         blocksPresent(3L, 5, 4 + THRESHOLD);
-        persistence.answer(6L, Answer.FAIL_VERIFICATION);
         poller.poll();
-        assertThat(persistence.submitted).containsExactly(5L, 6L);
-        assertThat(metrics.blocksVerificationFailed().get()).isEqualTo(1L);
-        assertThat(metrics.blocksNotPresent().get()).isZero();
-        verify(s3Client).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
-    }
-
-    @Test
-    @DisplayName("A fallback copy that fails verification is not replaced from a folder its download already read")
-    void failedVerificationOfFallbackCopySkipsFoldersAlreadyRead() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
-        poller.handleTssDataUpdate(roster(3L, 4L));
-        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
-        probeFinds(3L, 4 + THRESHOLD);
-        blocksPresent(3L, 5, 4 + THRESHOLD);
-        corruptPresent(3L, 6L);
-        blockPresent(4L, 6L, 6L);
-        persistence.answer(6L, Answer.FAIL_VERIFICATION);
+        verifyFailed(poller, 6L, FailureInfo.standard(FailureType.BAD_BLOCK_PROOF));
+        blocksPresent(3L, 6, 5 + THRESHOLD);
         poller.poll();
-        assertThat(persistence.submitted).containsExactly(5L, 6L);
-        assertThat(metrics.blocksVerificationFailed().get()).isEqualTo(1L);
-        // the corrupt source copy and the fallback copy that failed verification, once each
-        assertThat(metrics.copiesRejected().get()).isEqualTo(2L);
-        verify(s3Client).openObjectStream(BlockKeys.blockKey(PREFIX, 3L, 6L));
-        verify(s3Client).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
-    }
-
-    @Test
-    @DisplayName("A fallback copy that fails verification is replaced from the folder not read yet, not the source")
-    void failedVerificationOfFallbackCopyIsReplacedFromUnreadFolder() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
-        poller.handleTssDataUpdate(roster(3L, 4L, 5L));
-        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
-        probeFinds(3L, 4 + THRESHOLD);
-        blocksPresent(3L, 5, 4 + THRESHOLD);
-        corruptPresent(3L, 6L);
-        // the fallback reads 4 and 5 in a random order; whichever comes first fails verification
-        blockPresent(4L, 6L, 6L);
-        blockPresent(5L, 6L, 6L);
-        persistence.answer(6L, Answer.FAIL_VERIFICATION, Answer.PERSIST);
-        pollUntilPulled(poller);
-        final List<Long> expected = new ArrayList<>(blocks(5, 4 + THRESHOLD));
-        expected.add(1, 6L);
-        assertThat(persistence.submitted).containsExactlyElementsOf(expected);
-        assertCounts(THRESHOLD, 0);
+        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+        assertThat(metrics.blocksNotPresent().get()).isEqualTo(1L);
         assertThat(metrics.blocksVerificationFailed().get()).isZero();
-        // the corrupt source copy and the fallback copy that failed verification, once each
-        assertThat(metrics.copiesRejected().get()).isEqualTo(2L);
-        verify(s3Client).openObjectStream(BlockKeys.blockKey(PREFIX, 3L, 6L));
         verify(s3Client).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
-        verify(s3Client).openObjectStream(BlockKeys.blockKey(PREFIX, 5L, 6L));
     }
 
     @Test
-    @DisplayName("A failed persistence of our verified copy ends the pull with no retry")
-    void failedPersistenceEndsThePullWithoutRetry() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+    @DisplayName("A fallback copy that fails verification is not read again, the folders before it are")
+    void failedVerificationOfFallbackCopyIsNotReadAgain() throws Exception {
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L, 4L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
+        probeFinds(3L, 5 + THRESHOLD);
         blocksPresent(3L, 5, 4 + THRESHOLD);
+        corruptPresent(3L, 6L);
         blockPresent(4L, 6L, 6L);
-        persistence.answer(6L, Answer.FAIL_PERSIST);
         poller.poll();
-        assertThat(persistence.submitted).containsExactly(5L, 6L);
+        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+        verifyFailed(poller, 6L, FailureInfo.standard(FailureType.BAD_BLOCK_PROOF));
+        blocksPresent(3L, 6, 5 + THRESHOLD);
+        corruptPresent(3L, 6L);
+        poller.poll();
+        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+        // the corrupt source copy twice, and the fallback copy that failed verification
+        assertThat(metrics.copiesRejected().get()).isEqualTo(3L);
+        assertThat(metrics.blocksDownloadFailed().get()).isEqualTo(1L);
+        verify(s3Client, times(1)).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
+        verify(s3Client, times(2)).openObjectStream(BlockKeys.blockKey(PREFIX, 3L, 6L));
+    }
+
+    @Test
+    @DisplayName("A block whose persistence failed is submitted again by the next poll, from the same folder")
+    void failedPersistenceIsSubmittedAgain() throws Exception {
+        final BucketPoller poller = pullingPoller(10);
+        poller.handleTssDataUpdate(roster(3L, 4L));
+        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+        probeFinds(3L, 4 + THRESHOLD);
+        probeFinds(3L, 5 + THRESHOLD);
+        blocksPresent(3L, 5, 4 + THRESHOLD);
+        poller.poll();
+        poller.handlePersisted(new PersistedNotification(6L, false, 0, BlockSource.CLOUD_STORAGE));
+        blocksPresent(3L, 6, 5 + THRESHOLD);
+        poller.poll();
+        final List<Long> expected = new ArrayList<>(blocks(5, 4 + THRESHOLD));
+        expected.addAll(blocks(6, 5 + THRESHOLD));
+        assertThat(persistence.submitted).containsExactlyElementsOf(expected);
         assertThat(metrics.blocksVerificationFailed().get()).isZero();
         assertThat(metrics.copiesRejected().get()).isZero();
-        verify(s3Client, never()).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
+        verify(s3Client, never()).openObjectStream(matches("blocks/4/.*"));
+    }
+
+    @Test
+    @DisplayName("A failed persistence of a block another source submitted changes nothing")
+    void failedPersistenceOfOtherSourceChangesNothing() throws Exception {
+        final BucketPoller poller = pullingPoller(10);
+        poller.handleTssDataUpdate(roster(3L));
+        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+        probeFinds(3L, 4 + THRESHOLD);
+        blocksPresent(3L, 5, 4 + THRESHOLD);
+        poller.poll();
+        poller.handlePersisted(new PersistedNotification(6L, false, 0, BlockSource.PUBLISHER));
+        poller.poll();
+        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
     }
 
     @ParameterizedTest
@@ -561,93 +631,51 @@ class BucketPollerTest {
                 "UNSUPPORTED_ITEM_TYPE",
                 "UNKNOWN_ERROR"
             })
-    @DisplayName("A verification failure not caused by the copy ends the pull without rejecting it; the next poll"
-            + " pulls the block")
-    void verificationFailureNotCausedByTheCopyEndsThePull(final FailureType failureType) throws Exception {
-        persistence.verificationFailure = FailureInfo.standard(failureType);
-        assertNotVerifiedEndsThePull();
+    @DisplayName("A verification failure not caused by the copy submits the block again without rejecting the folder")
+    void verificationFailureNotCausedByTheCopySubmitsAgain(final FailureType failureType) throws Exception {
+        assertNotRejected(FailureInfo.standard(failureType));
     }
 
     @Test
-    @DisplayName("An informational verification failure of our copy does not reject it")
-    void informationalVerificationFailureEndsThePull() throws Exception {
-        persistence.verificationFailure = FailureInfo.informational(FailureType.BAD_BLOCK_PROOF);
-        assertNotVerifiedEndsThePull();
+    @DisplayName("An informational verification failure of our copy does not reject its folder")
+    void informationalVerificationFailureDoesNotReject() throws Exception {
+        assertNotRejected(FailureInfo.informational(FailureType.BAD_BLOCK_PROOF));
     }
 
-    @Test
-    @DisplayName("A verification failure not caused by the copy, of a block another source stored meanwhile, counts"
-            + " as stored and the pull goes on")
-    void notVerifiedStoredBlockGoesOn() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
-        poller.handleTssDataUpdate(roster(3L));
-        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
-        probeFinds(3L, 4 + THRESHOLD);
-        blocksPresent(3L, 5, 4 + THRESHOLD);
-        persistence.storeOnSubmit.put(6L, stored(range(0, 6)));
-        persistence.verificationFailure = FailureInfo.informational(FailureType.BAD_BLOCK_PROOF);
-        persistence.answer(6L, Answer.FAIL_VERIFICATION);
-        poller.poll();
-        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
-        assertCounts(THRESHOLD - 1, 1);
-        assertThat(metrics.copiesRejected().get()).isZero();
-    }
-
-    /// Block 6 of a pull from node 3 gets the failure in [Persistence#verificationFailure]: the
-    /// pull ends there with no rejected copy and no replacement from node 4, and the next poll
-    /// submits block 6 again.
-    private void assertNotVerifiedEndsThePull() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+    /// Block 6 of a pull from node 3 fails verification with the given failure: the submissions
+    /// go back to it, and the next poll submits it again from node 3, never reading node 4.
+    private void assertNotRejected(final FailureInfo failure) throws Exception {
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L, 4L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
+        probeFinds(3L, 5 + THRESHOLD);
         blocksPresent(3L, 5, 4 + THRESHOLD);
         blockPresent(4L, 6L, 6L);
-        persistence.answer(6L, Answer.FAIL_VERIFICATION);
         poller.poll();
-        assertThat(persistence.submitted).containsExactly(5L, 6L);
-        assertCounts(1, 0);
-        assertThat(metrics.blocksVerificationFailed().get()).isZero();
+        verifyFailed(poller, 6L, failure);
         assertThat(metrics.copiesRejected().get()).isZero();
-        verify(s3Client, never()).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
-        // persistence stored block 5 before the next poll
-        poller.handleStoredBlocksUpdate(stored(range(0, 5)));
-        probeFinds(3L, 5 + THRESHOLD);
         // the first poll read the stubbed streams of its whole window
         blocksPresent(3L, 6, 5 + THRESHOLD);
         poller.poll();
-        assertThat(persistence.submitted.subList(2, persistence.submitted.size()))
-                .containsExactlyElementsOf(blocks(6, 5 + THRESHOLD));
+        final List<Long> expected = new ArrayList<>(blocks(5, 4 + THRESHOLD));
+        expected.addAll(blocks(6, 5 + THRESHOLD));
+        assertThat(persistence.submitted).containsExactlyElementsOf(expected);
         assertThat(metrics.copiesRejected().get()).isZero();
+        assertThat(metrics.blocksVerificationFailed().get()).isZero();
+        verify(s3Client, never()).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
     }
 
-    @Test
-    @DisplayName("A block not persisted in time ends the pull, is not sent again and is skipped once it is stored")
-    void persistTimeoutEndsThePull() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 50L);
-        poller.handleTssDataUpdate(roster(3L));
-        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
-        probeFinds(3L, 4 + THRESHOLD);
-        blocksPresent(3L, 5, 4 + THRESHOLD);
-        persistence.answer(6L, Answer.NONE);
-        poller.poll();
-        assertThat(persistence.submitted).containsExactly(5L, 6L);
-        assertCounts(1, 0);
-        assertThat(metrics.blocksPersistTimeout().get()).isEqualTo(1L);
-        // the late persisted notification arrives before the next poll
-        poller.handleStoredBlocksUpdate(stored(range(0, 6)));
-        probeFinds(3L, 6 + THRESHOLD);
-        // the first poll read the stubbed streams of its whole window
-        blocksPresent(3L, 7, 6 + THRESHOLD);
-        poller.poll();
-        assertThat(persistence.submitted).containsOnlyOnce(6L).contains(7L, 6 + THRESHOLD);
-        assertThat(metrics.blocksPersistTimeout().get()).isEqualTo(1L);
+    /// Reports that the copy of a block submitted from the bucket failed verification.
+    private void verifyFailed(final BucketPoller poller, final long blockNumber, final FailureInfo failure) {
+        poller.handleVerification(
+                new VerificationNotification(false, failure, blockNumber, null, null, BlockSource.CLOUD_STORAGE));
     }
 
     @Test
     @DisplayName("A block in no folder ends the pull as not present; the blocks before it are submitted")
     void missingBlockEndsThePull() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L, 4L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
@@ -682,7 +710,7 @@ class BucketPollerTest {
     @Test
     @DisplayName("An error response on a download counts one request failure and ends the pull")
     void downloadErrorResponseEndsThePull() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L, 4L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
@@ -700,7 +728,7 @@ class BucketPollerTest {
     @Test
     @DisplayName("A network error while reading a download counts one request failure and ends the pull")
     void downloadReadErrorEndsThePull() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L, 4L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
@@ -722,7 +750,7 @@ class BucketPollerTest {
     @DisplayName("A download whose body stalls is abandoned at the deadline and counted as a request failure")
     void stalledDownloadIsAbandonedAtTheDeadline() throws Exception {
         downloadDeadlineMs = 200L;
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
@@ -793,21 +821,25 @@ class BucketPollerTest {
     }
 
     @Test
-    @DisplayName("Persisting the probe block sets its latency from its consensus timestamp, whoever stored it")
+    @DisplayName("The persisted notification of the probe block sets its latency from its consensus timestamp")
     void probeBlockLatency() throws Exception {
         final Instant consensusTime = Instant.now().minusSeconds(60);
         consensusTimestamp = Timestamp.newBuilder()
                 .seconds(consensusTime.getEpochSecond())
                 .nanos(consensusTime.getNano())
                 .build();
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
         blocksPresent(3L, 5, 4 + THRESHOLD);
-        persistence.answer(4 + THRESHOLD, Answer.PERSIST_BY_PUBLISHER);
         poller.poll();
         assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+        assertThat(metrics.probeBlockLatencyMs().get()).isZero();
+        // another block persisting does not set it
+        poller.handlePersisted(new PersistedNotification(5L, true, 0, BlockSource.CLOUD_STORAGE));
+        assertThat(metrics.probeBlockLatencyMs().get()).isZero();
+        poller.handlePersisted(new PersistedNotification(4 + THRESHOLD, true, 0, BlockSource.CLOUD_STORAGE));
         assertThat(metrics.probeBlockLatencyMs().get()).isBetween(60_000L, 120_000L);
     }
 
@@ -817,7 +849,7 @@ class BucketPollerTest {
         consensusTimestamp = Timestamp.newBuilder()
                 .seconds(Instant.now().minusSeconds(60).getEpochSecond())
                 .build();
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
@@ -825,13 +857,14 @@ class BucketPollerTest {
         blocksPresent(3L, 8, 4 + THRESHOLD);
         poller.poll();
         assertThat(persistence.submitted).containsExactly(5L, 6L);
+        poller.handlePersisted(new PersistedNotification(6L, true, 0, BlockSource.CLOUD_STORAGE));
         assertThat(metrics.probeBlockLatencyMs().get()).isZero();
     }
 
     @Test
     @DisplayName("No usable copy in any folder: a download failure ends the pull, the blocks before it are submitted")
     void noUsableCopyEndsThePull() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L, 4L, 5L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
@@ -855,7 +888,7 @@ class BucketPollerTest {
 
     /// A pull of blocks 5 to 14 from node 3, with a good block 7 in node 4's folder as well.
     private BucketPoller sourceNode3WithBlock7InNode4() throws Exception {
-        final BucketPoller poller = pullingPoller(10, 90_000L);
+        final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(4L, 3L));
         poller.handleStoredBlocksUpdate(stored(range(0, 4)));
         probeFinds(3L, 4 + THRESHOLD);
@@ -892,10 +925,9 @@ class BucketPollerTest {
                 final CloudStorageDownloadConfig config,
                 final S3Client s3Client,
                 final TestBlockMessagingFacility messaging,
-                final PersistenceAwaiter awaiter,
                 final ExecutorService downloader,
                 final MetricsHolder metrics) {
-            super(config, s3Client, messaging, awaiter, downloader, metrics, 60_000L);
+            super(config, s3Client, messaging, downloader, metrics, 60_000L);
         }
 
         @Override
@@ -905,44 +937,13 @@ class BucketPollerTest {
         }
     }
 
-    /// How [Persistence] answers a submitted block.
-    private enum Answer {
-        PERSIST,
-        PERSIST_BY_PUBLISHER,
-        PUBLISHER_FAILS_THEN_PERSIST,
-        FAIL_VERIFICATION,
-        FAIL_PERSIST,
-        NONE
-    }
-
-    /// Stands in for the plugin, which forwards the block notifications to the awaiter.
-    private final class AwaiterForwarder implements BlockNotificationHandler {
-        @Override
-        public void handlePersisted(final PersistedNotification notification) {
-            awaiter.handlePersisted(notification);
-        }
-
-        @Override
-        public void handleVerification(final VerificationNotification notification) {
-            awaiter.handleVerification(notification);
-        }
-    }
-
-    /// Stands in for verification and persistence: records each submitted block and answers it
-    /// on the same thread, since the test messaging facility is synchronous.
+    /// Stands in for verification and persistence: records each submitted block, and tells the
+    /// poller about a stored block when a test asks for it. It reports nothing else; a test
+    /// reports a persisted block or a failure to the poller itself.
     private final class Persistence implements BlockNotificationHandler {
         private final List<Long> submitted = new CopyOnWriteArrayList<>();
-        private final Map<Long, Deque<Answer>> answers = new HashMap<>();
         private final Map<Long, StoredBlocksNotification> storeOnSubmit = new HashMap<>();
         private BucketPoller poller;
-
-        /// The failure that [Answer#FAIL_VERIFICATION] reports.
-        private FailureInfo verificationFailure = FailureInfo.standard(FailureType.BAD_BLOCK_PROOF);
-
-        /// Answers the next submissions of a block in the given order, then persists it.
-        private void answer(final long blockNumber, final Answer... inOrder) {
-            answers.put(blockNumber, new ArrayDeque<>(List.of(inOrder)));
-        }
 
         @Override
         public void handleUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
@@ -951,24 +952,6 @@ class BucketPollerTest {
             final StoredBlocksNotification storedUpdate = storeOnSubmit.get(blockNumber);
             if (storedUpdate != null) {
                 poller.handleStoredBlocksUpdate(storedUpdate);
-            }
-            final Deque<Answer> next = answers.get(blockNumber);
-            final Answer answer = next == null || next.isEmpty() ? Answer.PERSIST : next.poll();
-            if (answer == Answer.PERSIST) {
-                messaging.sendBlockPersisted(
-                        new PersistedNotification(blockNumber, true, 0, BlockSource.CLOUD_STORAGE));
-            } else if (answer == Answer.PERSIST_BY_PUBLISHER) {
-                messaging.sendBlockPersisted(new PersistedNotification(blockNumber, true, 0, BlockSource.PUBLISHER));
-            } else if (answer == Answer.PUBLISHER_FAILS_THEN_PERSIST) {
-                messaging.sendBlockPersisted(new PersistedNotification(blockNumber, false, 0, BlockSource.PUBLISHER));
-                messaging.sendBlockPersisted(
-                        new PersistedNotification(blockNumber, true, 0, BlockSource.CLOUD_STORAGE));
-            } else if (answer == Answer.FAIL_VERIFICATION) {
-                messaging.sendBlockVerification(new VerificationNotification(
-                        false, verificationFailure, blockNumber, null, null, BlockSource.CLOUD_STORAGE));
-            } else if (answer == Answer.FAIL_PERSIST) {
-                messaging.sendBlockPersisted(
-                        new PersistedNotification(blockNumber, false, 0, BlockSource.CLOUD_STORAGE));
             }
         }
     }
