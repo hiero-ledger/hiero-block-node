@@ -211,7 +211,7 @@ class CloudStorageDownloadIntegrationTest
             plugin.poller().poll();
         }
         assertThat(persistence.submitted).isEmpty();
-        assertThat(plugin.metricsHolder().blocksPulled().get()).isZero();
+        assertThat(plugin.metricsHolder().blocksSubmitted().get()).isZero();
     }
 
     @Test
@@ -224,7 +224,7 @@ class CloudStorageDownloadIntegrationTest
         assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
         assertThat(persistence.sourceNodes).hasSize(1);
         assertThat(NODES).containsAll(persistence.sourceNodes);
-        assertThat(plugin.metricsHolder().blocksPulled().get()).isEqualTo(THRESHOLD);
+        assertThat(plugin.metricsHolder().blocksSubmitted().get()).isEqualTo(THRESHOLD);
     }
 
     @Test

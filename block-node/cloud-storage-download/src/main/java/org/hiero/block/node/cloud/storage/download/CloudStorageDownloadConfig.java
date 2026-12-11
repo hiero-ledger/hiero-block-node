@@ -23,8 +23,9 @@ import org.hiero.block.node.base.Loggable;
 /// @param aheadThresholdBlocks how many blocks the bucket must be ahead of the last stored
 ///                             block before the plugin pulls. Minimum 1.
 /// @param downloadWindow       number of blocks downloaded in parallel. Minimum 1.
-/// @param persistWaitTimeoutMs maximum time to wait for one submitted block to be persisted,
-///                             in milliseconds. Minimum 1.
+/// @param maxBlocksInFlight    most blocks submitted and not stored yet. A pull ends at this
+///                             many, so a node far behind stays within the verification
+///                             plugin's active session buffer. Minimum 1.
 /// @param requestTimeoutMs     maximum time to wait for the response headers of one bucket
 ///                             request, in milliseconds. Minimum 1.
 // spotless:off - long annotations on record components must stay on one line
@@ -39,6 +40,6 @@ public record CloudStorageDownloadConfig(
         @Loggable @ConfigProperty(defaultValue = "10000") @Min(1) long pollIntervalMs,
         @Loggable @ConfigProperty(defaultValue = "10") @Min(1) long aheadThresholdBlocks,
         @Loggable @ConfigProperty(defaultValue = "10") @Min(1) int downloadWindow,
-        @Loggable @ConfigProperty(defaultValue = "90000") @Min(1) long persistWaitTimeoutMs,
+        @Loggable @ConfigProperty(defaultValue = "50") @Min(1) int maxBlocksInFlight,
         @Loggable @ConfigProperty(defaultValue = "10000") @Min(1) long requestTimeoutMs) {}
 // spotless:on

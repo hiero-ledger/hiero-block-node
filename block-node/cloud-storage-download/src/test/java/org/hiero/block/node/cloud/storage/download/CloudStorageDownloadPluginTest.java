@@ -119,7 +119,7 @@ class CloudStorageDownloadPluginTest
     @DisplayName("Valid configuration registers the counters at zero and schedules the poll")
     void validConfigurationStarts() {
         start(new CloudStorageDownloadPlugin(s3Client), new SimpleInMemoryHistoricalBlockFacility(), validConfig());
-        assertThat(plugin.metricsHolder().blocksPulled().get()).isZero();
+        assertThat(plugin.metricsHolder().blocksSubmitted().get()).isZero();
         assertThat(plugin.metricsHolder().blocksAlreadyStored().get()).isZero();
         assertThat(testThreadPoolManager.scheduledExecutor().getQueue()).hasSize(1);
         verifyNoInteractions(s3Client);
