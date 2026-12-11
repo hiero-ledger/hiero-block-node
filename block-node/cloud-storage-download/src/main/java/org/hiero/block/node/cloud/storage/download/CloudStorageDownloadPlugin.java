@@ -30,8 +30,8 @@ import org.hiero.metrics.core.MetricRegistry;
 
 /// A block node plugin that recovers missing blocks from the bucket the consensus nodes
 /// upload blocks to, when this block node falls behind. The plugin handles the block
-/// notifications and forwards them to the awaiter; a separate handler forwards the application
-/// state notifications to the poller.
+/// notifications and forwards them to the poller; a separate handler forwards the application
+/// state notifications to it too.
 public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotificationHandler {
 
     private static final System.Logger LOGGER = System.getLogger(CloudStorageDownloadPlugin.class.getName());
@@ -53,8 +53,8 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
     /// Label naming the outcome of a block.
     private static final String LABEL_RESULT = "result";
 
-    /// Outcome of a block persisted from its bucket copy.
-    private static final String RESULT_PERSISTED = "persisted";
+    /// Outcome of a block submitted from its bucket copy.
+    private static final String RESULT_SUBMITTED = "submitted";
 
     /// Outcome of a block another source stored first.
     private static final String RESULT_ALREADY_STORED = "already_stored";
@@ -68,9 +68,6 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
     /// Outcome of a block whose copies failed verification and that has no other copy.
     private static final String RESULT_VERIFICATION_FAILED = "verification_failed";
 
-    /// Outcome of a block not persisted in time.
-    private static final String RESULT_PERSIST_TIMEOUT = "persist_timeout";
-
     /// Downloaded copies that were unusable or failed verification.
     private static final MetricKey<LongCounter> METRIC_COPIES_REJECTED =
             MetricKey.of("cloud_download_copies_rejected", LongCounter.class).addCategory(METRICS_CATEGORY);
@@ -83,8 +80,8 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
     private static final MetricKey<LongCounter> METRIC_COPY_LATENCY_NS =
             MetricKey.of("cloud_download_copy_latency_ns", LongCounter.class).addCategory(METRICS_CATEGORY);
 
-    /// Time from the consensus timestamp of the last probe block persisted during a pull, by the
-    /// pull or by another source, to its persistence.
+    /// Time from the consensus timestamp of the last probe block a pull submitted to its
+    /// persistence.
     private static final MetricKey<LongGauge> METRIC_PROBE_BLOCK_LATENCY_MS = MetricKey.of(
                     "cloud_download_probe_block_latency_ms", LongGauge.class)
             .addCategory(METRICS_CATEGORY);
@@ -110,9 +107,6 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
 
     /// Runs the poll task; only this thread probes and pulls. `null` until the plugin has started.
     private ScheduledExecutorService scheduler;
-
-    /// Waits for the outcome of each pulled block; `null` until the plugin has started.
-    private PersistenceAwaiter awaiter;
 
     /// Runs the downloads of one window; `null` until the plugin has started.
     private ExecutorService downloader;
@@ -173,15 +167,14 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
     @Override
     public void start() {
         if (!idle) {
-            awaiter = new PersistenceAwaiter();
             downloader = context.threadPoolManager().getVirtualThreadExecutor("CloudStorageDownloadFetch");
             metricsHolder = MetricsHolder.createMetrics(context.metricRegistry());
             // the request timeout covers only the response headers, so the body read needs a bound
             // of its own
             final long downloadDeadlineMs = DOWNLOAD_DEADLINE_REQUEST_TIMEOUTS * config.requestTimeoutMs();
             poller = new BucketPoller(
-                    config, s3Client, context.blockMessaging(), awaiter, downloader, metricsHolder, downloadDeadlineMs);
-            // register once the awaiter and poller exist, since the handlers forward to them, and
+                    config, s3Client, context.blockMessaging(), downloader, metricsHolder, downloadDeadlineMs);
+            // register once the poller exists, since the handlers forward to it, and
             // before reading the current state, so no update falls between the two
             context.blockMessaging().registerBlockNotificationHandler(this, false, name());
             context.blockMessaging()
@@ -207,7 +200,6 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
             context.blockMessaging().unregisterApplicationStateNotificationHandler(applicationStateHandler);
             context.blockMessaging().unregisterBlockNotificationHandler(this);
             scheduler.shutdownNow();
-            awaiter.releaseAll();
             downloader.shutdownNow();
             // let interrupted bucket calls return before the client closes under them
             try {
@@ -224,18 +216,18 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
 
     /// {@inheritDoc}
     ///
-    /// Forwards to the awaiter.
+    /// Forwards to the poller.
     @Override
     public void handlePersisted(@NonNull final PersistedNotification notification) {
-        awaiter.handlePersisted(notification);
+        poller.handlePersisted(notification);
     }
 
     /// {@inheritDoc}
     ///
-    /// Forwards to the awaiter.
+    /// Forwards to the poller.
     @Override
     public void handleVerification(@NonNull final VerificationNotification notification) {
-        awaiter.handleVerification(notification);
+        poller.handleVerification(notification);
     }
 
     /// The poller.
@@ -293,7 +285,7 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
 
     /// Holds the measurements reported by this plugin.
     ///
-    /// @param blocksPulled `cloud_download_blocks{result="persisted"}`: blocks persisted from
+    /// @param blocksSubmitted `cloud_download_blocks{result="submitted"}`: blocks submitted from
     ///     their bucket copy
     /// @param blocksAlreadyStored `cloud_download_blocks{result="already_stored"}`: blocks of a
     ///     pull range another source stored first
@@ -303,8 +295,6 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
     ///     present in the bucket with no usable copy in any node folder
     /// @param blocksVerificationFailed `cloud_download_blocks{result="verification_failed"}`:
     ///     blocks whose copies failed verification with no other copy to try
-    /// @param blocksPersistTimeout `cloud_download_blocks{result="persist_timeout"}`: blocks not
-    ///     persisted within the wait timeout
     /// @param copiesRejected `cloud_download_copies_rejected`: downloaded copies that could not
     ///     be decompressed or parsed, were not the block asked for, or failed verification
     /// @param requestFailures `cloud_download_request_failures`: probes and downloads that failed
@@ -317,12 +307,11 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
     ///     block a pull submitted and saw persisted, the time from its consensus timestamp to its
     ///     persistence, in milliseconds
     record MetricsHolder(
-            LongCounter.Measurement blocksPulled,
+            LongCounter.Measurement blocksSubmitted,
             LongCounter.Measurement blocksAlreadyStored,
             LongCounter.Measurement blocksNotPresent,
             LongCounter.Measurement blocksDownloadFailed,
             LongCounter.Measurement blocksVerificationFailed,
-            LongCounter.Measurement blocksPersistTimeout,
             LongCounter.Measurement copiesRejected,
             LongCounter.Measurement requestFailures,
             LongCounter.Measurement copiesDownloaded,
@@ -335,16 +324,15 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
         /// @return a new `MetricsHolder` with the counters registered
         static MetricsHolder createMetrics(@NonNull final MetricRegistry metricRegistry) {
             final LongCounter blocks = metricRegistry.register(LongCounter.builder(METRIC_BLOCKS)
-                    .setDescription("Blocks of a pull range by result (persisted|already_stored|not_present"
-                            + "|download_failed|verification_failed|persist_timeout)")
+                    .setDescription("Blocks of a pull range by result (submitted|already_stored|not_present"
+                            + "|download_failed|verification_failed)")
                     .addDynamicLabelNames(LABEL_RESULT));
             return new MetricsHolder(
-                    blocks.getOrCreateLabeled(LABEL_RESULT, RESULT_PERSISTED),
+                    blocks.getOrCreateLabeled(LABEL_RESULT, RESULT_SUBMITTED),
                     blocks.getOrCreateLabeled(LABEL_RESULT, RESULT_ALREADY_STORED),
                     blocks.getOrCreateLabeled(LABEL_RESULT, RESULT_NOT_PRESENT),
                     blocks.getOrCreateLabeled(LABEL_RESULT, RESULT_DOWNLOAD_FAILED),
                     blocks.getOrCreateLabeled(LABEL_RESULT, RESULT_VERIFICATION_FAILED),
-                    blocks.getOrCreateLabeled(LABEL_RESULT, RESULT_PERSIST_TIMEOUT),
                     metricRegistry
                             .register(LongCounter.builder(METRIC_COPIES_REJECTED)
                                     .setDescription(
@@ -365,7 +353,7 @@ public class CloudStorageDownloadPlugin implements BlockNodePlugin, BlockNotific
                     metricRegistry
                             .register(LongGauge.builder(METRIC_PROBE_BLOCK_LATENCY_MS)
                                     .setDescription("Time from the consensus timestamp of the last probe block"
-                                            + " persisted during a pull to its persistence, in ms"))
+                                            + " a pull submitted to its persistence, in ms"))
                             .getOrCreateNotLabeled());
         }
     }

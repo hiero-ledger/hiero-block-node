@@ -340,22 +340,20 @@ Tracks the blocks recovered from the bucket the Consensus Nodes upload blocks to
 | Counter | `cloud_download_request_failures`       | Bucket probes and downloads that failed with an error response or a network error, or missed their deadline.   |
 | Counter | `cloud_download_copies_downloaded`      | Block copies read in full, usable or not.                                                                      |
 | Counter | `cloud_download_copy_latency_ns`        | Total time spent reading those copies, in nanoseconds.                                                         |
-| Gauge   | `cloud_download_probe_block_latency_ms` | For the last probe block persisted during a pull: time from its consensus timestamp to its persistence, in ms. |
+| Gauge   | `cloud_download_probe_block_latency_ms` | For the last probe block a pull submitted and saw persisted: time from its consensus timestamp to its persistence, in ms. |
 
 |       `result`        |                                            The block                                            |
 |-----------------------|-------------------------------------------------------------------------------------------------|
-| `persisted`           | Was persisted from its bucket copy.                                                             |
-| `already_stored`      | Was stored by another source, before download, during the wait or after a failed verification.  |
+| `submitted`           | Was submitted from its bucket copy.                                                             |
+| `already_stored`      | Was stored by another source before it was downloaded or submitted.                             |
 | `not_present`         | Had no object in any node folder.                                                               |
 | `download_failed`     | Had objects, but no usable copy.                                                                |
-| `verification_failed` | Failed verification for two copies, or for its only copy, and was not stored by another source. |
-| `persist_timeout`     | Was not persisted within `CLOUD_STORAGE_DOWNLOAD_PERSIST_WAIT_TIMEOUT_MS`.                      |
+| `verification_failed` | Had every folder's copy fail verification.                                                      |
 
-The last four end the pull. Blocks a pull never reached are not counted. A verification failure that says nothing
-about the copy, such as an evicted verification session or missing verification data, also ends the pull, without a
-count; the next poll tries the block again.
+The last three end the pull. Blocks a pull never reached are not counted. A verification failure of a submitted block
+moves the submissions back to it, so the next poll submits it again, from another folder when the copy was at fault.
 
-`cloud_download_blocks{result="persisted"}` is the recovery signal: any increase means streaming from
+`cloud_download_blocks{result="submitted"}` is the recovery signal: any increase means streaming from
 the Consensus Nodes fell behind and the bucket filled the gap. Each pull also logs one INFO line when
 it starts and one when it ends, with the range, the counts and the duration.
 
@@ -365,7 +363,7 @@ pull ends before its probe block; an alert on it staying above 30000 shows a pul
 goal.
 
 > **Note:** The counters are registered without a `_total` suffix; Prometheus appends `_total` at
-> scrape time (for example `cloud_download_blocks_total{result="persisted"}`).
+> scrape time (for example `cloud_download_blocks_total{result="submitted"}`).
 
 ---
 

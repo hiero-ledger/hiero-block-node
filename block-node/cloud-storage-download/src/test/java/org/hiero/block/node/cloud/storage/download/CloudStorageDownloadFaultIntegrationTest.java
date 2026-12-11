@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
@@ -360,7 +361,7 @@ class CloudStorageDownloadFaultIntegrationTest
                     .as("folder of block %d", blockNumber)
                     .isEqualTo(expected);
         }
-        assertThat(metrics().blocksPulled().get()).isEqualTo(THRESHOLD);
+        assertThat(metrics().blocksSubmitted().get()).isEqualTo(THRESHOLD);
         assertThat(metrics().copiesRejected().get()).isOne();
         assertThat(metrics().requestFailures().get()).isZero();
     }
@@ -413,7 +414,8 @@ class CloudStorageDownloadFaultIntegrationTest
         newBucket(true);
         seed(SOURCE_NODE, 5, 8 + THRESHOLD);
         startPlugin(SECRET_KEY, 4);
-        // block 6 is in the first window of four, so its submission comes after the window's downloads
+        // block 6 is in the first window of four, so its submission comes after the window's downloads;
+        // the held submission keeps the pull busy while the storage stops
         persistence.hold = 6L;
         final FutureTask<Void> polling = pollInBackground();
         try {
@@ -422,7 +424,7 @@ class CloudStorageDownloadFaultIntegrationTest
                     .stopContainerCmd(rustfs.getContainerId())
                     .withTimeout(1)
                     .exec();
-            persistence.release(6L);
+            persistence.release();
             polling.get(120, TimeUnit.SECONDS);
         } finally {
             rustfs.getDockerClient().startContainerCmd(rustfs.getContainerId()).exec();
@@ -491,17 +493,18 @@ class CloudStorageDownloadFaultIntegrationTest
     }
 
     @Test
-    @DisplayName("A plugin stopped during a pull; a new instance submits only the blocks not yet persisted")
+    @DisplayName(
+            "A plugin stopped with a block submitted but not persisted; a new instance submits from the last stored")
     void stopDuringPullAndRestart() throws Exception {
         newBucket(true);
         seed(SOURCE_NODE, 5, 6 + THRESHOLD);
         startPlugin(SECRET_KEY, 4);
-        persistence.hold = 7L;
-        final FutureTask<Void> polling = pollInBackground();
-        awaitSubmitted(7L);
+        // block 7 is never reported persisted, and the pull does not wait for it
+        persistence.skipPersist = 7L;
+        plugin.poller().poll();
         plugin.stop();
-        polling.get(60, TimeUnit.SECONDS);
-        assertThat(persistence.persisted).containsExactly(5L, 6L);
+        assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+        assertThat(persistence.persisted).contains(5L, 6L).doesNotContain(7L);
         final CloudStorageDownloadFaultIntegrationTest restarted = restartedPlugin(SECRET_KEY, 6);
         try {
             restarted.plugin.poller().poll();
@@ -521,13 +524,15 @@ class CloudStorageDownloadFaultIntegrationTest
     }
 
     /// Stands in for verification and persistence: records each submitted block and the node
-    /// whose copy it is, and reports it persisted, except a held block, which waits for
-    /// [#release(long)].
+    /// whose copy it is, and reports it persisted. A held block keeps the submission waiting until
+    /// [#release()]; a block to skip is never reported persisted.
     private final class Persistence implements BlockNotificationHandler {
         private final List<Long> submitted = new CopyOnWriteArrayList<>();
         private final List<Long> persisted = new CopyOnWriteArrayList<>();
         private final Map<Long, Long> sourceOf = new ConcurrentHashMap<>();
+        private final CountDownLatch released = new CountDownLatch(1);
         private volatile long hold = -1L;
+        private volatile long skipPersist = -1L;
 
         @Override
         public void handleUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
@@ -540,15 +545,22 @@ class CloudStorageDownloadFaultIntegrationTest
                 throw new IllegalStateException(e);
             }
             submitted.add(blockNumber);
-            if (blockNumber != hold) {
-                release(blockNumber);
+            if (blockNumber == hold) {
+                try {
+                    released.await();
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (blockNumber != skipPersist) {
+                persisted.add(blockNumber);
+                blockMessaging.sendBlockPersisted(
+                        new PersistedNotification(blockNumber, true, 0, BlockSource.CLOUD_STORAGE));
             }
         }
 
-        private void release(final long blockNumber) {
-            persisted.add(blockNumber);
-            blockMessaging.sendBlockPersisted(
-                    new PersistedNotification(blockNumber, true, 0, BlockSource.CLOUD_STORAGE));
+        private void release() {
+            released.countDown();
         }
     }
 }

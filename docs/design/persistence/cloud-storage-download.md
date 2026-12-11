@@ -212,7 +212,7 @@ Downloads within a window run in parallel; their results are submitted strictly 
 These checks only filter copies that are obviously broken, so that verification sessions are
 not wasted on them. Proof and chain verification stay in the verification plugin.
 
-### Submit and wait
+### Submit
 
 For each downloaded block, in order, the plugin sends
 
@@ -220,29 +220,41 @@ For each downloaded block, in order, the plugin sends
 new UnvalidatedBlockNotification(blockNumber, block, BlockSource.CLOUD_STORAGE)
 ```
 
-and waits for a successful `PersistedNotification` for that block number before moving on, the
-same way backfill waits for each chunk. Any source ends the wait: if the publisher or backfill
-persists the block first, the plugin does not wait for its own copy. Within a pull the plugin
-never resends a submission, since a resend would race the first one through verification.
+and moves on to the next block at once. It does not wait for the block to be persisted, which
+keeps the plugin a plain check-and-act loop and avoids the download-then-wait pattern that
+caused trouble in backfill. Each poll downloads the missing range, submits it in block order and
+returns. The poll after it starts at the block after the last one submitted, even when the stored
+blocks do not report those yet, so it never submits a block twice.
 
-The wait is bounded by `persistWaitTimeoutMs`. If the block is not persisted by then, the plugin
-logs it, counts a persist timeout, and ends the pull, so a lost notification cannot park the
-poll thread for good. The next poll recomputes `last` from the stored blocks: a block that
-persisted late is skipped as already stored, and only a block that really never came back is
-submitted again.
+Submitting in order needs no wait. Verification holds every result until its turn, `CLOUD_STORAGE`
+included, since `verification.allSourcesRequireOrdering` is `true` by default, and persistence
+follows verification. This also handles block 0 correctly, which must persist before later
+blocks.
 
-The plugin always submits in order and waits for each block, whatever the verification
-configuration, since the publisher never acknowledges past a gap (see
-[Acknowledgement](#acknowledgement)). This also keeps the plugin within the verification plugin's
-active session buffer and satisfies its result ordering, which applies to sources other than the
-publisher when `verification.allSourcesRequireOrdering` is `true` (the default). It also handles
-block 0 correctly, which must persist before later blocks.
+The blocks in flight are bounded. A block is in flight from its submission until it is stored, and
+the pull ends once `maxBlocksInFlight` blocks are in flight, so a node far behind does not
+overflow the verification plugin's active session buffer. The next poll goes on from the last
+submitted block once stored blocks have freed room.
 
-If verification fails for a `CLOUD_STORAGE` block, the plugin first checks the stored ranges.
-If the block is stored by now, another source persisted it in the meantime: the plugin counts it
-as already stored and moves on. Otherwise it counts a rejected copy and retries that block once
-from a different node's copy, since the copy may be bad. If that fails too, it counts a
-verification failure and the pull ends.
+The plugin tracks each submitted block with the node folder its copy came from, and handles the
+notifications of the blocks it submitted:
+
+* A persisted notification ends the tracking of the block. For the probe block of the pull in
+  progress, it also sets the probe block latency.
+* A verification failure of a `CLOUD_STORAGE` block caused by the copy (a bad block proof, or a
+  block that cannot be parsed or lacks a mandatory item or field) counts a rejected copy and
+  records the folder it came from for that block. The next download of that block skips that
+  folder, so the retry comes from another node's copy. When every folder is recorded for the
+  block, the plugin counts a verification failure and the pull ends.
+* Any other verification failure says nothing about the copy, such as an evicted session or a
+  block another source has verified. A failure that persistence reports for the block is the same.
+* In every failure case the submissions move back to just before the block, so the next poll
+  submits it again. If a block that was submitted is stored by another source meanwhile, it is
+  skipped as already stored.
+
+A lost notification cannot park the pull for good: when no block has been stored and none
+submitted for four poll intervals, the plugin drops the submissions it is tracking and the next
+poll submits them again from the last stored block.
 
 ### Acknowledgement
 
@@ -253,8 +265,8 @@ acknowledgement goes to every connected CN, and each CN can then drop that block
 before it from its buffer.
 
 The publisher never acknowledges past a gap. This is why the plugin submits the pull range in
-order, starting at `last stored + 1`, and waits for each block to be persisted before submitting
-the next: each block it pulls moves the acknowledgement forward by one.
+order, starting at `last stored + 1`: each block it pulls moves the acknowledgement forward by one
+once it is persisted.
 
 ### Block source
 
@@ -351,13 +363,10 @@ flowchart TD
     G -- bad copy --> G2{Another node left?}
     G2 -- yes --> G
     G2 -- no --> X["Count not present or<br/>download failure, end pull"]
-    G -- good copy --> S["Send UnvalidatedBlockNotification<br/>source CLOUD_STORAGE"]
-    S --> W{"Persisted?"}
-    W -- timeout --> T["Count persist timeout,<br/>end pull"]
-    W -- "verification failed" --> R{"Retried once<br/>already?"}
-    R -- "no: count rejected copy" --> G
-    R -- yes --> V["Count verification failure,<br/>end pull"]
-    W -- yes --> H{More blocks in range?}
+    G -- good copy --> L{"maxBlocksInFlight<br/>reached?"}
+    L -- yes --> T["End pull"]
+    L -- no --> S["Send UnvalidatedBlockNotification<br/>source CLOUD_STORAGE"]
+    S --> H{More blocks in range?}
     H -- yes --> E
     H -- no --> B
 ```
@@ -383,7 +392,7 @@ sequenceDiagram
         Ver->>MF: VerificationNotification(CLOUD_STORAGE)
         MF->>Store: persist
         Store->>MF: PersistedNotification(CLOUD_STORAGE)
-        MF->>CSDP: persisted, next block
+        MF->>CSDP: persisted (probe block latency)
         MF->>Pub: persisted, acknowledge to CNs
     end
 ```
@@ -404,7 +413,7 @@ All properties are under the `cloud.storage.download` namespace.
 | `aheadThresholdBlocks` | `10`    | The probe block is `last stored + this`. Must be positive and below the CN buffer limit.        |
 | `downloadWindow`       | `10`    | Blocks downloaded in parallel before being submitted in order. Must be positive.                |
 | `requestTimeoutMs`     | `10000` | Timeout for one bucket request.                                                                 |
-| `persistWaitTimeoutMs` | `90000` | How long to wait for the persisted notification of one block before ending the pull.            |
+| `maxBlocksInFlight`    | `50`    | Most blocks submitted and not stored yet. A pull ends at this many. Must be positive.           |
 
 The defaults of `aheadThresholdBlocks` and `pollIntervalMs` are a starting point, to be refined
 through testing in real environments. A threshold below 10 is too aggressive: the plugin would
@@ -415,9 +424,11 @@ more time, at the cost of a longer catch-up and of the latency goal. When tuning
 * A probe can find the node behind up to one poll interval after it crossed the threshold, and
   that delay comes out of the margin left before the CN buffer fills. The poll interval must
   therefore stay below `(CN buffer limit - threshold) x block time`.
-* The poll interval and the persist round trip of every block in the pull range come out of the
-  30 second latency budget, so the threshold bounds the pull's duration as well as the CN buffer
-  margin.
+* The poll interval and the download and submission of every block in the pull range come out
+  of the 30 second latency budget, so the threshold bounds the pull's duration as well as the CN
+  buffer margin.
+* `maxBlocksInFlight` must stay below `verification.activeSessionsBufferSize`, which is shared
+  with the publisher and backfill, so a pull leaves room for live blocks.
 
 The following are deliberately not configuration:
 
@@ -441,25 +452,25 @@ counters, so the keys below do not end in it.
 | `cloud_download_request_failures`       | counter | Bucket requests (probe or download) that timed out or failed with an S3 error; a plain 404 is not counted.      |
 | `cloud_download_copies_downloaded`      | counter | Copies downloaded in full, usable or not.                                                                       |
 | `cloud_download_copy_latency_ns`        | counter | Total time spent downloading those copies, in nanoseconds.                                                      |
-| `cloud_download_probe_block_latency_ms` | gauge   | For the last pull that persisted its probe block: persistence time minus the probe block's consensus timestamp. |
+| `cloud_download_probe_block_latency_ms` | gauge   | For the last probe block a pull submitted and saw persisted: persistence time minus its consensus timestamp.    |
 
 `cloud_download_blocks` is incremented once per block, when the plugin is done with it:
 
 |       `result`        |                                           The block                                            |
 |-----------------------|------------------------------------------------------------------------------------------------|
-| `persisted`           | Was persisted from the bucket copy (a persisted notification with source `CLOUD_STORAGE`).     |
-| `already_stored`      | Was stored by another source, before download, during the wait or after a failed verification. |
+| `submitted`           | Was submitted from the bucket copy.                                                            |
+| `already_stored`      | Was stored by another source before it was downloaded or submitted.                            |
 | `not_present`         | Had no object in any node folder.                                                              |
 | `download_failed`     | Had objects, but no usable copy.                                                               |
-| `verification_failed` | Failed verification for two copies and was not stored by another source.                       |
-| `persist_timeout`     | Was not persisted within `persistWaitTimeoutMs`.                                               |
+| `verification_failed` | Had every folder's copy fail verification.                                                     |
 
-The last four end the pull. Blocks the pull never reached, because it ended early or a bucket
+The last three end the pull. Blocks the pull never reached, because it ended early or a bucket
 request failed, are not counted. `copies_rejected` and `request_failures` stay separate counters
 because they count copies and requests, not blocks.
 
-`cloud_download_blocks{result="persisted"}` is the recovery signal: streaming from the CNs failed
-and the bucket filled the gap, so any non-zero value deserves an alert and an explanation.
+`cloud_download_blocks{result="submitted"}` is the recovery signal: streaming from the CNs failed
+and the bucket filled the gap, so any non-zero value deserves an alert and an explanation. A block
+resubmitted after a failure counts again.
 
 The average download time of a copy is the rate of `cloud_download_copy_latency_ns` divided by
 the rate of `cloud_download_copies_downloaded`, the same pattern as the `cloud-storage-expanded`
@@ -468,7 +479,7 @@ available; they can be added once it does.
 
 `cloud_download_probe_block_latency_ms` measures the latency goal. The consensus timestamp comes
 from the probe block's header, so it needs no extra request. A pull that ends before its probe
-block is persisted leaves the gauge unchanged. An alert on this gauge staying above 30000 shows
+block is persisted, or whose persisted notification never arrives, leaves the gauge unchanged. An alert on this gauge staying above 30000 shows
 that a pull missed the 30 second goal.
 
 The epic also lists a gauge of how far the bucket is ahead of this node. It is not measured: the
@@ -486,8 +497,9 @@ so that distance is unknown.
 | Bad zstd, parse error, wrong block number | DEBUG; `copies_rejected` incremented; try the next node folder.                                                  |
 | No node folder has a usable copy          | Block counted as `not_present`, or as `download_failed` with a WARNING; pull ends; next poll starts again.       |
 | Request timeout or S3 error               | `request_failures` incremented and logged; pull ends; next poll starts again. Never propagated to other plugins. |
-| Verification fails for a pulled block     | `copies_rejected` incremented; retried once from another folder; then `verification_failed`, WARNING, pull ends. |
-| No persisted notification in time         | Block counted as `persist_timeout` and logged; pull ends; next poll starts again from the last stored block.     |
+| Verification fails for a pulled block     | `copies_rejected` incremented, folder skipped for that block; next poll submits it from another folder; with none left, `verification_failed`, WARNING, pull ends. |
+| Blocks in flight reach the limit          | Pull ends; next poll goes on from the last submitted block once stored blocks free room.                         |
+| No notification for the submitted blocks  | After four poll intervals without a stored or submitted block, the plugin submits them again from the last stored block. |
 | `RuntimeException` in the poll task       | Caught and logged at WARNING so the scheduled task keeps running.                                                |
 
 Once the node has started, the plugin is fault-isolated: nothing it does can stop the publisher,
@@ -525,22 +537,22 @@ idle WARNING).
     node again. All copies bad gives `result="download_failed"` and ends the pull; the object
     missing from every folder gives `result="not_present"`.
 13. **Already stored:** a block stored by the publisher during the pull is skipped and counted
-    as `already_stored`. A block the publisher persists after the plugin submitted it ends the
-    wait and is counted as `already_stored`, not `persisted`; a verification failure for it is
-    counted as `already_stored`, not `verification_failed`.
-14. **Verification failure:** the block is retried once from another node and the first copy is
-    counted as rejected; a second failure counts `verification_failed` and ends the pull.
-15. **Persist timeout:** a persisted notification later than `persistWaitTimeoutMs` ends the pull
-    without a second submission and counts `persist_timeout`; when the notification arrives
-    before the next poll, that poll skips the block as `already_stored`.
+    as `already_stored`.
+14. **Verification failure:** a copy-fault failure counts the first copy as rejected and records
+    its folder; the next poll submits the block from another node's copy. When every folder is
+    recorded, `verification_failed` is counted and the pull ends. A failure that does not judge
+    the copy only moves the submissions back.
+15. **No wait and in-flight bound:** a pull submits its whole range with no persisted notification,
+    the next poll does not submit those blocks again, and a pull ends at `maxBlocksInFlight`
+    blocks submitted and not stored, going on once stored blocks free room.
 16. **Metrics:** each `result` value moves as described in scenarios 5 to 15, each block of a
     finished pull is counted exactly once, blocks after the point where a pull ended are not
     counted, and a stubbed request timeout or S3 error increments
     `cloud_download_request_failures` while a 404 does not. Every copy read in full, usable or
     not, increments `cloud_download_copies_downloaded` and adds its time to
     `cloud_download_copy_latency_ns`. `cloud_download_probe_block_latency_ms` is set from the
-    probe block's consensus timestamp when its persisted notification arrives, and stays
-    unchanged by a pull that ends before that.
+    probe block's consensus timestamp when its persisted notification arrives, without a wait,
+    and stays unchanged when it never arrives.
 17. **Verification source:** a `CLOUD_STORAGE` unvalidated block notification yields verification and
     persisted notifications carrying `CLOUD_STORAGE`; the backfill plugin ignores them; the
     publisher acknowledges them.
@@ -561,7 +573,7 @@ unit test 17 and the end-to-end tests.
     no block has been downloaded or submitted.
 20. **Pull from the source node:** all three folders hold `[last + 1, target]`. Every block is
     downloaded from the folder in which the probe found `target`, and the blocks are submitted
-    in order. `cloud_download_blocks{result="persisted"}` equals the size of the pull range.
+    in order. `cloud_download_blocks{result="submitted"}` equals the size of the pull range.
 21. **Fallback for one block:** in the source node's folder one block is corrupt and another is
     missing. Those two blocks come from another folder, every other block from the source node,
     and all are submitted in order. `cloud_download_copies_rejected` is 1.
@@ -604,12 +616,12 @@ layout.
 29. **One Tier 1 blocked:** the publish port of one Tier 1 is blocked while the other Tier 1s keep
     receiving blocks. Once the blocked node is `aheadThresholdBlocks` behind, the plugin pulls
     from the bucket even though its peers have the blocks,
-    `cloud_download_blocks{result="persisted"}` increases, and blocks that backfill stored first
+    `cloud_download_blocks{result="submitted"}` increases, and blocks that backfill stored first
     are counted as `already_stored`. The node ends with a gap-free chain.
 30. **All Tier 1s blocked past the CN buffer:** the publish ports of all Tier 1s are blocked for
     longer than the CN buffer covers, so the CNs no longer hold the oldest missing blocks. After
     unblocking, a Tier 1 catches up from the bucket with a gap-free chain,
-    `cloud_download_blocks{result="persisted"}` increases, and the other Tier 1s backfill from
+    `cloud_download_blocks{result="submitted"}` increases, and the other Tier 1s backfill from
     it.
 31. **Streaming resumes mid-pull:** the publish ports are unblocked while a pull is running. The
     publisher and the plugin both deliver blocks; no publisher stream is torn down, no error is
