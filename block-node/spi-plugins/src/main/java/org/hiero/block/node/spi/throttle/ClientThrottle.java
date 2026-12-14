@@ -8,12 +8,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/// Per-client admission decision and state for one `(service, method)` combination: a
-/// GCRA-rate-limited, concurrency-capped, TTL-evicted pool of client state, shared by
-/// [ThrottledServiceInterface]. The node-wide ceiling lives separately in [GlobalConcurrencyGate].
+/// Per-client admission decision and state for one `(service, method, weight class)` combination:
+/// a GCRA-rate-limited, concurrency-capped, TTL-evicted pool of client state, used by
+/// [ThrottledServiceInterface] and [WeightedThrottledServiceInterface]. The node-wide ceiling
+/// lives separately in [GlobalConcurrencyGate].
 ///
 /// [#tryAdmit] checks in order, first rejection wins: global concurrency, per-client concurrency,
-/// then the GCRA rate check last since it's the only state-mutating check.
+/// then the GCRA rate check. The rate check runs last because an admitted one advances the
+/// client's theoretical arrival time, which could not be rolled back if a later check rejected.
 final class ClientThrottle {
     private final PerClientThrottleSettings settings;
     private final GlobalConcurrencyGate globalGate;
@@ -77,8 +79,8 @@ final class ClientThrottle {
     /// Attempts to admit a call from `clientKey`, applying the decision order described in the
     /// class-level documentation.
     ///
-    /// Like [GlobalConcurrencyGate#tryAdmit], reservation and release happen at two different
-    /// points in time this method has no visibility into: the permits are reserved the instant
+    /// Reservation and release happen at two different points in time this method has no
+    /// visibility into: the permits are reserved the instant
     /// this method is called, but must stay held for the entire in-flight call. An admitted call is
     /// handed a `Runnable` (wrapped in [AdmissionResult#admitted]) that the caller invokes whenever
     /// the call actually completes, rather than this method releasing the permits itself.
