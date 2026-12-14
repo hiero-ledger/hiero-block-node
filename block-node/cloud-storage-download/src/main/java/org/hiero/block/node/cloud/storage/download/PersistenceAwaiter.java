@@ -24,7 +24,10 @@ class PersistenceAwaiter {
     private static final System.Logger LOGGER = System.getLogger(PersistenceAwaiter.class.getName());
 
     /// The verification failures caused by the content of the copy. Any other type, including
-    /// one added later, does not count against the copy.
+    /// one added later, does not count against the copy. `UNSUPPORTED_STREAM_FORMAT` also covers
+    /// a block hashed with an algorithm other than SHA-256: every copy of such a block fails the
+    /// same way, so the retry from another folder cannot help, and verification logs the
+    /// algorithm.
     private static final Set<FailureType> COPY_FAULTS = EnumSet.of(
             FailureType.BAD_BLOCK_PROOF,
             FailureType.UNABLE_TO_PARSE,

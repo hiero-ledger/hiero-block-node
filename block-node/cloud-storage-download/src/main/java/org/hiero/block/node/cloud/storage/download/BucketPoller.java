@@ -555,8 +555,8 @@ class BucketPoller implements Runnable {
         }
 
         /// Ends the pull at a block whose copies failed verification and that has no other copy.
-        /// Bucket copies that fail verification point to a defect or malice in the uploads, so
-        /// this is a WARNING.
+        /// Bucket copies that fail verification point to a defect or malice in the uploads, or to
+        /// a block hashed with an algorithm this node does not support, so this is a WARNING.
         private void verificationFailed(final long blockNumber) {
             metrics.blocksVerificationFailed().increment();
             LOGGER.log(WARNING, "No copy of block {0} in the bucket passed verification", blockNumber);
