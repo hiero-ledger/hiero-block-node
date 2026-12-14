@@ -3,7 +3,7 @@
 ## Purpose
 
 Cryptographically confirms that blocks were signed by a threshold of network stake using TSS
-([HIP-1200](https://hips.hedera.com/hip/hip-1200)).
+([HIP-1200](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1200.md)).
 For the broader block verification design, see
 [`docs/design/block-verification.md`](block-verification.md).
 

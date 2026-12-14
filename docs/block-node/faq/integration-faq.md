@@ -282,13 +282,13 @@ const adminKey = PrivateKey.generateED25519();
 Mirror Nodes transition from **polling record files from cloud storage** to **subscribing
 to a long-lived gRPC stream from a Block Node**:
 
-|    Dimension     |         Before cutover (record stream)         |                                  After cutover (block stream)                                  |
-|------------------|------------------------------------------------|------------------------------------------------------------------------------------------------|
-| Transport        | Poll GCS / S3 buckets                          | Subscribe to Block Node via gRPC                                                               |
-| Encoding         | `.rcd` + sidecar + signature files             | `BlockItem` messages in a single stream                                                        |
-| Verification     | Per-node RSA signatures, majority verification | Single `BlockProof` per block                                                                  |
-| Source discovery | Operator-configured bucket URL                 | On-chain registry ([HIP-1137](https://hips.hedera.com/hip/hip-1137)) or operator-supplied list |
-| Switch trigger   | Manual reconfiguration                         | Automatic on HAPI version ≥ 0.76.0 (Mirror Node v0.155+)                                       |
+|    Dimension     |         Before cutover (record stream)         |                                                          After cutover (block stream)                                                           |
+|------------------|------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------|
+| Transport        | Poll GCS / S3 buckets                          | Subscribe to Block Node via gRPC                                                                                                                |
+| Encoding         | `.rcd` + sidecar + signature files             | `BlockItem` messages in a single stream                                                                                                         |
+| Verification     | Per-node RSA signatures, majority verification | Single `BlockProof` per block                                                                                                                   |
+| Source discovery | Operator-configured bucket URL                 | On-chain registry ([HIP-1137](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1137.md)) or operator-supplied list |
+| Switch trigger   | Manual reconfiguration                         | Automatic on HAPI version ≥ 0.76.0 (Mirror Node v0.155+)                                                                                        |
 
 > See [Record Stream to Block Stream Migration](../record-stream-to-block-stream-migration.md) for more details.
 
