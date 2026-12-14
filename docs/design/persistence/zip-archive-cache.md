@@ -126,8 +126,8 @@ only decides how to reach the entry's bytes.
 3. If the cache holds a handle for the path, `acquire` takes a reference on it and uses it if the handle's
    `fileKey()` matches. If it does not match, the archive was replaced: `acquire` retires the stale handle,
    which removes it from the cache and closes it once its current readers release it, gives back its
-   reference and continues as on a miss. On a miss, it opens the archive with `FileSystems.newFileSystem(Path)`
-   and inserts the new handle. See [Deleted or replaced archives](#deleted-or-replaced-archives).
+   reference and continues as on a miss. On a miss, it opens the archive read-only with
+   `FileSystems.newFileSystem(path, Map.of("accessMode", "readOnly"))` and inserts the new handle. See [Deleted or replaced archives](#deleted-or-replaced-archives).
 4. `blockAccessor` looks up the block's entry in the handle's filesystem, using the same entry and compression
    detection as today (`BlockPath.computeExistingBlockPath`, with an overload that takes an open filesystem).
    If the entry is missing, the reference is released and no accessor is returned.
@@ -137,8 +137,8 @@ only decides how to reach the entry's bytes.
 Any exception between steps 3 and 5 releases the reference before it is reported, so a failed lookup never
 leaves a handle in use forever.
 
-`FileSystems.newFileSystem(Path)` creates an independent zip filesystem on every call, even for a file that
-is already open, so the cache needs no unique paths or hard links. The minimum and maximum stored block
+`FileSystems.newFileSystem(Path, Map)` creates an independent zip filesystem on every call, even for a file
+that is already open, so the cache needs no unique paths or hard links. The minimum and maximum stored block
 lookups open archives directly and do not go through the cache: they run once, at plugin start.
 
 ### Reference counting without locks
@@ -176,6 +176,12 @@ bound, the least recently used idle handle is claimed, removed with `remove(path
 Handles in use are never evicted, so the cache can stay above its bound while they are in use, by at most the
 number of archives being read at the same moment, and it shrinks on a later insertion once they are released.
 There is no eviction by time.
+
+A reader holds its handle only while it reads one block: a subscriber session closes its accessor after every
+block, so between two blocks its handle is idle. When more readers than the bound read different archives at
+the same time, each insertion evicts another reader's idle handle, and most reads miss. Each miss still costs
+one open of the archive, where the previous accessor costs two opens and a hard link on every read, so a cache
+that is too small is slower than one that fits the readers but not slower than the previous accessor.
 
 Finding the least recently used handle scans the map. The map holds a handful of entries, so a scan is
 cheaper than keeping a separate ordered structure in step with it.
@@ -331,6 +337,19 @@ Chosen: the lookups of the lowest and highest stored block keep opening archives
 Reason: they run once, when the plugin starts, and look at the archives at the two ends of the store.
 Caching them would gain nothing and would fill the cache with archives no reader asked for.
 
+### 8. Open cached archives read-only
+
+Chosen: the cache opens every archive with the zip filesystem's `accessMode` option set to `readOnly`.
+
+Reason: the plugin never writes through a cached filesystem, so today this changes nothing at run time. It
+makes a write through a cached filesystem, should one ever be added by mistake, fail at once with
+`ReadOnlyFileSystemException`. Without it the zip filesystem would keep the write in memory and write the
+whole archive back to its path when the handle closes, and for a retired handle that path may already hold
+the archive that replaced it.
+
+Rejected alternative: rely on the zip filesystem's default. It opens a file read-only only when the process
+cannot write to it, which says nothing about intent and depends on how the store is mounted.
+
 ## Diagram
 
 ### Handle lifecycle
@@ -374,7 +393,7 @@ sequenceDiagram
     alt cache hit
         C->>H: take a reference, check that the handle's fileKey matches
     else cache miss
-        C->>FS: FileSystems.newFileSystem(path)
+        C->>FS: FileSystems.newFileSystem(path, accessMode readOnly)
         C->>C: putIfAbsent(path, new handle)
         C->>C: read the attributes again, retire the handle if the file changed
         C->>C: evict least recently used idle handles over the bound
@@ -422,13 +441,26 @@ exists, so the cached path can be turned off again without a release if a proble
 `maxCachedZipArchives` has a minimum of 1. There is no maximum, because the right value depends on the
 number of readers and on the archive size; see [Cost of an open handle](#cost-of-an-open-handle).
 
+The number of concurrent readers is capped by the shared block read bulkhead, `blockReadBulkhead.permits`
+(50 by default), which covers every read from block storage. With more readers of different archives than
+`maxCachedZipArchives`, the hit rate falls (see [Eviction](#eviction)); the hit and miss counters show
+when that happens.
+
 ## Metrics
 
-None. The cache adds no metrics.
+The default is flipped only after the cache has run on BNCE (decision 6), and `maxCachedZipArchives` is
+sized to the number of concurrent readers. `files_historic_blocks_read` counts reads on both paths and says
+nothing about hits, so the cache adds three metrics of its own:
 
-Hit and miss counters and a gauge of open handles were considered and left out: the cache is small, its
-behaviour follows directly from the read pattern, and `files_historic_blocks_read` already counts the reads
-it serves. They can be added if operators need them to tune `maxCachedZipArchives`.
+| Metric                                  | Type    | Description                                                                                   |
+|:----------------------------------------|:--------|:----------------------------------------------------------------------------------------------|
+| `files_historic_zip_cache_hits`         | Counter | Reads served from a cached handle whose `fileKey()` matched.                                  |
+| `files_historic_zip_cache_misses`       | Counter | Reads that opened the archive, including after a claimed handle or a `fileKey()` mismatch.    |
+| `files_historic_zip_cache_open_handles` | Gauge   | Zip filesystems the cache holds open, including retired handles that readers are still using. |
+
+The gauge counts filesystems as they are opened and closed, not the size of the map, so retired handles
+are included. A value that stays above `maxCachedZipArchives` while reads are idle points to readers
+that do not close their accessors. The metrics only change while `cachedZipAccessorEnabled` is `true`.
 
 ## Exceptions
 
@@ -452,6 +484,14 @@ reading at random from one archive, it was several hundred times faster, because
 serializes on opening the archive and on creating links. The exact numbers depend on the machine and disk.
 The direction does not.
 
+The test archive holds 2,000 blocks, a fifth of a full archive with the default of 10,000. The gap grows
+with the number of blocks in the archive. Opening an archive reads its whole central directory, which has
+one entry per block, and the previous accessor opens the archive twice on every read. A cache hit looks the
+entry up in the table built when the archive was opened, so its cost does not depend on the number of
+blocks. On full archives the speedup should therefore grow roughly in proportion to the number of blocks,
+somewhat less because decompressing and parsing each block, and the old accessor's link creation,
+cost the same whatever the archive size.
+
 ## Risks
 
 * **Shared filesystem behaviour under load.** A long-lived zip filesystem shared by many readers is new to
@@ -465,18 +505,16 @@ The direction does not.
   `ZipBlockAccessor`, whose link stays on disk until the next restart. The cache makes the cost one file
   descriptor and one central directory instead of one link.
 
-## Open questions
-
-* Should the cache open archives read-only through the zip filesystem's `accessMode` option? The plugin
-  never writes through a cached filesystem, so it makes no functional difference, but it states the intent.
-* When should the flag and `ZipBlockAccessor` be removed?
-
 ## Acceptance Tests
 
 * Two reads of blocks in the same archive share one handle, and the archive stays cached after both are
   closed.
 * Exceeding the bound closes the least recently used idle archive; an archive in use is never closed by
   eviction.
+* Readers of more archives than the bound, taking turns one block at a time and each reading consecutive
+  blocks from its own archive, all get the right blocks. Every read misses, the cache holds no more than the
+  bound after each read, and every filesystem it opened is closed after the plugin stops. The same readers
+  on concurrent threads also all get the right blocks and leave no filesystem open.
 * After an archive is deleted or replaced and evicted, a new read sees the new file, and a reader still
   using the old handle can finish its read; the old filesystem closes on the last release.
 * A handle opened on an archive that is replaced before the handle is inserted is not served to the next
@@ -489,5 +527,8 @@ The direction does not.
 * Closing one accessor from several threads at once releases its reference exactly once.
 * A failed entry lookup releases the reference it took.
 * Stopping the plugin closes every cached archive.
+* A known sequence of reads moves the hit and miss counters by the expected amounts. The open handles gauge
+  counts a retired handle until its last reader releases it, falls to the number of cached handles once all
+  readers have closed, and falls to zero after the plugin stops.
 * With the default configuration (`cachedZipAccessorEnabled=false`), reads go through `ZipBlockAccessor` as
   before.
