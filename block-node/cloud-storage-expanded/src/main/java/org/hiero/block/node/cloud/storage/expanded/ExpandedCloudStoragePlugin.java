@@ -27,10 +27,10 @@ import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.BlockNodePlugin;
 import org.hiero.block.node.spi.ServiceBuilder;
 import org.hiero.block.node.spi.blockmessaging.BlockMessagingFacility;
-import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
-import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockHandler;
 import org.hiero.block.node.spi.threading.ThreadPoolManager;
 import org.hiero.metrics.LongCounter;
 import org.hiero.metrics.LongGauge;
@@ -45,11 +45,11 @@ import org.hiero.metrics.core.MetricRegistry;
 /// queryable and suits consumers that want block-level granularity in the cloud with
 /// minimal latency.
 ///
-/// ## Trigger: {@link VerificationNotification}
-/// The plugin reacts to `handleVerification()` rather than `handlePersisted()`.
+/// ## Trigger: {@link VerifiedBlockEvent}
+/// The plugin reacts to `handleVerifiedBlock()` rather than `handlePersisted()`.
 /// This allows cloud upload and local file storage (`blocks-file-recent`) to run in
-/// parallel — each registered handler gets its own virtual thread. Block bytes are taken
-/// directly from `notification.block()`, eliminating any dependency on the local
+/// parallel: each registered handler gets its own thread. Block bytes are taken
+/// directly from `event.block()`, eliminating any dependency on the local
 /// historical block provider.
 ///
 /// ## Async upload via CompletionService
@@ -77,7 +77,7 @@ import org.hiero.metrics.core.MetricRegistry;
 /// Uploads are performed via {@link BuckyS3UploadClient}, a package-private concrete
 /// class that wraps `com.hedera.bucky.S3Client` directly. Unit tests inject a
 /// custom {@link S3UploadClient} implementation via the package-private constructor.
-public class ExpandedCloudStoragePlugin implements BlockNodePlugin, BlockNotificationHandler {
+public class ExpandedCloudStoragePlugin implements BlockNodePlugin, VerifiedBlockHandler {
 
     // ---- Metric keys --------------------------------------------------------
 
@@ -226,7 +226,7 @@ public class ExpandedCloudStoragePlugin implements BlockNodePlugin, BlockNotific
             LOGGER.log(
                     WARNING, "cloud.storage.expanded.secretKey is blank; S3 uploads will be skipped until configured.");
         }
-        blockMessaging.registerBlockNotificationHandler(this, false, name());
+        blockMessaging.registerVerifiedBlockHandler(this, false, name());
     }
 
     /// {@inheritDoc}
@@ -266,7 +266,7 @@ public class ExpandedCloudStoragePlugin implements BlockNodePlugin, BlockNotific
     @Override
     public void stop() {
         // Unregister first so no new upload tasks are submitted during drain.
-        blockMessaging.unregisterBlockNotificationHandler(this);
+        blockMessaging.unregisterVerifiedBlockHandler(this);
         if (scheduler != null) {
             scheduler.shutdown();
             try {
@@ -340,33 +340,25 @@ public class ExpandedCloudStoragePlugin implements BlockNodePlugin, BlockNotific
         }
     }
 
-    // ---- BlockNotificationHandler -------------------------------------------
+    // ---- VerifiedBlockHandler -----------------------------------------------
 
     /// {@inheritDoc}
     ///
     /// Submits this block as a new {@link SingleBlockStoreTask} to the {@link CompletionService}.
     /// The resulting {@link PersistedNotification} is published by {@link #drainTick}.
     @Override
-    public void handleVerification(@NonNull final VerificationNotification notification) {
+    public void handleVerifiedBlock(final VerifiedBlockEvent event) {
         if (s3Client == null) {
-            LOGGER.log(
-                    TRACE, "Skipping upload for block {0}: S3 client is not configured.", notification.blockNumber());
-        } else if (!notification.success()) {
-            LOGGER.log(
-                    TRACE, "Skipping upload for block {0}: verification did not succeed.", notification.blockNumber());
-        } else if (notification.blockNumber() < 0) {
-            LOGGER.log(INFO, "Skipping upload: invalid block number {0}.", notification.blockNumber());
-        } else if (notification.block() == null) {
-            LOGGER.log(INFO, "Skipping upload for block {0}: block payload is null.", notification.blockNumber());
+            LOGGER.log(TRACE, "Skipping upload for block {0}: S3 client is not configured.", event.blockNumber());
         } else {
-            final String objectKey = buildBlockObjectKey(notification.blockNumber());
+            final String objectKey = buildBlockObjectKey(event.blockNumber());
             completionService.submit(new SingleBlockStoreTask(
-                    notification.blockNumber(),
-                    notification.block(),
+                    event.blockNumber(),
+                    event.block(),
                     s3Client,
                     objectKey,
                     config.storageClass().name(),
-                    notification.source(),
+                    event.source(),
                     retryBuffer));
         }
     }

@@ -530,13 +530,8 @@ class LiveStreamPublisherManagerTest {
             void noResendForPreEarliestManagedBlockAfterVerificationFailure() {
                 final LiveStreamPublisherManager embManager = managerWithAcceptedPreEmbBlock();
 
-                embManager.handleVerification(new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.UNABLE_TO_PARSE),
-                        PRE_EMB_BLOCK,
-                        null,
-                        null,
-                        BlockSource.PUBLISHER));
+                embManager.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.UNABLE_TO_PARSE), PRE_EMB_BLOCK, BlockSource.PUBLISHER));
 
                 final ActionForBlock action = embManager.endOfBlock(PRE_EMB_BLOCK + 1L);
                 assertThat(action.action()).isNotEqualTo(BlockAction.RESEND);
@@ -915,64 +910,18 @@ class LiveStreamPublisherManagerTest {
             }
         }
 
-        /// Tests for [LiveStreamPublisherManager#handleVerification(VerificationNotification)].
+        /// Tests for [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)].
         @Nested
-        @DisplayName("handleVerification() Tests")
+        @DisplayName("handleFailedVerification() Tests")
         class HandleVerificationTests {
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
-            /// does nothing when the notification states that the block has passed verification.
-            /// We expect that no responses are sent.
-            @Test
-            @DisplayName("handleVerification() does nothing when block has passed verification, no responses sent")
-            void testHandleVerificationPassed() {
-                // We need to send a request via the publisher handler first,
-                // This will properly update the internal state of the manager
-                // so we can assert correctly. We aim to increment the next
-                // unstreamed block number to 1L so we have a gap between
-                // latest persisted (which should be -1L) and next unstreamed.
-                // This is an expected condition during normal operation.
-                final TestBlock block = TestBlockBuilder.generateBlockWithNumber(0);
-                // Now we build the request
-                final BlockItemSetUnparsed itemSet = block.asItemSetUnparsed();
-                final PublishStreamRequestUnparsed request = PublishStreamRequestUnparsed.newBuilder()
-                        .blockItems(itemSet)
-                        .build();
-                // We send the request to the publisher handler.
-                // This will update the next unstreamed block number to 1L as
-                // soon as we start streaming, i.e. a handler has queried the
-                // manager for a block action for block 0L and at that point it
-                // was the next expected block.
-                publisherHandler.onNext(request);
-                endThisBlock(publisherHandler, block.number());
-                // Build a verification notification with passed verification.
-                // Source must be publisher.
-                final VerificationNotification notification =
-                        new VerificationNotification(true, null, block.number(), null, null, BlockSource.PUBLISHER);
-                // Call
-                toTest.handleVerification(notification);
-                // Assert that no responses have been sent.
-                assertThat(responsePipeline.getOnNextCalls()).isEmpty();
-                assertThat(responsePipeline2.getOnNextCalls()).isEmpty();
-                // Assert no other responses sent
-                assertThat(responsePipeline.getOnErrorCalls()).isEmpty();
-                assertThat(responsePipeline.getOnSubscriptionCalls()).isEmpty();
-                assertThat(responsePipeline.getOnCompleteCalls().get()).isEqualTo(0);
-                assertThat(responsePipeline.getClientEndStreamCalls().get()).isEqualTo(0);
-                assertThat(responsePipeline2.getOnErrorCalls()).isEmpty();
-                assertThat(responsePipeline2.getOnSubscriptionCalls()).isEmpty();
-                assertThat(responsePipeline2.getOnCompleteCalls().get()).isEqualTo(0);
-                assertThat(responsePipeline2.getClientEndStreamCalls().get()).isEqualTo(0);
-            }
-
-            /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// does nothing when the failed block's number is equal the
             /// latest know block in the manager.
             /// We expect that no responses are sent.
             @Test
             @DisplayName(
-                    "handleVerification() does nothing when block number of failed block is equal to the latest known")
+                    "handleFailedVerification() does nothing when block number of failed block is equal to the latest known")
             void testHandleVerificationEqualToLatest() {
                 // We need to send a request via the publisher handler first,
                 // This will properly update the internal state of the manager
@@ -1009,14 +958,9 @@ class LiveStreamPublisherManagerTest {
                 // Build a verification notification with block number equal to the latest known.
                 // Source must be publisher.
                 final VerificationNotification notification = new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        block.number(),
-                        null,
-                        null,
-                        BlockSource.PUBLISHER);
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), block.number(), BlockSource.PUBLISHER);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // Assert that only an Acknowledgement response has been sent,
                 // this is because of the persisted notification. No other
                 // responses should be sent.
@@ -1029,13 +973,13 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// does nothing when the failed block's number is lower than the
             /// latest know block in the manager.
             /// We expect that no responses are sent.
             @Test
             @DisplayName(
-                    "handleVerification() does nothing when block number of failed block is lower than the latest known")
+                    "handleFailedVerification() does nothing when block number of failed block is lower than the latest known")
             void testHandleVerificationLowerThanLatest() {
                 // We need to send a request via the publisher handler first,
                 // This will properly update the internal state of the manager
@@ -1072,14 +1016,9 @@ class LiveStreamPublisherManagerTest {
                 // Build a verification notification with block number lower than the latest known.
                 // Source must be publisher.
                 final VerificationNotification notification = new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        block.number() - 1L,
-                        null,
-                        null,
-                        BlockSource.PUBLISHER);
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), block.number() - 1L, BlockSource.PUBLISHER);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // Assert that only an Acknowledgement response has been sent,
                 // this is because of the persisted notification. No other
                 // responses should be sent.
@@ -1092,25 +1031,20 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// does nothing when the failed block's number is equal the
             /// next unstreamed block in the manager.
             /// We expect that no responses are sent.
             @Test
             @DisplayName(
-                    "handleVerification() does nothing when block number of failed block is equal to the next unstreamed")
+                    "handleFailedVerification() does nothing when block number of failed block is equal to the next unstreamed")
             void testHandleVerificationEqualToNext() {
                 // Initially, the next unstreamed block number is 0L.
                 final long streamedBlockNumber = 0L;
                 final VerificationNotification notification = new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        streamedBlockNumber,
-                        null,
-                        null,
-                        BlockSource.PUBLISHER);
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), streamedBlockNumber, BlockSource.PUBLISHER);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // Assert that no responses have been sent.
                 assertThat(responsePipeline.getOnNextCalls()).isEmpty();
                 // Assert no other responses sent
@@ -1121,25 +1055,20 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// does nothing when the failed block's number is higher than the
             /// next unstreamed block in the manager.
             /// We expect that no responses are sent.
             @Test
             @DisplayName(
-                    "handleVerification() does nothing when block number of failed block is higher than the next unstreamed")
+                    "handleFailedVerification() does nothing when block number of failed block is higher than the next unstreamed")
             void testHandleVerificationHigherThanNext() {
                 // Initially, the next unstreamed block number is 0L.
                 final long streamedBlockNumber = 1L;
                 final VerificationNotification notification = new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        streamedBlockNumber,
-                        null,
-                        null,
-                        BlockSource.PUBLISHER);
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), streamedBlockNumber, BlockSource.PUBLISHER);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // Assert that no responses have been sent.
                 assertThat(responsePipeline.getOnNextCalls()).isEmpty();
                 // Assert no other responses sent
@@ -1150,13 +1079,13 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// will produce a [PublishStreamResponse.EndOfStream] response with
             /// [Code#BAD_BLOCK_PROOF] to the response pipeline of the handler
             /// that supplied the block with invalid proof.
             @Test
             @DisplayName(
-                    "handleVerification() BAD_BLOCK_PROOF response is sent by the handler that supplied a block with invalid proof when verification fails")
+                    "handleFailedVerification() BAD_BLOCK_PROOF response is sent by the handler that supplied a block with invalid proof when verification fails")
             void testHandleVerificationBadBlockProof() {
                 // We need to send a request via the publisher handler first,
                 // This will properly update the internal state of the manager
@@ -1180,14 +1109,9 @@ class LiveStreamPublisherManagerTest {
                 // Now, the publisher has sent the targeted block with broken proof.
                 // We can now build a verification notification with failed verification.
                 final VerificationNotification notification = new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        block.number(),
-                        null,
-                        null,
-                        BlockSource.PUBLISHER);
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), block.number(), BlockSource.PUBLISHER);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // Assert that the response pipeline has received a BAD_BLOCK_PROOF response, because the
                 // publisher we used has sent a block with invalid proof.
                 final List<PublishStreamResponse> onNextCalls = responsePipeline.getOnNextCalls();
@@ -1218,7 +1142,7 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// will not handle the notification of a failed block if the [BlockSource] is not
             /// [BlockSource#PUBLISHER]. No responses are expected to be sent and no metrics are
             /// expected to be updated.
@@ -1228,7 +1152,7 @@ class LiveStreamPublisherManagerTest {
                     names = {"PUBLISHER"},
                     mode = EnumSource.Mode.EXCLUDE)
             @DisplayName(
-                    "handleVerification() no handling when the BlockSource is not PUBLISHER, no responses of any kind sent")
+                    "handleFailedVerification() no handling when the BlockSource is not PUBLISHER, no responses of any kind sent")
             void testHandleVerificationNoPublisherSource(final BlockSource blockSource) {
                 // We need to send a request via the publisher handler first,
                 // This will properly update the internal state of the manager
@@ -1252,14 +1176,9 @@ class LiveStreamPublisherManagerTest {
                 // Now, the publisher has sent the targeted block with broken proof.
                 // We can now build a verification notification with failed verification.
                 final VerificationNotification notification = new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        block.number(),
-                        null,
-                        null,
-                        blockSource);
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), block.number(), blockSource);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // Assert that no shared metrics are updated
                 assertThat(sharedHandlerMetrics.blockResendsSent().get()).isEqualTo(0);
                 // Assert that no responses of any kind have been sent
@@ -1276,13 +1195,13 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// will produce no response to the response
             /// pipelines of all handlers that did not supply the block with
             /// invalid proof that failed verification.
             @Test
             @DisplayName(
-                    "handleVerification() no response is sent by all handlers that did not supply the block with invalid proof that failed verification")
+                    "handleFailedVerification() no response is sent by all handlers that did not supply the block with invalid proof that failed verification")
             void testHandleVerificationNoResponse() {
                 // We need to send a request via the publisher handler first,
                 // This will properly update the internal state of the manager
@@ -1305,14 +1224,9 @@ class LiveStreamPublisherManagerTest {
                 endThisBlock(publisherHandler2, block.number());
                 // Build a verification notification with failed verification.
                 final VerificationNotification notification = new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        block.number(),
-                        null,
-                        null,
-                        BlockSource.PUBLISHER);
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), block.number(), BlockSource.PUBLISHER);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // As a pre-check, we expect the pipeline to be empty
                 assertThat(responsePipeline.getOnNextCalls()).isEmpty();
                 // We expect a shutdown to be scheduled
@@ -1346,13 +1260,13 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// will does not stop the normal operation of the publisher manager
             /// and subsequent items received by handlers will be processed
             /// accordingly.
             @Test
             @DisplayName(
-                    "handleVerification() continues normal operation of the publisher manager after a failed verification")
+                    "handleFailedVerification() continues normal operation of the publisher manager after a failed verification")
             void testHandleVerificationNormalOperation() {
                 // We need to send a request via the publisher handler first,
                 // This will properly update the internal state of the manager
@@ -1375,17 +1289,12 @@ class LiveStreamPublisherManagerTest {
                 publisherHandler2.onNext(request);
                 endThisBlock(publisherHandler2, testBlock.number());
                 // Then, we need to simulate that the publisher has sent a block with invalid proof, i.e. call
-                // handleVerification with failed verification.
+                // handleFailedVerification with failed verification.
                 // Build a verification notification with failed verification.
                 final VerificationNotification notification = new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        testBlock.number(),
-                        null,
-                        null,
-                        BlockSource.PUBLISHER);
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), testBlock.number(), BlockSource.PUBLISHER);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // As a pre-check, we expect the pipeline to be empty
                 assertThat(responsePipeline.getOnNextCalls()).isEmpty();
                 // We expect a shutdown to be scheduled
@@ -1448,7 +1357,7 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// ignores a failed verification of type [FailureType#CANCELLED_INCOMPLETE].
             /// An incomplete session means the block was never fully received,
             /// so it is already handled: either a resend was already scheduled,
@@ -1457,7 +1366,8 @@ class LiveStreamPublisherManagerTest {
             /// even by the handler that supplied the block, and no metrics are
             /// expected to be updated.
             @Test
-            @DisplayName("handleVerification() ignores CANCELLED_INCOMPLETE failures, no responses of any kind sent")
+            @DisplayName(
+                    "handleFailedVerification() ignores CANCELLED_INCOMPLETE failures, no responses of any kind sent")
             void testHandleVerificationIncompleteIgnored() {
                 // We need to send a request via the publisher handler first,
                 // This will properly update the internal state of the manager
@@ -1483,14 +1393,9 @@ class LiveStreamPublisherManagerTest {
                 // verification notification with failed verification of type
                 // CANCELLED_INCOMPLETE.
                 final VerificationNotification notification = new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.CANCELLED_INCOMPLETE),
-                        block.number(),
-                        null,
-                        null,
-                        BlockSource.PUBLISHER);
+                        FailureInfo.standard(FailureType.CANCELLED_INCOMPLETE), block.number(), BlockSource.PUBLISHER);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // Assert that no shared metrics are updated
                 assertThat(sharedHandlerMetrics.endOfStreamsSent().get()).isEqualTo(0);
                 assertThat(sharedHandlerMetrics.blockResendsSent().get()).isEqualTo(0);
@@ -1510,7 +1415,7 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// does not schedule a resend for a block whose verification failed
             /// with [FailureType#CANCELLED_INCOMPLETE]. An incomplete session means the
             /// block was never fully received, so it is already handled and no
@@ -1520,10 +1425,10 @@ class LiveStreamPublisherManagerTest {
             /// notification for the incomplete block is acknowledged normally.
             @Test
             @DisplayName(
-                    "handleVerification() does not schedule a resend for a CANCELLED_INCOMPLETE failure, later persistence is acknowledged")
+                    "handleFailedVerification() does not schedule a resend for a CANCELLED_INCOMPLETE failure, later persistence is acknowledged")
             void testHandleVerificationIncompleteNoResendScheduled() {
                 // Establish lastPersisted=0 and advance nextUnstreamed past block 1 so
-                // handleVerification's failure branch fires.
+                // handleFailedVerification's failure branch fires.
                 assertThat(toTest.getActionForBlock(0L, null, publisherHandlerId))
                         .isEqualTo(BlockAction.ACCEPT);
                 toTest.handlePersisted(new PersistedNotification(0L, true, 0, BlockSource.PUBLISHER));
@@ -1532,13 +1437,8 @@ class LiveStreamPublisherManagerTest {
                 // Block 1's verification session ended before the full block
                 // was received. The block is already handled elsewhere, so the
                 // manager must only log the event.
-                toTest.handleVerification(new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.CANCELLED_INCOMPLETE),
-                        1L,
-                        null,
-                        null,
-                        BlockSource.PUBLISHER));
+                toTest.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.CANCELLED_INCOMPLETE), 1L, BlockSource.PUBLISHER));
                 // Clear the pipelines because acknowledgements have been sent
                 // due to the persisted notification for block 0.
                 responsePipeline.clear();
@@ -1577,8 +1477,8 @@ class LiveStreamPublisherManagerTest {
                 assertThat(toTest.getActionForBlock(1L, null, publisherHandlerId))
                         .isEqualTo(BlockAction.ACCEPT);
                 // Block 1 fails verification from one copy, so a resend is scheduled.
-                toTest.handleVerification(new VerificationNotification(
-                        false, FailureInfo.standard(FailureType.CANCELLED), 1L, null, null, BlockSource.PUBLISHER));
+                toTest.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.CANCELLED), 1L, BlockSource.PUBLISHER));
                 // Another copy of block 1 is persisted.
                 toTest.handlePersisted(new PersistedNotification(1L, true, 0, BlockSource.BACKFILL));
                 assertThat(toTest.getLatestBlockNumber())
@@ -1605,13 +1505,8 @@ class LiveStreamPublisherManagerTest {
                 responsePipeline2.clear();
                 // A cloud storage copy of block 1 fails with a failure type that would end
                 // the supplying stream for a publisher copy.
-                toTest.handleVerification(new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        1L,
-                        null,
-                        null,
-                        BlockSource.CLOUD_STORAGE));
+                toTest.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), 1L, BlockSource.CLOUD_STORAGE));
                 assertThat(responsePipeline.getClientEndStreamCalls().get()).isEqualTo(0);
                 assertThat(responsePipeline2.getClientEndStreamCalls().get()).isEqualTo(0);
                 assertThat(responsePipeline.getOnNextCalls()).isEmpty();
@@ -1637,7 +1532,8 @@ class LiveStreamPublisherManagerTest {
             /// for a block it already holds, as that entry would clamp every acknowledgement
             /// below it and ask publishers to resend a block no longer needed.
             @Test
-            @DisplayName("handleVerification() schedules no resend for a block persisted before the failure arrived")
+            @DisplayName(
+                    "handleFailedVerification() schedules no resend for a block persisted before the failure arrived")
             void testHandleVerificationNoResendForAlreadyPersistedBlock() {
                 assertThat(toTest.getActionForBlock(0L, null, publisherHandlerId))
                         .isEqualTo(BlockAction.ACCEPT);
@@ -1647,14 +1543,14 @@ class LiveStreamPublisherManagerTest {
                 assertThat(toTest.getActionForBlock(2L, null, publisherHandlerId))
                         .isEqualTo(BlockAction.ACCEPT);
                 // Block 1 fails first, so a resend is scheduled and clamps the acknowledgement.
-                toTest.handleVerification(new VerificationNotification(
-                        false, FailureInfo.standard(FailureType.CANCELLED), 1L, null, null, BlockSource.PUBLISHER));
+                toTest.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.CANCELLED), 1L, BlockSource.PUBLISHER));
                 // Block 2 is persisted by backfill; the acknowledgement stays clamped below block 1.
                 toTest.handlePersisted(new PersistedNotification(2L, true, 0, BlockSource.BACKFILL));
                 assertThat(toTest.getLatestBlockNumber()).isEqualTo(0L);
                 // The publisher's copy of block 2 then fails verification, after the persist.
-                toTest.handleVerification(new VerificationNotification(
-                        false, FailureInfo.standard(FailureType.CANCELLED), 2L, null, null, BlockSource.PUBLISHER));
+                toTest.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.CANCELLED), 2L, BlockSource.PUBLISHER));
                 // Block 1 is now persisted too, which clears its own resend.
                 toTest.handlePersisted(new PersistedNotification(1L, true, 0, BlockSource.BACKFILL));
                 // No publisher is asked to resend block 2, which is already stored.
@@ -1683,7 +1579,7 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// does not schedule a resend for a failed verification whose
             /// [BlockSource] is [BlockSource#BACKFILL], even for a failure
             /// type that would schedule one for a publisher supplied block.
@@ -1695,10 +1591,10 @@ class LiveStreamPublisherManagerTest {
             /// normally.
             @Test
             @DisplayName(
-                    "handleVerification() does not schedule a resend for a BACKFILL source failure, later persistence is acknowledged")
+                    "handleFailedVerification() does not schedule a resend for a BACKFILL source failure, later persistence is acknowledged")
             void testHandleVerificationBackfillSourceNoResendScheduled() {
                 // Establish lastPersisted=0 and advance nextUnstreamed past block 1 so
-                // handleVerification's failure branch conditions on the block
+                // handleFailedVerification's failure branch conditions on the block
                 // number are satisfied and only the source check filters the
                 // notification out.
                 assertThat(toTest.getActionForBlock(0L, null, publisherHandlerId))
@@ -1709,13 +1605,8 @@ class LiveStreamPublisherManagerTest {
                 // A backfilled copy of block 1 failed verification with a type
                 // that schedules a resend when the source is a publisher. The
                 // manager must take no action for the backfilled source.
-                toTest.handleVerification(new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        1L,
-                        null,
-                        null,
-                        BlockSource.BACKFILL));
+                toTest.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), 1L, BlockSource.BACKFILL));
                 // Clear the pipelines because acknowledgements have been sent
                 // due to the persisted notification for block 0.
                 responsePipeline.clear();
@@ -1741,7 +1632,7 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// will handle a failed verification of a type that indicates a
             /// Block Node fault or capability limitation by ending every
             /// connected publisher's stream. No retry against this node can
@@ -1762,7 +1653,7 @@ class LiveStreamPublisherManagerTest {
                         "UNSUPPORTED_ITEM_TYPE"
                     })
             @DisplayName(
-                    "handleVerification() ERROR response is sent to all registered handlers for Block Node fault failure types")
+                    "handleFailedVerification() ERROR response is sent to all registered handlers for Block Node fault failure types")
             void testHandleVerificationEndAllStreamsFailureTypes(final FailureType failureType) {
                 // We need to send a request via the publisher handler first,
                 // This will properly update the internal state of the manager
@@ -1786,9 +1677,9 @@ class LiveStreamPublisherManagerTest {
                 // Now, the publisher has sent the targeted block that fails
                 // verification with the parameterized failure type.
                 final VerificationNotification notification = new VerificationNotification(
-                        false, FailureInfo.standard(failureType), block.number(), null, null, BlockSource.PUBLISHER);
+                        FailureInfo.standard(failureType), block.number(), BlockSource.PUBLISHER);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // Assert that the supplying handler's pipeline has received
                 // an ERROR response.
                 assertThat(responsePipeline.getOnNextCalls())
@@ -1834,7 +1725,7 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// will handle a failed verification of a resend only type by only
             /// scheduling a resend for the failed block. These are the
             /// unparseable or malformed block types, where the block is not
@@ -1855,10 +1746,11 @@ class LiveStreamPublisherManagerTest {
                         "UNSUPPORTED_STREAM_FORMAT",
                         "CANCELLED"
                     })
-            @DisplayName("handleVerification() schedules a resend and keeps streams open for resend only failure types")
+            @DisplayName(
+                    "handleFailedVerification() schedules a resend and keeps streams open for resend only failure types")
             void testHandleVerificationResendOnlyFailureTypes(final FailureType failureType) {
                 // Establish lastPersisted=0 and advance nextUnstreamed past block 1 so
-                // handleVerification's failure branch fires.
+                // handleFailedVerification's failure branch fires.
                 assertThat(toTest.getActionForBlock(0L, null, publisherHandlerId))
                         .isEqualTo(BlockAction.ACCEPT);
                 toTest.handlePersisted(new PersistedNotification(0L, true, 0, BlockSource.PUBLISHER));
@@ -1870,8 +1762,8 @@ class LiveStreamPublisherManagerTest {
                 responsePipeline2.clear();
                 // Block 1 fails verification with a resend only type.
                 // The manager must schedule a resend and keep all streams open.
-                toTest.handleVerification(new VerificationNotification(
-                        false, FailureInfo.standard(failureType), 1L, null, null, BlockSource.PUBLISHER));
+                toTest.handleFailedVerification(
+                        new VerificationNotification(FailureInfo.standard(failureType), 1L, BlockSource.PUBLISHER));
                 // Assert that no end of stream was sent and no handler was
                 // shut down.
                 assertThat(sharedHandlerMetrics.endOfStreamsSent().get()).isEqualTo(0);
@@ -1892,7 +1784,7 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// takes no observable action for an informational failure of a
             /// type that does not end the supplying stream. An informational
             /// failure means the same block was already verified successfully
@@ -1913,7 +1805,7 @@ class LiveStreamPublisherManagerTest {
                         "CANCELLED_INCOMPLETE"
                     })
             @DisplayName(
-                    "handleVerification() takes no action for informational failures of types that do not end the stream")
+                    "handleFailedVerification() takes no action for informational failures of types that do not end the stream")
             void testHandleVerificationInformationalIgnored(final FailureType failureType) {
                 // We need to send a request via the publisher handler first,
                 // This will properly update the internal state of the manager
@@ -1937,14 +1829,9 @@ class LiveStreamPublisherManagerTest {
                 // The targeted block was already verified successfully within
                 // reasonable recency, so this failure is informational.
                 final VerificationNotification notification = new VerificationNotification(
-                        false,
-                        FailureInfo.informational(failureType),
-                        block.number(),
-                        null,
-                        null,
-                        BlockSource.PUBLISHER);
+                        FailureInfo.informational(failureType), block.number(), BlockSource.PUBLISHER);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // Assert that no shared metrics are updated
                 assertThat(sharedHandlerMetrics.endOfStreamsSent().get()).isEqualTo(0);
                 assertThat(sharedHandlerMetrics.blockResendsSent().get()).isEqualTo(0);
@@ -1974,7 +1861,7 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// handles an informational failure of type
             /// [FailureType#BAD_BLOCK_PROOF] the same as a standard one,
             /// except that no resend is scheduled. The handler that supplied
@@ -1982,7 +1869,7 @@ class LiveStreamPublisherManagerTest {
             /// with [Code#BAD_BLOCK_PROOF] and to shut down.
             @Test
             @DisplayName(
-                    "handleVerification() BAD_BLOCK_PROOF response is sent but no resend is scheduled for an informational bad proof failure")
+                    "handleFailedVerification() BAD_BLOCK_PROOF response is sent but no resend is scheduled for an informational bad proof failure")
             void testHandleVerificationInformationalBadBlockProof() {
                 // We need to send a request via the publisher handler first,
                 // This will properly update the internal state of the manager
@@ -2002,14 +1889,9 @@ class LiveStreamPublisherManagerTest {
                 // The targeted block was already verified successfully within
                 // reasonable recency, so this failure is informational.
                 final VerificationNotification notification = new VerificationNotification(
-                        false,
-                        FailureInfo.informational(FailureType.BAD_BLOCK_PROOF),
-                        block.number(),
-                        null,
-                        null,
-                        BlockSource.PUBLISHER);
+                        FailureInfo.informational(FailureType.BAD_BLOCK_PROOF), block.number(), BlockSource.PUBLISHER);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // Assert that the response pipeline has received a
                 // BAD_BLOCK_PROOF response, because the publisher we used has
                 // sent the block that failed verification.
@@ -2043,7 +1925,7 @@ class LiveStreamPublisherManagerTest {
             }
 
             /// This test aims to assert that the
-            /// [LiveStreamPublisherManager#handleVerification(VerificationNotification)]
+            /// [LiveStreamPublisherManager#handleFailedVerification(VerificationNotification)]
             /// handles an informational failure of a Block Node fault or
             /// capability limitation type the same as a standard one. The
             /// Block Node fault is present regardless of the same block
@@ -2062,7 +1944,7 @@ class LiveStreamPublisherManagerTest {
                         "UNSUPPORTED_ITEM_TYPE"
                     })
             @DisplayName(
-                    "handleVerification() ERROR response is sent to all registered handlers for informational failures of Block Node fault types")
+                    "handleFailedVerification() ERROR response is sent to all registered handlers for informational failures of Block Node fault types")
             void testHandleVerificationInformationalEndAllStreams(final FailureType failureType) {
                 // We need to send a request via the publisher handler first,
                 // This will properly update the internal state of the manager
@@ -2082,14 +1964,9 @@ class LiveStreamPublisherManagerTest {
                 // The targeted block was already verified successfully within
                 // reasonable recency, so this failure is informational.
                 final VerificationNotification notification = new VerificationNotification(
-                        false,
-                        FailureInfo.informational(failureType),
-                        block.number(),
-                        null,
-                        null,
-                        BlockSource.PUBLISHER);
+                        FailureInfo.informational(failureType), block.number(), BlockSource.PUBLISHER);
                 // Call
-                toTest.handleVerification(notification);
+                toTest.handleFailedVerification(notification);
                 // Assert that both handlers' pipelines have received an ERROR
                 // response, the Block Node fault ends every publisher stream.
                 assertThat(responsePipeline.getOnNextCalls())
@@ -2477,7 +2354,7 @@ class LiveStreamPublisherManagerTest {
             @DisplayName("handlePersisted() does not ACK a later block while a single resend is in flight")
             void testNoAckLeakWhileSingleResendHeaderAccepted() {
                 // Establish lastPersisted=0 and advance nextUnstreamed past block 1 so
-                // handleVerification's failure branch fires.
+                // handleFailedVerification's failure branch fires.
                 assertThat(toTest.getActionForBlock(0L, null, publisherHandlerId))
                         .isEqualTo(BlockAction.ACCEPT);
                 toTest.handlePersisted(new PersistedNotification(0L, true, 0, BlockSource.PUBLISHER));
@@ -2485,13 +2362,8 @@ class LiveStreamPublisherManagerTest {
                         .isEqualTo(BlockAction.ACCEPT);
 
                 // Block 1 fails verification → blocksToResend = {1}.
-                toTest.handleVerification(new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        1L,
-                        null,
-                        null,
-                        BlockSource.PUBLISHER));
+                toTest.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), 1L, BlockSource.PUBLISHER));
 
                 responsePipeline.clear();
                 responsePipeline2.clear();
@@ -2533,20 +2405,10 @@ class LiveStreamPublisherManagerTest {
                         .isEqualTo(BlockAction.ACCEPT);
 
                 // Both blocks 1 and 2 fail verification → blocksToResend = {1, 2}.
-                toTest.handleVerification(new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        1L,
-                        null,
-                        null,
-                        BlockSource.PUBLISHER));
-                toTest.handleVerification(new VerificationNotification(
-                        false,
-                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                        2L,
-                        null,
-                        null,
-                        BlockSource.PUBLISHER));
+                toTest.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), 1L, BlockSource.PUBLISHER));
+                toTest.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), 2L, BlockSource.PUBLISHER));
 
                 responsePipeline.clear();
                 responsePipeline2.clear();
@@ -3547,12 +3409,9 @@ class LiveStreamPublisherManagerTest {
                 final TestBlock block1 = TestBlockBuilder.generateBlockWithNumber(1);
                 publisherHandler2.onNext(block1.asPublishStreamRequestUnparsed());
                 // Handling a failed verification notification will schedule the block that failed to be resent
-                toTest.handleVerification(new VerificationNotification(
-                        false,
+                toTest.handleFailedVerification(new VerificationNotification(
                         FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
                         blockThatFailsVerification.number(),
-                        null,
-                        null,
                         BlockSource.PUBLISHER));
                 // Call, end block 1
                 final ActionForBlock actionForBlock = toTest.endOfBlock(block1.number());
@@ -3839,7 +3698,7 @@ class LiveStreamPublisherManagerTest {
             @DisplayName("stuck resend holder receives EndStream(TIMEOUT) after live tip advances past K")
             void testStuckResendHolderReceivesTimeout() {
                 // Handler 2 completes blocks 0 and 1 to advance nextUnstreamed past 1
-                // so handleVerification's failure branch fires for block 1.
+                // so handleFailedVerification's failure branch fires for block 1.
                 for (long block = 0L; block <= 1L; block++) {
                     final PublishStreamRequestUnparsed req = PublishStreamRequestUnparsed.newBuilder()
                             .blockItems(TestBlockBuilder.generateBlockWithNumber(block)
@@ -3854,8 +3713,8 @@ class LiveStreamPublisherManagerTest {
                 // its stream and can go on to advance the live tip. A supplier
                 // fault such as BAD_BLOCK_PROOF would end handler 2's stream
                 // and there would be nothing left to trigger the reclaim.
-                toTest.handleVerification(new VerificationNotification(
-                        false, FailureInfo.standard(FailureType.CANCELLED), 1L, null, null, BlockSource.PUBLISHER));
+                toTest.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.CANCELLED), 1L, BlockSource.PUBLISHER));
                 // Handler 1 wins the RESEND(1) slot by sending only the header, then goes silent.
                 responsePipeline.clear();
                 sendHeaderOnly(publisherHandler, 1L);
@@ -3901,8 +3760,8 @@ class LiveStreamPublisherManagerTest {
                 // CANCELLED schedules the resend without ending any stream, so
                 // handler 2 stays connected to advance the live tip; see
                 // testStuckResendHolderReceivesTimeout for the full reasoning.
-                toTest.handleVerification(new VerificationNotification(
-                        false, FailureInfo.standard(FailureType.CANCELLED), 1L, null, null, BlockSource.PUBLISHER));
+                toTest.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.CANCELLED), 1L, BlockSource.PUBLISHER));
                 // Handler 1 wins RESEND(1), goes silent.
                 sendHeaderOnly(publisherHandler, 1L);
                 // Start from a clean pipeline 2 so the only responses examined are
@@ -3949,8 +3808,8 @@ class LiveStreamPublisherManagerTest {
                 // CANCELLED schedules the resend without ending any stream, so
                 // handler 2 stays connected to advance the live tip; see
                 // testStuckResendHolderReceivesTimeout for the full reasoning.
-                toTest.handleVerification(new VerificationNotification(
-                        false, FailureInfo.standard(FailureType.CANCELLED), 1L, null, null, BlockSource.PUBLISHER));
+                toTest.handleFailedVerification(new VerificationNotification(
+                        FailureInfo.standard(FailureType.CANCELLED), 1L, BlockSource.PUBLISHER));
                 // Handler 1 wins RESEND(1) and completes it fully and promptly.
                 responsePipeline.clear();
                 final PublishStreamRequestUnparsed resendBlock1Req = PublishStreamRequestUnparsed.newBuilder()

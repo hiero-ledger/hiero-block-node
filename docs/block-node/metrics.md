@@ -100,14 +100,16 @@ Observes the messaging system that connects the publisher with subscribers and t
 |  Type   |                          Name                           |                              Description                               |
 |---------|---------------------------------------------------------|------------------------------------------------------------------------|
 | Counter | `messaging_block_items_received`                        | Incoming block items seen by the mediator                              |
-| Counter | `messaging_block_verification_notifications`            | Notifications issued after verification                                |
+| Counter | `messaging_block_verification_notifications`            | Notifications issued after a failed verification                       |
 | Counter | `messaging_block_persisted_notifications`               | Notifications issued after persistence                                 |
 | Gauge   | `messaging_no_of_item_listeners`                        | Active item listeners                                                  |
 | Gauge   | `messaging_no_of_notification_listeners`                | Active notification listeners                                          |
 | Gauge   | `messaging_item_queue_percent_used`                     | Percent of item queue utilised                                         |
 | Gauge   | `messaging_notification_queue_percent_used`             | Percent of notification queue utilised                                 |
 | Gauge   | `messaging_unvalidated_block_queue_percent_used`        | Percent of unvalidated block queue utilised                            |
+| Gauge   | `messaging_verified_block_queue_percent_used`           | Percent of verified block queue utilised                               |
 | Counter | `messaging_block_backfilled_notifications`              | Notifications issued for unvalidated blocks (backfill, cloud storage)  |
+| Counter | `messaging_verified_block_events`                       | Verified blocks sent                                                   |
 | Counter | `messaging_newest_block_known_to_network_notifications` | Notifications issued for newest block known to network                 |
 | Counter | `messaging_next_expected_publisher_block_notifications` | Notifications issued after a publisher was told this node is behind it |
 | Counter | `messaging_publisher_status_update_notifications`       | Notifications issued for publisher status updates                      |

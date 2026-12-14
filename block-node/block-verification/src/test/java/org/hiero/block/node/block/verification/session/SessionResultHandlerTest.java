@@ -19,12 +19,14 @@ import org.hiero.block.node.block.verification.BadBlockDumper;
 import org.hiero.block.node.block.verification.VerificationConfig;
 import org.hiero.block.node.block.verification.VerificationOutbox;
 import org.hiero.block.node.block.verification.metrics.MetricsHolder;
+import org.hiero.block.node.block.verification.metrics.SessionResultMetrics;
 import org.hiero.block.node.block.verification.session.BlockVerificationSession.SessionKey;
 import org.hiero.block.node.block.verification.verifier.BlockVerificationResult;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -49,6 +51,8 @@ class SessionResultHandlerTest {
     private AtomicBoolean endOfBlockReceived;
     /// The flag the handler under test raises once it has handled the result.
     private AtomicBoolean resultHandled;
+    /// The metrics recorded by the handler under test.
+    private SessionResultMetrics sessionResultMetrics;
     /// The instance under test.
     private SessionResultHandler toTest;
 
@@ -56,9 +60,9 @@ class SessionResultHandlerTest {
     @BeforeEach
     void setUp() {
         resultHandled = new AtomicBoolean(false);
-        blockMessaging = new FlagRecordingMessagingFacility(resultHandled);
         lastVerifiedBlock = new AtomicLong(BLOCK_NUMBER - 1);
         recentlyVerifiedBlocks = new ConcurrentLinkedDeque<>();
+        blockMessaging = new FlagRecordingMessagingFacility(resultHandled, recentlyVerifiedBlocks);
         final MetricsHolder metrics = MetricsHolder.create(TestUtils.createMetrics());
         final VerificationConfig verificationConfig = new TestConfigurationBuilder()
                 .withConfigDataType(VerificationConfig.class)
@@ -66,10 +70,11 @@ class SessionResultHandlerTest {
                 .getConfigData(VerificationConfig.class);
         final BadBlockDumper badBlockDumper = new BadBlockDumper(verificationConfig, "test");
         endOfBlockReceived = new AtomicBoolean(false);
+        sessionResultMetrics = metrics.sessionResultMetrics();
         toTest = new SessionResultHandler(
                 new VerificationOutbox(blockMessaging),
                 verificationConfig,
-                metrics.sessionResultMetrics(),
+                sessionResultMetrics,
                 badBlockDumper,
                 lastVerifiedBlock,
                 recentlyVerifiedBlocks,
@@ -115,7 +120,9 @@ class SessionResultHandlerTest {
                         case CANCELLATION -> new CancellationException();
                     };
             toTest.accept(result, failure);
-            assertThat(blockMessaging.getSentVerificationNotifications(1)).hasSize(1);
+            assertThat(blockMessaging.getSentVerificationNotifications().size()
+                            + blockMessaging.getSentVerifiedBlocks().size())
+                    .isEqualTo(1);
             assertThat(blockMessaging.resultHandledWhenSent()).containsExactly(false);
             assertThat(resultHandled).isTrue();
         }
@@ -200,12 +207,9 @@ class SessionResultHandlerTest {
             assertThat(notifications)
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(FailureInfo.standard(expectedType), VerificationNotification::failureInfo)
                     .returns(BLOCK_NUMBER, VerificationNotification::blockNumber)
-                    .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                    .returns(null, VerificationNotification::block)
-                    .returns(null, VerificationNotification::blockHash);
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
         }
     }
 
@@ -213,26 +217,69 @@ class SessionResultHandlerTest {
     @Nested
     @DisplayName("Result Reporting Tests")
     class ResultReportingTests {
-        /// This test aims to assert that a successful result is sent as a success
-        /// notification carrying the block and its root hash, and that only then the
-        /// block is recorded as recently verified and the last verified block advances
-        /// to it.
+        /// This test aims to assert that a successful result is sent as a verified block
+        /// carrying the block, its root hash and its source, that no verification
+        /// notification is sent for it, that the block is recorded as recently verified,
+        /// and that the last verified block advances to it.
         @Test
-        @DisplayName("accept() sends a success and advances the last verified block")
-        void testSendsASuccessAndAdvancesTheLastVerifiedBlock() {
+        @DisplayName("accept() sends a verified block and advances the last verified block")
+        void testSendsAVerifiedBlockAndAdvancesTheLastVerifiedBlock() {
             final Bytes rootHash = Bytes.wrap(new byte[32]);
             toTest.accept(
                     new BlockVerificationResult(BLOCK_NUMBER, rootHash, BlockUnparsed.DEFAULT, BlockSource.PUBLISHER),
                     null);
-            assertThat(blockMessaging.getSentVerificationNotifications(1))
+            assertThat(blockMessaging.getSentVerifiedBlocks(1))
                     .hasSize(1)
                     .first()
-                    .returns(true, VerificationNotification::success)
-                    .returns(BLOCK_NUMBER, VerificationNotification::blockNumber)
-                    .returns(BlockUnparsed.DEFAULT, VerificationNotification::block)
-                    .returns(rootHash, VerificationNotification::blockHash);
+                    .returns(BLOCK_NUMBER, VerifiedBlockEvent::blockNumber)
+                    .returns(BlockUnparsed.DEFAULT, VerifiedBlockEvent::block)
+                    .returns(rootHash, VerifiedBlockEvent::blockHash)
+                    .returns(BlockSource.PUBLISHER, VerifiedBlockEvent::source);
+            assertThat(blockMessaging.getSentVerificationNotifications()).isEmpty();
             assertThat(recentlyVerifiedBlocks).containsExactly(BLOCK_NUMBER);
             assertThat(lastVerifiedBlock.get()).isEqualTo(BLOCK_NUMBER);
+        }
+
+        /// This test aims to assert that a successful result marks the block as recently
+        /// verified before the verified block is sent. Once it is sent, the block can be
+        /// persisted, and a failure to persist it comes back on another thread and removes
+        /// the mark; a mark set only after the send could land after that removal and
+        /// outlive the failed persistence, making a later failure of the same block look
+        /// informational.
+        @Test
+        @DisplayName("accept() marks the block as recently verified before sending it")
+        void testMarksTheBlockAsRecentlyVerifiedBeforeSendingIt() {
+            toTest.accept(
+                    new BlockVerificationResult(
+                            BLOCK_NUMBER, Bytes.wrap(new byte[32]), BlockUnparsed.DEFAULT, BlockSource.PUBLISHER),
+                    null);
+            assertThat(blockMessaging.recentlyVerifiedWhenSent()).containsExactly(true);
+        }
+
+        /// This test aims to assert that a verified block that messaging does not take is
+        /// handled as a failure, so the block is supplied again: the recently verified mark
+        /// set for it is removed, the last verified block does not advance, a standard, not
+        /// informational, `UNKNOWN_ERROR` failure is sent for the block, the error is counted
+        /// instead of a verified block, and the session still completes.
+        @Test
+        @DisplayName("accept() reports a verified block that messaging did not take as an unknown error")
+        void testReportsAnUndeliveredVerifiedBlockAsAnUnknownError() {
+            blockMessaging.failVerifiedBlockSends();
+            toTest.accept(
+                    new BlockVerificationResult(
+                            BLOCK_NUMBER, Bytes.wrap(new byte[32]), BlockUnparsed.DEFAULT, BlockSource.PUBLISHER),
+                    null);
+            assertThat(blockMessaging.getSentVerifiedBlocks()).isEmpty();
+            assertThat(blockMessaging.getSentVerificationNotifications())
+                    .singleElement()
+                    .returns(FailureInfo.standard(FailureType.UNKNOWN_ERROR), VerificationNotification::failureInfo)
+                    .returns(BLOCK_NUMBER, VerificationNotification::blockNumber)
+                    .returns(BlockSource.PUBLISHER, VerificationNotification::source);
+            assertThat(recentlyVerifiedBlocks).isEmpty();
+            assertThat(lastVerifiedBlock.get()).isEqualTo(BLOCK_NUMBER - 1);
+            assertThat(sessionResultMetrics.verificationBlocksError().get()).isEqualTo(1L);
+            assertThat(sessionResultMetrics.verificationBlocksVerified().get()).isZero();
+            assertThat(resultHandled).isTrue();
         }
 
         /// This test aims to assert that a failed result is sent as a failure notification
@@ -247,7 +294,6 @@ class SessionResultHandlerTest {
             assertThat(blockMessaging.getSentVerificationNotifications(1))
                     .hasSize(1)
                     .first()
-                    .returns(false, VerificationNotification::success)
                     .returns(FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), VerificationNotification::failureInfo);
             assertThat(recentlyVerifiedBlocks).isEmpty();
             assertThat(lastVerifiedBlock.get()).isEqualTo(BLOCK_NUMBER - 1);
@@ -266,28 +312,64 @@ class SessionResultHandlerTest {
         NEITHER
     }
 
-    /// A messaging facility that records, for every verification notification it is
-    /// sent, whether the result handled flag was up at that moment, and otherwise behaves
-    /// like the [TestBlockMessagingFacility].
+    /// A messaging facility that records, for every verification notification and
+    /// verified block it is sent, whether the result handled flag was up at that moment,
+    /// and for every verified block whether the block was already marked as recently
+    /// verified, and otherwise behaves like the [TestBlockMessagingFacility].
     private static final class FlagRecordingMessagingFacility extends TestBlockMessagingFacility {
         /// The flag whose value is recorded.
         private final AtomicBoolean resultHandled;
+        /// The recently verified blocks the handler under test marks.
+        private final ConcurrentLinkedDeque<Long> recentlyVerifiedBlocks;
         /// The value of the flag at every send, in order.
         private final List<Boolean> resultHandledWhenSent;
+        /// Whether the block was marked as recently verified at every verified block send, in order.
+        private final List<Boolean> recentlyVerifiedWhenSent;
+        /// Whether every verified block send fails, as when messaging cannot take it.
+        private volatile boolean failVerifiedBlockSends;
 
         /// Constructor.
         ///
         /// @param resultHandled the flag whose value is recorded at every send
-        private FlagRecordingMessagingFacility(final AtomicBoolean resultHandled) {
+        /// @param recentlyVerifiedBlocks the recently verified blocks read at every verified block send
+        private FlagRecordingMessagingFacility(
+                final AtomicBoolean resultHandled, final ConcurrentLinkedDeque<Long> recentlyVerifiedBlocks) {
             this.resultHandled = resultHandled;
+            this.recentlyVerifiedBlocks = recentlyVerifiedBlocks;
             this.resultHandledWhenSent = new ArrayList<>();
+            this.recentlyVerifiedWhenSent = new ArrayList<>();
         }
 
         /// {@inheritDoc}
         @Override
-        public void sendBlockVerification(final VerificationNotification notification) {
+        public void sendFailedBlockVerification(final VerificationNotification notification) {
             resultHandledWhenSent.add(resultHandled.get());
-            super.sendBlockVerification(notification);
+            super.sendFailedBlockVerification(notification);
+        }
+
+        /// {@inheritDoc}
+        @Override
+        public void sendVerifiedBlock(final VerifiedBlockEvent event) {
+            resultHandledWhenSent.add(resultHandled.get());
+            recentlyVerifiedWhenSent.add(recentlyVerifiedBlocks.contains(event.blockNumber()));
+            if (failVerifiedBlockSends) {
+                throw new IllegalStateException("Simulated failure to send a verified block");
+            } else {
+                super.sendVerifiedBlock(event);
+            }
+        }
+
+        /// Make every later verified block send fail.
+        private void failVerifiedBlockSends() {
+            failVerifiedBlockSends = true;
+        }
+
+        /// Whether the block was marked as recently verified at every verified block send
+        /// so far, in order.
+        ///
+        /// @return the recorded values
+        private List<Boolean> recentlyVerifiedWhenSent() {
+            return recentlyVerifiedWhenSent;
         }
 
         /// The value of the flag at every send so far, in order.

@@ -23,6 +23,7 @@ import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 
 /// The final stage of a [CompletableVerificationSession].
 /// This stage handles the result of the verification process of a block.
@@ -108,39 +109,43 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
 
     /// Accept a [BlockVerificationResult] in case of successful verification of a block,
     /// or a [Throwable] in case of an error or failure.
-    /// The end result is propagated to messaging. Once it has been handled, its
-    /// notification sent, the result handled flag is raised, whatever happened while
-    /// handling it: the owning session is complete from then on.
+    /// The end result is propagated to messaging. An unknown error, whether reported by
+    /// the handling or thrown while handling, is reported here, in one place, see
+    /// [#reportUnknownError()]. Once the result has been handled, its notification
+    /// sent, the result handled flag is raised, whatever happened while handling it:
+    /// the owning session is complete from then on.
     @Override
     public void accept(final BlockVerificationResult verificationResult, final Throwable throwable) {
         try {
             if (handle(verificationResult, throwable)) {
-                sessionResultMetrics.verificationBlocksError().increment();
+                reportUnknownError();
             }
         } catch (final RuntimeException e) {
             // @todo mark the plugin unhealthy if we have reached this catch block
             final String message = "Failed to handle verification session with id %d result for block %d with source %s"
                     .formatted(sessionKey.uniqueId(), blockNumber, blockSource);
             LOGGER.log(Level.WARNING, message, e);
-            final VerificationNotification notification = new VerificationNotification(
-                    false,
-                    getFailureInfo(blockNumber, SessionFailureType.UNKNOWN_ERROR),
-                    blockNumber,
-                    null,
-                    null,
-                    blockSource);
-            outbox.send(notification);
-            sessionResultMetrics.verificationBlocksError().increment();
+            reportUnknownError();
         } finally {
             resultHandled.set(true);
         }
+    }
+
+    /// Report an unknown error for the block of this session: an
+    /// [SessionFailureType#UNKNOWN_ERROR] failure is sent and the error metric is
+    /// incremented.
+    private void reportUnknownError() {
+        final VerificationNotification notification = new VerificationNotification(
+                getFailureInfo(blockNumber, SessionFailureType.UNKNOWN_ERROR), blockNumber, blockSource);
+        outbox.send(notification);
+        sessionResultMetrics.verificationBlocksError().increment();
     }
 
     /// Handle the result of the session, routing to the success or failure path.
     ///
     /// @param verificationResult the successful result, may be null when a failure occurred
     /// @param throwable the failure, may be null when verification succeeded
-    /// @return `true` if an unknown error occurred and the error metric must be incremented
+    /// @return `true` if an unknown error occurred, which the caller must report
     private boolean handle(final BlockVerificationResult verificationResult, final Throwable throwable) {
         final boolean hasUnknownErrorOccurred;
         if (throwable != null) {
@@ -161,18 +166,21 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
 
     /// Handle a failed result. A failure notification carrying the appropriate
     /// failure type is sent, the failed metric is incremented, and a bad block
-    /// dump is attempted when block items were captured at the failure site.
+    /// dump is attempted when block items were captured at the failure site. An
+    /// unknown error is not sent here: it is returned to the caller, which
+    /// reports every unknown error in one place.
     /// Cancellations, whether observed as a direct cancellation of the stage
     /// chain or reported by a stage as a failure of a cancellation type, are
     /// expected lifecycle events and are logged at INFO; every other failure is
     /// logged at WARNING.
     ///
     /// @param throwable the failure to handle
-    /// @return `true` if the reported failure type was [FailureType#UNKNOWN_ERROR]
+    /// @return `true` if the failure type was [FailureType#UNKNOWN_ERROR], which the caller must report
     private boolean handleThrowable(final Throwable throwable) {
         SemanticVersion hapiVersion = null;
         List<BlockItemUnparsed> blockItems = null;
         VerificationNotification notification = null;
+        final boolean isUnknownError;
         try {
             notification = switch (throwable) {
                 case CancellationException ignored -> processCancellation();
@@ -187,14 +195,20 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
                 }
                 default -> processUnknownExceptionalCompletion(throwable);
             };
-            outbox.send(notification);
+            if (notification.failureInfo().failureType() == FailureType.UNKNOWN_ERROR) {
+                // reported by the caller, see accept
+                isUnknownError = true;
+            } else {
+                outbox.send(notification);
+                isUnknownError = false;
+            }
             sessionResultMetrics.verificationBlocksFailed().increment();
         } finally {
             if (notification != null) {
                 badBlockDumper.attemptDump(notification, hapiVersion, blockItems);
             }
         }
-        return notification.failureInfo().failureType() == FailureType.UNKNOWN_ERROR;
+        return isUnknownError;
     }
 
     /// Process a session that was stopped before producing a result, regardless of
@@ -209,8 +223,7 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
     private VerificationNotification processCancellation() {
         final SessionFailureType cancellationType = resolveCancellationType();
         LOGGER.log(Level.INFO, CANCELLED_SESSION_MESSAGE, blockNumber, blockSource, cancellationType);
-        return new VerificationNotification(
-                false, getFailureInfo(blockNumber, cancellationType), blockNumber, null, null, blockSource);
+        return new VerificationNotification(getFailureInfo(blockNumber, cancellationType), blockNumber, blockSource);
     }
 
     /// Process a session that failed with a known failure type, reported by one of
@@ -229,11 +242,8 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
             final String message = EXCEPTIONAL_SESSION_COMPLETION_MESSAGE.formatted(blockNumber, blockSource);
             LOGGER.log(Level.WARNING, message, vfe);
             return new VerificationNotification(
-                    false,
                     getFailureInfo(vfe.getBlockNumber(), vfe.getFailureType()),
                     vfe.getBlockNumber(),
-                    null,
-                    null,
                     vfe.getBlockSource());
         }
     }
@@ -248,49 +258,71 @@ public final class SessionResultHandler implements BiConsumer<BlockVerificationR
         final String message = EXCEPTIONAL_SESSION_COMPLETION_MESSAGE.formatted(blockNumber, blockSource);
         LOGGER.log(Level.WARNING, message, throwable);
         return new VerificationNotification(
-                false,
-                getFailureInfo(blockNumber, SessionFailureType.UNKNOWN_ERROR),
-                blockNumber,
-                null,
-                null,
-                blockSource);
+                getFailureInfo(blockNumber, SessionFailureType.UNKNOWN_ERROR), blockNumber, blockSource);
     }
 
-    /// Handle a successful verification result. A success notification is sent,
-    /// the block is marked as recently verified, the last verified block is
-    /// advanced, and the verified metric is incremented.
+    /// Message logged when the last verified block could not be advanced for a verified block.
+    private static final String LAST_VERIFIED_NOT_ADVANCED_MESSAGE =
+            "Failed to increment last verified block number from {0}, for block {1}, current value is {2}";
+
+    /// Handle a successful verification result. The block is marked as recently
+    /// verified and the verified block is sent. Once messaging has taken it, the
+    /// last verified block is advanced and the verified metric is incremented.
+    ///
+    /// The block is marked before it is sent: a persistence failure of the block
+    /// comes back on the notifications channel, possibly before this send returns,
+    /// and must find the mark to remove.
+    ///
+    /// When messaging does not take the verified block, the block never reaches
+    /// the plugins that store it, so it must be supplied again:
+    /// - the recently verified mark set for it is removed, so the failure reported
+    ///   for it is a standard failure and not an informational one;
+    /// - the last verified block is not advanced, so every later block keeps
+    ///   waiting in its ordering stage for this one instead of being stored with
+    ///   a gap before it;
+    /// - it is returned as an unknown error, which the caller reports as an
+    ///   [SessionFailureType#UNKNOWN_ERROR] failure, the signal that makes its
+    ///   supplier send the block again.
     ///
     /// @param verificationResult the successful result to handle
-    /// @return always `false`, no unknown error can occur on the success path
+    /// @return `true` if the verified block could not be sent, an unknown error the caller must report
     private boolean handleResult(final BlockVerificationResult verificationResult) {
         final long verifiedBlockNumber = verificationResult.blockNumber();
-        final VerificationNotification notification = new VerificationNotification(
-                true,
-                null,
+        final VerifiedBlockEvent event = new VerifiedBlockEvent(
                 verifiedBlockNumber,
                 verificationResult.rootHash(),
                 verificationResult.block(),
                 verificationResult.source());
-        // @todo safe sending of notification should return a result.
-        //    If we were unable to send a notification, we should mark unhealthy
-        //    once we have the updates to health plugin
+        markRecentlyVerified(verifiedBlockNumber);
         // Sent before the last verified block advances: when messaging has no room
         // for the block, this waits, and every later block waits in ordering.
-        outbox.send(notification);
-        markRecentlyVerified(verifiedBlockNumber);
-        // Note that the below CAS has an interaction with the `allSourcesRequireOrdering` config.
-        // If that is set to `false`, it is possible that gaps can happen, because sources, other than publisher,
-        // can supply a valid block, much higher than last verified. This concern is understood and accepted.
-        final long lastVerified = lastVerifiedBlock.get();
-        if (verifiedBlockNumber > lastVerified) {
-            if (!lastVerifiedBlock.compareAndSet(lastVerified, lastVerified + 1)) {
-                final String message =
-                        "Failed to increment last verified block number from {0}, for block {1}, current value is {2}";
-                LOGGER.log(Level.INFO, message, lastVerified, verifiedBlockNumber, lastVerifiedBlock.get());
+        final boolean hasUnknownErrorOccurred;
+        if (outbox.send(event)) {
+            // Note that the below CAS has an interaction with the `allSourcesRequireOrdering` config.
+            // If that is set to `false`, it is possible that gaps can happen, because sources, other than
+            // publisher, can supply a valid block, much higher than last verified. This concern is understood
+            // and accepted.
+            final long lastVerified = lastVerifiedBlock.get();
+            if (verifiedBlockNumber > lastVerified) {
+                if (!lastVerifiedBlock.compareAndSet(lastVerified, lastVerified + 1)) {
+                    LOGGER.log(
+                            Level.INFO,
+                            LAST_VERIFIED_NOT_ADVANCED_MESSAGE,
+                            lastVerified,
+                            verifiedBlockNumber,
+                            lastVerifiedBlock.get());
+                }
             }
+            sessionResultMetrics.verificationBlocksVerified().increment();
+            hasUnknownErrorOccurred = false;
+        } else {
+            // @todo once we have the updates to the health plugin, mark the plugin
+            //    unhealthy when a verified block could not be sent
+            // removed before the caller reports the failure, so it is not informational
+            recentlyVerifiedBlocks.removeLastOccurrence(verifiedBlockNumber);
+            hasUnknownErrorOccurred = true;
         }
-        sessionResultMetrics.verificationBlocksVerified().increment();
-        return false;
+        return hasUnknownErrorOccurred;
     }
 
     /// Mark block as recently verified and keep the recently verified blocks

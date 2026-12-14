@@ -42,6 +42,8 @@ import org.hiero.block.node.spi.blockmessaging.NewestBlockKnownToNetworkNotifica
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
 import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockHandler;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
 import org.hiero.block.node.spi.historicalblocks.HistoricalBlockFacility;
 import org.junit.jupiter.api.AfterEach;
@@ -152,8 +154,8 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 "Should have sent 11 persisted notifications");
         assertEquals(
                 expectedBlocksToBackfill,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 11 verification notifications");
+                blockMessaging.getSentVerifiedBlocks().size(),
+                "Should have sent 11 verified blocks");
     }
 
     @Test
@@ -199,8 +201,8 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 "Should have sent 0 persisted notifications");
         assertEquals(
                 expectedBlocksToBackfill,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 0 verification notifications");
+                blockMessaging.getSentVerifiedBlocks().size(),
+                "Should have sent 0 verified blocks");
 
         // backfill status should be idle
         assertEquals(0L, plugin.determineStatus(), "backfill status should be idle");
@@ -249,8 +251,8 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 "Should have sent 0 persisted notifications");
         assertEquals(
                 expectedBlocksToBackfill,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 0 verification notifications");
+                blockMessaging.getSentVerifiedBlocks().size(),
+                "Should have sent 0 verified blocks");
 
         // backfill status should be idle
         assertEquals(0L, plugin.determineStatus(), "backfill status should be idle");
@@ -310,8 +312,8 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 "Should have sent 200 persisted notifications");
         assertEquals(
                 expectedBlocksToBackfill,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 200 verification notifications");
+                blockMessaging.getSentVerifiedBlocks().size(),
+                "Should have sent 200 verified blocks");
     }
 
     @Test
@@ -364,8 +366,8 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 "Should have sent 10 persisted notifications");
         assertEquals(
                 blockToBackfillCount,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 10 verification notifications");
+                blockMessaging.getSentVerifiedBlocks().size(),
+                "Should have sent 10 verified blocks");
     }
 
     @Test
@@ -504,10 +506,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
         // Verify sent verifications
         assertEquals(
                 0, blockMessaging.getSentPersistedNotifications().size(), "Should have sent 0 persisted notifications");
-        assertEquals(
-                0,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 0 verification notifications");
+        assertEquals(0, blockMessaging.getSentVerifiedBlocks().size(), "Should have sent 0 verified blocks");
 
         // backfill status should be idle
         assertEquals(0L, plugin.determineStatus(), "backfill status should be idle");
@@ -571,10 +570,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 10,
                 blockMessaging.getSentPersistedNotifications().size(),
                 "Should have sent 11 persisted notifications");
-        assertEquals(
-                10,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 11 verification notifications");
+        assertEquals(10, blockMessaging.getSentVerifiedBlocks().size(), "Should have sent 11 verified blocks");
     }
 
     @Test
@@ -607,10 +603,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
 
         assertEquals(
                 0, blockMessaging.getSentPersistedNotifications().size(), "Should have sent 0 persisted notifications");
-        assertEquals(
-                0,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 0 verification notifications");
+        assertEquals(0, blockMessaging.getSentVerifiedBlocks().size(), "Should have sent 0 verified blocks");
     }
 
     @Test
@@ -662,10 +655,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 20,
                 blockMessaging.getSentPersistedNotifications().size(),
                 "Should have sent 20 persisted notifications");
-        assertEquals(
-                20,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 20 verification notifications");
+        assertEquals(20, blockMessaging.getSentVerifiedBlocks().size(), "Should have sent 20 verified blocks");
     }
 
     @Test
@@ -703,16 +693,16 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
         // 20 blocks (31..50) must eventually succeed, including the one that fails its first attempt
         CountDownLatch countDownLatch = new CountDownLatch(20);
         registerDefaultTestBackfillHandler();
-        this.blockMessaging.registerBlockNotificationHandler(
-                new BlockNotificationHandler() {
+        this.blockMessaging.registerVerifiedBlockHandler(
+                new VerifiedBlockHandler() {
                     @Override
-                    public void handleVerification(VerificationNotification notification) {
+                    public void handleVerifiedBlock(VerifiedBlockEvent event) {
                         boolean induceFailure =
-                                notification.blockNumber() == targetBlock && failedOnce.compareAndSet(false, true);
+                                event.blockNumber() == targetBlock && failedOnce.compareAndSet(false, true);
                         blockNodeContext
                                 .blockMessaging()
                                 .sendBlockPersisted(new PersistedNotification(
-                                        notification.blockNumber(), !induceFailure, 10, notification.source()));
+                                        event.blockNumber(), !induceFailure, 10, event.source()));
                         if (!induceFailure) {
                             countDownLatch.countDown();
                         }
@@ -828,10 +818,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
         assertEquals(0, countDownLatch.getCount(), "Count down latch should be 0 after backfill");
         assertEquals(
                 1, blockMessaging.getSentPersistedNotifications().size(), "Should have sent 1 persisted notification");
-        assertEquals(
-                1,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 1 verification notification");
+        assertEquals(1, blockMessaging.getSentVerifiedBlocks().size(), "Should have sent 1 verification notification");
     }
 
     @Test
@@ -880,10 +867,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 20,
                 blockMessaging.getSentPersistedNotifications().size(),
                 "Should have sent 20 persisted notifications");
-        assertEquals(
-                20,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 20 verification notifications");
+        assertEquals(20, blockMessaging.getSentVerifiedBlocks().size(), "Should have sent 20 verified blocks");
     }
 
     @Test
@@ -923,10 +907,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
         // Verify sent verifications
         assertEquals(
                 0, blockMessaging.getSentPersistedNotifications().size(), "Should have sent 0 persisted notifications");
-        assertEquals(
-                0,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 0 verification notifications");
+        assertEquals(0, blockMessaging.getSentVerifiedBlocks().size(), "Should have sent 0 verified blocks");
 
         // backfill status should be idle
         assertEquals(0L, plugin.determineStatus(), "backfill status should be idle");
@@ -982,10 +963,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 20,
                 blockMessaging.getSentPersistedNotifications().size(),
                 "Should have sent 20 persisted notifications");
-        assertEquals(
-                20,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 20 verification notifications");
+        assertEquals(20, blockMessaging.getSentVerifiedBlocks().size(), "Should have sent 20 verified blocks");
     }
 
     @Test
@@ -1030,18 +1008,18 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
         // register the backfill handler
         registerDefaultTestBackfillHandler();
         // register the verification handler
-        this.blockMessaging.registerBlockNotificationHandler(
-                new BlockNotificationHandler() {
+        this.blockMessaging.registerVerifiedBlockHandler(
+                new VerifiedBlockHandler() {
                     @Override
-                    public void handleVerification(VerificationNotification notification) {
+                    public void handleVerifiedBlock(VerifiedBlockEvent event) {
                         blockNodeContext
                                 .blockMessaging()
-                                .sendBlockPersisted(new PersistedNotification(
-                                        notification.blockNumber(), true, 10, notification.source()));
+                                .sendBlockPersisted(
+                                        new PersistedNotification(event.blockNumber(), true, 10, event.source()));
                         latch1.countDown();
-                        if (notification.blockNumber() < 50) {
+                        if (event.blockNumber() < 50) {
                             latchHistorical.countDown(); // Count down for historical blocks
-                        } else if (notification.blockNumber() >= 100) {
+                        } else if (event.blockNumber() >= 100) {
                             latchLive.countDown(); // Count down for live blocks
                         }
                     }
@@ -1069,10 +1047,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 150,
                 blockMessaging.getSentPersistedNotifications().size(),
                 "Should have sent 150 persisted notifications");
-        assertEquals(
-                150,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 150 verification notifications");
+        assertEquals(150, blockMessaging.getSentVerifiedBlocks().size(), "Should have sent 150 verified blocks");
     }
 
     @Test
@@ -1118,18 +1093,18 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
         // register the backfill handler
         registerDefaultTestBackfillHandler();
         // register the verification handler
-        this.blockMessaging.registerBlockNotificationHandler(
-                new BlockNotificationHandler() {
+        this.blockMessaging.registerVerifiedBlockHandler(
+                new VerifiedBlockHandler() {
                     @Override
-                    public void handleVerification(VerificationNotification notification) {
+                    public void handleVerifiedBlock(VerifiedBlockEvent event) {
                         blockNodeContext
                                 .blockMessaging()
-                                .sendBlockPersisted(new PersistedNotification(
-                                        notification.blockNumber(), true, 10, notification.source()));
+                                .sendBlockPersisted(
+                                        new PersistedNotification(event.blockNumber(), true, 10, event.source()));
                         latch1.countDown();
-                        if (notification.blockNumber() < 50) {
+                        if (event.blockNumber() < 50) {
                             latchHistorical.countDown(); // Count down for historical blocks
-                        } else if (notification.blockNumber() >= 100) {
+                        } else if (event.blockNumber() >= 100) {
                             latchLive.countDown(); // Count down for live blocks
                         }
                     }
@@ -1158,10 +1133,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 150,
                 blockMessaging.getSentPersistedNotifications().size(),
                 "Should have sent 150 persisted notifications");
-        assertEquals(
-                150,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 150 verification notifications");
+        assertEquals(150, blockMessaging.getSentVerifiedBlocks().size(), "Should have sent 150 verified blocks");
     }
 
     @Test
@@ -1213,21 +1185,21 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
         // register the backfill handler
         registerDefaultTestBackfillHandler();
         // register the verification handler
-        this.blockMessaging.registerBlockNotificationHandler(
-                new BlockNotificationHandler() {
+        this.blockMessaging.registerVerifiedBlockHandler(
+                new VerifiedBlockHandler() {
                     @Override
-                    public void handleVerification(VerificationNotification notification) {
+                    public void handleVerifiedBlock(VerifiedBlockEvent event) {
                         blockNodeContext
                                 .blockMessaging()
-                                .sendBlockPersisted(new PersistedNotification(
-                                        notification.blockNumber(), true, 10, notification.source()));
+                                .sendBlockPersisted(
+                                        new PersistedNotification(event.blockNumber(), true, 10, event.source()));
                         backfillLatch.countDown();
 
                         // Add the block number to the historical block facility's available blocks
                         // since next iteration we will only fill remaining blocks
                         SimpleBlockRangeSet newRange =
                                 ((SimpleBlockRangeSet) historicalBlockFacility.availableBlocks());
-                        newRange.add(notification.blockNumber());
+                        newRange.add(event.blockNumber());
                         historicalBlockFacility.setTemporaryAvailableBlocks(newRange);
                     }
                 },
@@ -1244,10 +1216,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 125,
                 blockMessaging.getSentPersistedNotifications().size(),
                 "Should have sent 125 persisted notifications");
-        assertEquals(
-                125,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 125 verification notifications");
+        assertEquals(125, blockMessaging.getSentVerifiedBlocks().size(), "Should have sent 125 verified blocks");
     }
 
     @Test
@@ -1307,18 +1276,18 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
         // register the backfill handler
         registerDefaultTestBackfillHandler();
         // register the verification handler
-        this.blockMessaging.registerBlockNotificationHandler(
-                new BlockNotificationHandler() {
+        this.blockMessaging.registerVerifiedBlockHandler(
+                new VerifiedBlockHandler() {
                     @Override
-                    public void handleVerification(VerificationNotification notification) {
+                    public void handleVerifiedBlock(VerifiedBlockEvent event) {
                         blockNodeContext
                                 .blockMessaging()
-                                .sendBlockPersisted(new PersistedNotification(
-                                        notification.blockNumber(), true, 10, notification.source()));
+                                .sendBlockPersisted(
+                                        new PersistedNotification(event.blockNumber(), true, 10, event.source()));
                         backfillLatch.countDown();
-                        if (notification.blockNumber() < localBNEarliestBlock) {
+                        if (event.blockNumber() < localBNEarliestBlock) {
                             latchHistorical.countDown(); // Count down for historical blocks
-                        } else if (notification.blockNumber() >= localBNLatestBlock) {
+                        } else if (event.blockNumber() >= localBNLatestBlock) {
                             latchLive.countDown(); // Count down for live blocks
                         }
 
@@ -1326,7 +1295,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                         // since next iteration we will only fill remaining blocks
                         SimpleBlockRangeSet newRange =
                                 ((SimpleBlockRangeSet) historicalBlockFacility.availableBlocks());
-                        newRange.add(notification.blockNumber());
+                        newRange.add(event.blockNumber());
                         historicalBlockFacility.setTemporaryAvailableBlocks(newRange);
                     }
                 },
@@ -1358,10 +1327,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 125,
                 blockMessaging.getSentPersistedNotifications().size(),
                 "Should have sent 125 persisted notifications");
-        assertEquals(
-                125,
-                blockMessaging.getSentVerificationNotifications().size(),
-                "Should have sent 125 verification notifications");
+        assertEquals(125, blockMessaging.getSentVerifiedBlocks().size(), "Should have sent 125 verified blocks");
     }
 
     @Test
@@ -1398,15 +1364,15 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
         AtomicLong gapsSubmittedWhileRunning = new AtomicLong(-1);
 
         registerDefaultTestBackfillHandler();
-        this.blockMessaging.registerBlockNotificationHandler(
-                new BlockNotificationHandler() {
+        this.blockMessaging.registerVerifiedBlockHandler(
+                new VerifiedBlockHandler() {
                     @Override
-                    public void handleVerification(VerificationNotification notification) {
+                    public void handleVerifiedBlock(VerifiedBlockEvent event) {
                         blockNodeContext
                                 .blockMessaging()
-                                .sendBlockPersisted(new PersistedNotification(
-                                        notification.blockNumber(), true, 10, notification.source()));
-                        if (notification.blockNumber() == expectedBlocks - 1) {
+                                .sendBlockPersisted(
+                                        new PersistedNotification(event.blockNumber(), true, 10, event.source()));
+                        if (event.blockNumber() == expectedBlocks - 1) {
                             // Dispatch is synchronous, so the historical scheduler is still running here:
                             // this counts every submission made while it was busy with the gap.
                             gapsSubmittedWhileRunning.set(plugin.metricsHolder()
@@ -1416,7 +1382,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                         latch.countDown();
                         // Update the store so next scan sees progress
                         SimpleBlockRangeSet newRange = ((SimpleBlockRangeSet) pluginStore.availableBlocks());
-                        newRange.add(notification.blockNumber());
+                        newRange.add(event.blockNumber());
                         pluginStore.setTemporaryAvailableBlocks(newRange);
                         // Deliver the updated range to the plugin now, the same way BlockNodeApp's ASF
                         // scanner would on its next tick, so a concurrent scan doesn't re-detect this
@@ -1595,7 +1561,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                 "Should not backfill blocks that are already recorded as stored");
         assertEquals(
                 0,
-                blockMessaging.getSentVerificationNotifications().size(),
+                blockMessaging.getSentVerifiedBlocks().size(),
                 "Should not fetch blocks that are already recorded as stored");
     }
 
@@ -1890,19 +1856,22 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                         }
                         boolean induceFailure =
                                 blockNumber == targetBlock && targetFailedOnce.compareAndSet(false, true);
-                        blockNodeContext
-                                .blockMessaging()
-                                .sendBlockVerification(new VerificationNotification(
-                                        !induceFailure,
-                                        induceFailure
-                                                ? VerificationNotification.FailureInfo.standard(
-                                                        VerificationNotification.FailureType.MISSING_VERIFICATION_DATA)
-                                                : null,
-                                        blockNumber,
-                                        Bytes.wrap("123"),
-                                        notification.block(),
-                                        BlockSource.BACKFILL));
-                        if (!induceFailure) {
+                        if (induceFailure) {
+                            blockNodeContext
+                                    .blockMessaging()
+                                    .sendFailedBlockVerification(new VerificationNotification(
+                                            VerificationNotification.FailureInfo.standard(
+                                                    VerificationNotification.FailureType.MISSING_VERIFICATION_DATA),
+                                            blockNumber,
+                                            BlockSource.BACKFILL));
+                        } else {
+                            blockNodeContext
+                                    .blockMessaging()
+                                    .sendVerifiedBlock(new VerifiedBlockEvent(
+                                            blockNumber,
+                                            Bytes.wrap("123"),
+                                            notification.block(),
+                                            BlockSource.BACKFILL));
                             blockNodeContext
                                     .blockMessaging()
                                     .sendBlockPersisted(
@@ -1969,13 +1938,8 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                         }
                         blockNodeContext
                                 .blockMessaging()
-                                .sendBlockVerification(new VerificationNotification(
-                                        true,
-                                        null,
-                                        blockNumber,
-                                        Bytes.wrap("123"),
-                                        notification.block(),
-                                        BlockSource.BACKFILL));
+                                .sendVerifiedBlock(new VerifiedBlockEvent(
+                                        blockNumber, Bytes.wrap("123"), notification.block(), BlockSource.BACKFILL));
                         if (blockNumber == 0) {
                             // Confirm block 0 only after a delay, so a successor dispatched in the same
                             // chunk would be observed before the confirmation rather than after it.
@@ -2171,9 +2135,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                     public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
                         blockNodeContext
                                 .blockMessaging()
-                                .sendBlockVerification(new VerificationNotification(
-                                        true,
-                                        null,
+                                .sendVerifiedBlock(new VerifiedBlockEvent(
                                         notification.blockNumber(),
                                         Bytes.wrap("123"),
                                         notification.block(),
@@ -2185,16 +2147,13 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
     }
 
     private void registerDefaultTestVerificationHandler(CountDownLatch countDownLatch) {
-        this.blockMessaging.registerBlockNotificationHandler(
-                new BlockNotificationHandler() {
-                    @Override
-                    public void handleVerification(VerificationNotification notification) {
-                        blockNodeContext
-                                .blockMessaging()
-                                .sendBlockPersisted(new PersistedNotification(
-                                        notification.blockNumber(), true, 10, notification.source()));
-                        countDownLatch.countDown();
-                    }
+        this.blockMessaging.registerVerifiedBlockHandler(
+                event -> {
+                    blockNodeContext
+                            .blockMessaging()
+                            .sendBlockPersisted(
+                                    new PersistedNotification(event.blockNumber(), true, 10, event.source()));
+                    countDownLatch.countDown();
                 },
                 false,
                 "test-backfill-handler");

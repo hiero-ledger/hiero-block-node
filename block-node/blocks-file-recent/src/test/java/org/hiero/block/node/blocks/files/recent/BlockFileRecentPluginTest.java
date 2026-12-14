@@ -34,6 +34,7 @@ import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.hiero.block.node.spi.historicalblocks.HistoricalBlockFacility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -202,8 +203,8 @@ class BlockFileRecentPluginTest {
             assertEquals(UNKNOWN_BLOCK_NUMBER, plugin.availableBlocks().max());
             assertEquals(UNKNOWN_BLOCK_NUMBER, plugin.availableBlocks().min());
             // send verified block notification
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, blockNumber, Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(blockNumber, Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
             // now try and read it back
             final BlockUnparsed blockFromPlugin = plugin.block(blockNumber).blockUnparsed();
             // check we got the correct block
@@ -222,8 +223,8 @@ class BlockFileRecentPluginTest {
         void testStoredBlockReportedToApplicationState() {
             assertThat(reportedAvailableRanges()).isEmpty();
             final TestBlock block = TestBlockBuilder.generateBlockWithNumber(0);
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
             assertThat(reportedAvailableRanges()).containsExactly(new BlockRange(0, 0));
             assertThat(reportedRemovedRanges()).isEmpty();
         }
@@ -237,8 +238,8 @@ class BlockFileRecentPluginTest {
             for (int i = 0; i < 150; i++) {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
             }
             assertThat(reportedAvailableRanges()).hasSize(150);
             // the first 50 blocks fell out of retention; together the removals must cover exactly 0-49
@@ -258,8 +259,8 @@ class BlockFileRecentPluginTest {
             final TestBlock block = TestBlockBuilder.generateBlockWithNumber(0);
             final Bytes blockHash = Bytes.wrap(new byte[] {1, 2, 3, 4});
 
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, block.number(), blockHash, block.blockUnparsed(), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(block.number(), blockHash, block.blockUnparsed(), BlockSource.PUBLISHER));
 
             assertThat(blockMessaging.getSentPersistedNotifications())
                     .singleElement()
@@ -269,7 +270,8 @@ class BlockFileRecentPluginTest {
 
         /**
          * Test that the plugin does not store a block if verification has
-         * failed.
+         * failed: a verification failure carries no block and the plugin only
+         * receives verified blocks.
          */
         @SuppressWarnings("DataFlowIssue")
         @Test
@@ -286,14 +288,9 @@ class BlockFileRecentPluginTest {
             assertNull(plugin.block(blockNumber));
             assertEquals(UNKNOWN_BLOCK_NUMBER, plugin.availableBlocks().max());
             assertEquals(UNKNOWN_BLOCK_NUMBER, plugin.availableBlocks().min());
-            // send verified block notification with failure
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    false,
-                    FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                    blockNumber,
-                    Bytes.EMPTY,
-                    block.blockUnparsed(),
-                    BlockSource.PUBLISHER));
+            // send the verification failure
+            blockMessaging.sendFailedBlockVerification(new VerificationNotification(
+                    FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), blockNumber, BlockSource.PUBLISHER));
             assertNull(plugin.block(blockNumber));
             assertEquals(UNKNOWN_BLOCK_NUMBER, plugin.availableBlocks().max());
             assertEquals(UNKNOWN_BLOCK_NUMBER, plugin.availableBlocks().min());
@@ -320,8 +317,8 @@ class BlockFileRecentPluginTest {
             assertEquals(UNKNOWN_BLOCK_NUMBER, plugin.availableBlocks().max());
             assertEquals(UNKNOWN_BLOCK_NUMBER, plugin.availableBlocks().min());
             // send verified block notification
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, blockNumber, Bytes.EMPTY, blockOrig, BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(blockNumber, Bytes.EMPTY, blockOrig, BlockSource.PUBLISHER));
             // now try and read it back
             final BlockUnparsed blockFromPlugin = plugin.block(blockNumber).blockUnparsed();
             // check we got the correct block
@@ -347,8 +344,8 @@ class BlockFileRecentPluginTest {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
                 // send the block items to the plugin
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
                 // assert that the block is persisted
                 final Path persistedBlock = BlockFile.nestedDirectoriesBlockFilePath(
                         blocksRootPath, i, filesRecentConfig.compression(), filesRecentConfig.maxFilesPerDir());
@@ -383,7 +380,7 @@ class BlockFileRecentPluginTest {
             final BlockFileRecentPlugin toTest = new BlockFileRecentPlugin();
             final HistoricalBlockFacility localHistoricalBlockFacility = new SimpleInMemoryHistoricalBlockFacility();
             // unregister the original plugin from the messaging queue
-            blockMessaging.unregisterBlockNotificationHandler(blockFileRecentPlugin);
+            blockMessaging.unregisterVerifiedBlockHandler(blockFileRecentPlugin);
             // start the plugin with the overridden config
             start(
                     toTest,
@@ -404,8 +401,8 @@ class BlockFileRecentPluginTest {
                 final BlockUnparsed block =
                         TestBlockBuilder.generateBlockWithNumber(i).blockUnparsed();
                 // send the block items to the plugin
-                blockMessaging.sendBlockVerification(new VerificationNotification(
-                        true, null, i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(
+                        i, Bytes.EMPTY, new BlockUnparsed(block.blockItems()), BlockSource.PUBLISHER));
                 // assert that the block is persisted
                 final Path persistedBlock = BlockFile.nestedDirectoriesBlockFilePath(
                         blocksRootPath,
@@ -447,8 +444,8 @@ class BlockFileRecentPluginTest {
             // send verified block notification
             final BlockUnparsed block =
                     TestBlockBuilder.generateBlockWithNumber(blockNumber).blockUnparsed();
-            blockMessaging.sendBlockVerification(
-                    new VerificationNotification(true, null, blockNumber, Bytes.EMPTY, block, BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(blockNumber, Bytes.EMPTY, block, BlockSource.PUBLISHER));
             // assert the block was not persisted
             assertThat(plugin.block(blockNumber)).isNull();
             assertThat(plugin.availableBlocks().contains(blockNumber)).isFalse();

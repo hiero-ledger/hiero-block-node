@@ -21,7 +21,7 @@ import org.hiero.block.node.spi.blockmessaging.BlockSource;
 ///
 /// {@link #stage} and {@link #recordFailure} mutate {@link #buffered} via
 /// {@link ConcurrentHashMap#compute} so that concurrent calls for the *same* block number (a duplicate
-/// `VerificationNotification` is possible upstream) are serialized; different block numbers may still
+/// `VerifiedBlockEvent` is possible upstream) are serialized; different block numbers may still
 /// be manipulated fully concurrently.
 class RetryBuffer {
 

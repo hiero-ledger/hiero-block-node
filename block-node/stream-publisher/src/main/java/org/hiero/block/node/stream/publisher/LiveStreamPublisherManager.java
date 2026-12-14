@@ -475,14 +475,13 @@ public final class LiveStreamPublisherManager implements StreamPublisherManager 
     /// improvements to the actions taken per failure type, like tailoring
     /// the response to the supplying handler, are captured by @todo(3436).
     @Override
-    public void handleVerification(@NonNull final VerificationNotification notification) {
+    public void handleFailedVerification(@NonNull final VerificationNotification notification) {
         final long blockNumber = notification.blockNumber();
-        // Critical note: Only handle _failed_ verifications.
-        // If we ever handle successful verifications, we must add conditions
-        // to handle if the block is the first block received after a
-        // restart.
-        final boolean shouldHandle = !notification.success()
-                && notification.source() == BlockSource.PUBLISHER
+        // Critical note: verification notifications are failures only, blocks that
+        // passed verification are never delivered here. If we ever handle successful
+        // verifications, we must add conditions to handle if the block is the first
+        // block received after a restart.
+        final boolean shouldHandle = notification.source() == BlockSource.PUBLISHER
                 && blockNumber > lastPersistedBlockNumber.get()
                 && blockNumber < nextUnstreamedBlockNumber.get();
         if (shouldHandle) {
@@ -1103,7 +1102,7 @@ public final class LiveStreamPublisherManager implements StreamPublisherManager 
                 // Only one publisher can enter here and start publishing the expected block to be resent.
                 // Track the block as actively resending so gap detection in correctForResendAndStreaming
                 // and stall detection in isResendingLive can see it. The set is cleared by endOfBlock /
-                // blockIsEnding on completion, and by handleVerification on failed re-verification.
+                // blockIsEnding on completion, and by handleFailedVerification on failed re-verification.
                 activeResendBlocks.put(blockNumber, lastPersistedBlockNumber.get());
                 return BlockAction.ACCEPT;
             } else {

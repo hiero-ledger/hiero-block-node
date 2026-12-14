@@ -50,7 +50,7 @@ class BadBlockDumperTest {
 
     private static VerificationNotification failureNotification(final long blockNumber) {
         return new VerificationNotification(
-                false, FailureInfo.standard(FailureType.UNKNOWN_ERROR), blockNumber, null, null, BlockSource.PUBLISHER);
+                FailureInfo.standard(FailureType.UNKNOWN_ERROR), blockNumber, BlockSource.PUBLISHER);
     }
 
     private long countBlkFiles() throws IOException {
@@ -122,7 +122,7 @@ class BadBlockDumperTest {
         dumper.start(new TestThreadPoolManager<>(Executors.newVirtualThreadPerTaskExecutor(), scheduler));
 
         final VerificationNotification nullBlockNotification = new VerificationNotification(
-                false, FailureInfo.standard(FailureType.UNKNOWN_ERROR), 1L, null, null, BlockSource.PUBLISHER);
+                FailureInfo.standard(FailureType.UNKNOWN_ERROR), 1L, BlockSource.PUBLISHER);
         dumper.attemptDump(nullBlockNotification, null, null);
 
         dumper.stop();

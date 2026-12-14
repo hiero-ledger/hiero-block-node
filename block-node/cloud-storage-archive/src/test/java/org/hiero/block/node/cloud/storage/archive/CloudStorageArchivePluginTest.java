@@ -60,6 +60,7 @@ import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
 import org.hiero.block.node.spi.historicalblocks.HistoricalBlockFacility;
 import org.hiero.metrics.core.MetricRegistry;
@@ -313,9 +314,9 @@ class CloudStorageArchivePluginTest {
                     null);
             final CloudStorageArchivePlugin plugin = new CloudStorageArchivePlugin();
             plugin.init(testContext, null);
-            assertThat(messaging.getBlockNotificationHandlerCount()).isZero();
+            assertThat(messaging.getVerifiedBlockHandlerCount()).isZero();
             assertThatNoException().isThrownBy(plugin::stop);
-            assertThat(messaging.getBlockNotificationHandlerCount()).isZero();
+            assertThat(messaging.getVerifiedBlockHandlerCount()).isZero();
         }
     }
 
@@ -351,7 +352,7 @@ class CloudStorageArchivePluginTest {
         @Test
         @DisplayName("Plugin registers as notification handler once started with a valid configuration")
         void testPluginRegisteredOnStart() {
-            assertThat(blockMessaging.getBlockNotificationHandlerCount()).isOne();
+            assertThat(blockMessaging.getVerifiedBlockHandlerCount()).isOne();
         }
 
         /// Verifies that [CloudStorageArchivePlugin#start] does not register or submit a startup
@@ -381,7 +382,7 @@ class CloudStorageArchivePluginTest {
             final CloudStorageArchivePlugin invalidConfigPlugin = new CloudStorageArchivePlugin();
             invalidConfigPlugin.init(testContext, null);
             invalidConfigPlugin.start();
-            assertThat(messaging.getBlockNotificationHandlerCount()).isZero();
+            assertThat(messaging.getVerifiedBlockHandlerCount()).isZero();
             assertThat(executor.wasAnyTaskSubmitted()).isFalse();
         }
 
@@ -509,7 +510,7 @@ class CloudStorageArchivePluginTest {
             // runs BlockUploadTask for [0, 9] and TempArchiveUploadTask for [10, 19]
             pluginExecutor.executeSerially();
             assertTrue(getAllObjects().contains("0000/0000/0000/0000/0.tar"), "first tar should be uploaded");
-            // block 20 drives the production handleVerification path (checkAndDrainTempUploadResults +
+            // block 20 drives the production handleVerifiedBlock path (checkAndDrainTempUploadResults +
             // checkAndDrainConsolidations), queuing ConsolidationTask for [10,19].  It also starts a
             // regular BlockUploadTask for group [20,29], so complete that group to avoid a hang.
             sendVerification(TestBlockBuilder.generateBlocksInRange(groupSize * 2, groupSize * 2)
@@ -594,29 +595,15 @@ class CloudStorageArchivePluginTest {
             notifications.forEach(n -> assertTrue(n.succeeded(), "all notifications should be successful"));
         }
 
-        /// Verifies that a null [VerificationNotification] is silently ignored: no task is created
-        /// and no exception is thrown.
+        /// Verifies that a verification failure changes nothing: the plugin only receives verified
+        /// blocks, so a failure sent through messaging creates no task and throws nothing.
         @Test
-        @DisplayName("Null verification notification is silently ignored")
-        void testNullVerificationIgnored() {
-            assertThatNoException().isThrownBy(() -> plugin.handleVerification(null));
-            assertThat(plugin.currentUploadFuture).isNull();
-        }
-
-        /// Verifies that a failed verification notification (`success = false`) is silently ignored:
-        /// no task is created and no exception is thrown.
-        @Test
-        @DisplayName("Failed verification notification is silently ignored")
+        @DisplayName("Verification failure changes nothing")
         void testFailedVerificationIgnored() {
             final TestBlock block = TestBlockBuilder.generateBlocksInRange(0, 0).getFirst();
             assertThatNoException()
-                    .isThrownBy(() -> plugin.handleVerification(new VerificationNotification(
-                            false,
-                            FailureInfo.standard(FailureType.BAD_BLOCK_PROOF),
-                            block.number(),
-                            Bytes.EMPTY,
-                            block.blockUnparsed(),
-                            BlockSource.PUBLISHER)));
+                    .isThrownBy(() -> blockMessaging.sendFailedBlockVerification(new VerificationNotification(
+                            FailureInfo.standard(FailureType.BAD_BLOCK_PROOF), block.number(), BlockSource.PUBLISHER)));
             assertThat(plugin.currentUploadFuture).isNull();
         }
 
@@ -779,17 +766,17 @@ class CloudStorageArchivePluginTest {
             notifications.forEach(n -> assertTrue(n.succeeded(), "all persisted notifications should be successful"));
         }
 
-        /// Sends a [VerificationNotification] for each block via the messaging facility.
+        /// Sends a [VerifiedBlockEvent] for each block via the messaging facility.
         private void sendVerifications(List<TestBlock> blocks) {
             for (final TestBlock block : blocks) {
                 sendVerification(block);
             }
         }
 
-        /// Sends a single [VerificationNotification] via the messaging facility.
+        /// Sends a single [VerifiedBlockEvent] via the messaging facility.
         private void sendVerification(TestBlock block) {
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
         }
 
         /// Verifies that blocks arriving in a gap are buffered and drained into the regular task
@@ -932,17 +919,6 @@ class CloudStorageArchivePluginTest {
             assertThat(plugin.gapBuffer).isEmpty();
             assertThat(plugin.currentUploadFuture).isNull();
             assertThat(plugin.tempGroupActiveQueues).containsKey((long) groupSize);
-        }
-
-        /// Verifies that a [VerificationNotification] that is non-null and successful but carries
-        /// a null block is silently ignored: the third branch of [logInvalidOrFailedNotification].
-        @Test
-        @DisplayName("Verification notification with null block is silently ignored")
-        void testNullBlockVerificationIgnored() {
-            assertThatNoException()
-                    .isThrownBy(() -> plugin.handleVerification(
-                            new VerificationNotification(true, null, 0, Bytes.EMPTY, null, BlockSource.PUBLISHER)));
-            assertThat(plugin.currentUploadFuture).isNull();
         }
 
         /// Verifies that [tryStartNewUploadTask] skips creating a regular [BlockUploadTask] when
@@ -1212,8 +1188,7 @@ class CloudStorageArchivePluginTest {
                 final BlockUnparsed block = BlockUnparsed.newBuilder()
                         .blockItems(new BlockItemUnparsed[] {sampleHeaderUnparsed(i), item})
                         .build();
-                blockMessaging.sendBlockVerification(
-                        new VerificationNotification(true, null, i, Bytes.EMPTY, block, BlockSource.PUBLISHER));
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(i, Bytes.EMPTY, block, BlockSource.PUBLISHER));
             }
 
             pluginExecutor.executeSerially();
@@ -1254,9 +1229,9 @@ class CloudStorageArchivePluginTest {
         @DisplayName("stop() with no active task does not throw and unregisters the notification handler")
         void testStopWithNoActiveTask() {
             assertThat(plugin.currentUploadFuture).isNull();
-            assertThat(blockMessaging.getBlockNotificationHandlerCount()).isOne();
+            assertThat(blockMessaging.getVerifiedBlockHandlerCount()).isOne();
             assertThatNoException().isThrownBy(plugin::stop);
-            assertThat(blockMessaging.getBlockNotificationHandlerCount()).isZero();
+            assertThat(blockMessaging.getVerifiedBlockHandlerCount()).isZero();
         }
 
         /// Verifies that [CloudStorageArchivePlugin#stop] cancels the active [BlockUploadTask]
@@ -1266,7 +1241,7 @@ class CloudStorageArchivePluginTest {
         void testStopWithActiveTaskAbortsAndUnregisters() throws Exception {
             sendVerification(TestBlockBuilder.generateBlocksInRange(0, 0).getFirst());
             assertThat(plugin.currentUploadFuture).isNotNull();
-            assertThat(blockMessaging.getBlockNotificationHandlerCount()).isOne();
+            assertThat(blockMessaging.getVerifiedBlockHandlerCount()).isOne();
 
             plugin.stop();
             // CancellationException is expected: the future was cancelled before the task ran
@@ -1275,7 +1250,7 @@ class CloudStorageArchivePluginTest {
             } catch (java.util.concurrent.CancellationException ignored) {
             }
 
-            assertThat(blockMessaging.getBlockNotificationHandlerCount()).isZero();
+            assertThat(blockMessaging.getVerifiedBlockHandlerCount()).isZero();
             assertThat(getAllObjects()).doesNotContain("0000/0000/0000/0000/0.tar");
         }
 
@@ -1308,7 +1283,7 @@ class CloudStorageArchivePluginTest {
             assertThat(consolFuture.isCancelled()).isTrue();
             assertThat(plugin.tempUploadFutures).isEmpty();
             assertThat(plugin.consolidationFutures).isEmpty();
-            assertThat(blockMessaging.getBlockNotificationHandlerCount()).isZero();
+            assertThat(blockMessaging.getVerifiedBlockHandlerCount()).isZero();
         }
 
         /// Verifies that a notification arriving after the active [BlockUploadTask] future was
@@ -1353,8 +1328,8 @@ class CloudStorageArchivePluginTest {
         }
 
         private void sendVerification(TestBlock block) {
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
         }
     }
 
@@ -1384,11 +1359,11 @@ class CloudStorageArchivePluginTest {
         void testStopCancelsInFlightRecovery() {
             // Recovery task is queued in the BlockingExecutor but has not yet run.
             assertThat(pluginExecutor.getQueue()).hasSize(1);
-            assertThat(blockMessaging.getBlockNotificationHandlerCount()).isOne();
+            assertThat(blockMessaging.getVerifiedBlockHandlerCount()).isOne();
 
             plugin.stop();
 
-            assertThat(blockMessaging.getBlockNotificationHandlerCount()).isZero();
+            assertThat(blockMessaging.getVerifiedBlockHandlerCount()).isZero();
             // Drive the cancelled task to flush it from the executor queue.
             try {
                 pluginExecutor.executeSerially();
@@ -1407,8 +1382,8 @@ class CloudStorageArchivePluginTest {
             assertThat(plugin.isRecoveryComplete()).isTrue();
 
             final TestBlock block = TestBlockBuilder.generateBlocksInRange(0, 0).getFirst();
-            plugin.handleVerification(new VerificationNotification(
-                    true, null, block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+            plugin.handleVerifiedBlock(
+                    new VerifiedBlockEvent(block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
 
             // completeRecoveryIfReady() dropped the cancelled future without calling get() on it.
             assertThat(plugin.isRecoveryComplete()).isFalse();
@@ -2112,8 +2087,8 @@ class CloudStorageArchivePluginTest {
         }
 
         private void sendVerification(TestBlock block) {
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
         }
     }
 
@@ -2313,7 +2288,7 @@ class CloudStorageArchivePluginTest {
             // RuntimeException.
             assertThatThrownBy(executor::executeSerially).isInstanceOf(RuntimeException.class);
 
-            // Block 10 triggers handleVerification() -> checkCompletedUpload(), where awaitOutcome()
+            // Block 10 triggers handleVerifiedBlock(), which calls checkCompletedUpload(), where awaitOutcome()
             // reports the task's failure. It logs the real cause and calls triggerMidRunRecovery()
             // (moves currentGroupPending blocks 5-9 to stash); block 10 itself is then stashed by
             // routeVerifiedBlock(), since recovery is now in progress.
@@ -2551,8 +2526,8 @@ class CloudStorageArchivePluginTest {
         }
 
         private void sendVerification(TestBlock block) {
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
         }
     }
 
@@ -2606,7 +2581,7 @@ class CloudStorageArchivePluginTest {
         /// Verifies that a successful upload task increments [METRIC_CLOUD_ARCHIVE_SUCCESSFUL_TASKS]
         /// by one and leaves [METRIC_CLOUD_ARCHIVE_FAILED_TASKS] at zero.
         ///
-        /// [checkCompletedUpload] is only called from [handleVerification], so the metric is not
+        /// [checkCompletedUpload] is only called from [handleVerifiedBlock], so the metric is not
         /// updated until the next notification arrives after the task finishes.  A single trigger
         /// block from the next group is sent after [executeSerially] to flush the counter.
         @Test
@@ -2644,7 +2619,7 @@ class CloudStorageArchivePluginTest {
 
         /// Verifies that a failed [StartupRecoveryTask] (due to invalid S3 credentials) causes
         /// [METRIC_CLOUD_ARCHIVE_FAILED_TASKS] to increment by one when the next
-        /// [CloudStorageArchivePlugin#handleVerification] call detects the done-but-failed recovery
+        /// [CloudStorageArchivePlugin#handleVerifiedBlock] call detects the done-but-failed recovery
         /// future and catches the resulting [ExecutionException].
         ///
         /// An independent plugin instance is created with wrong credentials but shares the same
@@ -2685,8 +2660,8 @@ class CloudStorageArchivePluginTest {
             } catch (RuntimeException ignored) {
             }
             final TestBlock block = TestBlockBuilder.generateBlocksInRange(0, 0).getFirst();
-            failingMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+            failingMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
             assertThat(failingPlugin.metricsHolder().failedTasks().get()).isEqualTo(1L);
             assertThat(failingPlugin.metricsHolder().successfulTasks().get()).isZero();
             assertThat(logHandler.thrownExceptions()).anySatisfy(t -> {
@@ -2703,8 +2678,8 @@ class CloudStorageArchivePluginTest {
         }
 
         private void sendVerification(TestBlock block) {
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
         }
     }
 
@@ -2820,8 +2795,8 @@ class CloudStorageArchivePluginTest {
         }
 
         private void sendVerification(TestBlock block) {
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
         }
     }
 
@@ -2900,7 +2875,7 @@ class CloudStorageArchivePluginTest {
             // Run BlockUploadTask[0, 9] and TempArchiveUploadTask[20, 29].
             pluginExecutor.executeSerially();
 
-            // Block 31 drives the drain cycle inside handleVerification:
+            // Block 31 drives the drain cycle inside handleVerifiedBlock:
             //   1. checkAndDrainTempUploadResults removes the completed future for [20, 29],
             //      freeing one slot.
             //   2. drainOverflowStash routes block 30 to a new TempArchiveUploadTask for
@@ -2972,8 +2947,8 @@ class CloudStorageArchivePluginTest {
         }
 
         private void sendVerification(TestBlock block) {
-            blockMessaging.sendBlockVerification(new VerificationNotification(
-                    true, null, block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+            blockMessaging.sendVerifiedBlock(
+                    new VerifiedBlockEvent(block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
         }
     }
 }

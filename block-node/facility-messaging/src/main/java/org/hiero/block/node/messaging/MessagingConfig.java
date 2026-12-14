@@ -19,10 +19,9 @@ import org.hiero.block.node.base.Loggable;
  * @param blockNotificationQueueSize The maximum number of block notifications
  *     that can be queued for processing. This is used to limit the number of
  *     block notifications that can be in the queue at any time. Notifications
- *     can contain a reference to a whole block of data and hence keep a whole
- *     block in memory. The bigger the queue, the more memory is used. There
- *     should be no reason to have a big queue. The queue size must be a power
- *     of two.
+ *     are small: whole blocks travel on the unvalidated and verified block
+ *     queues instead. There should be no reason to have a big queue. The queue
+ *     size must be a power of two.
  * @param unvalidatedBlockQueueSize The maximum number of unvalidated blocks
  *     that can be queued for processing. Unvalidated blocks are whole blocks
  *     that are not verified yet and do not come from the live publisher, for
@@ -31,6 +30,15 @@ import org.hiero.block.node.base.Loggable;
  *     full, the senders of unvalidated blocks wait until there is room; the
  *     live publisher never waits on this queue. The queue size must be a power
  *     of two.
+ * @param verifiedBlockQueueSize The maximum number of verified blocks that can
+ *     be queued for processing. Verified blocks are whole blocks that passed
+ *     verification, on their way to the plugins that store or apply them, so
+ *     each queued entry may keep a whole block in memory. When the queue is
+ *     full, verification waits until there is room before it reports the next
+ *     verified block; block notifications, verification failures included,
+ *     never wait on this queue. A bigger queue lets those plugins fall further
+ *     behind for a while, at the cost of more blocks in memory. The queue size
+ *     must be a power of two.
  * @param waitStrategy How ring handlers wait for the next message once they
  *     have caught up. {@code BLOCKING} (the default) blocks on a lock, so idle
  *     handlers cost no CPU. {@code PHASED_BACKOFF} yields briefly first.
@@ -44,6 +52,7 @@ public record MessagingConfig(
         @Loggable @ConfigProperty(defaultValue = "512") int blockItemQueueSize,
         @Loggable @ConfigProperty(defaultValue = "32") int blockNotificationQueueSize,
         @Loggable @ConfigProperty(defaultValue = "32") int unvalidatedBlockQueueSize,
+        @Loggable @ConfigProperty(defaultValue = "32") int verifiedBlockQueueSize,
         @Loggable @ConfigProperty(defaultValue = "BLOCKING") MessagingWaitStrategy waitStrategy,
         @Loggable @ConfigProperty(defaultValue = "1000") long waitStrategyYieldTimeoutMicros) {
     /**
@@ -56,6 +65,8 @@ public record MessagingConfig(
         Preconditions.requirePowerOfTwo(blockNotificationQueueSize);
         Preconditions.requirePositive(unvalidatedBlockQueueSize);
         Preconditions.requirePowerOfTwo(unvalidatedBlockQueueSize);
+        Preconditions.requirePositive(verifiedBlockQueueSize);
+        Preconditions.requirePowerOfTwo(verifiedBlockQueueSize);
         Objects.requireNonNull(waitStrategy);
         Preconditions.requireGreaterOrEqual(waitStrategyYieldTimeoutMicros, 0L);
     }

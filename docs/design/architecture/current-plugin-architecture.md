@@ -44,7 +44,7 @@ This document describes the design of that architecture — the `BlockNodePlugin
   <dd>An interface passed alongside <code>BlockNodeContext</code> during <code>init()</code> that allows plugins to register HTTP and gRPC service routes on the Helidon web server.</dd>
 
   <dt>Disruptor</dt>
-  <dd>The LMAX Disruptor ring buffer used by <code>BlockMessagingFacility</code> as the underlying transport between plugins, with one ring each for block items, block notifications and unvalidated blocks.</dd>
+  <dd>The LMAX Disruptor ring buffer used by <code>BlockMessagingFacility</code> as the underlying transport between plugins, with one ring each for block items, block notifications, unvalidated blocks and verified blocks.</dd>
 
   <dt>BlockProviderPlugin</dt>
   <dd>A specialization of <code>BlockNodePlugin</code> that contributes a source of historical blocks (e.g., file system, S3, RAM cache). The <code>HistoricalBlockFacility</code> composes all registered providers in priority order.</dd>
@@ -105,13 +105,13 @@ The inter-plugin event bus. Itself a plugin (and a required facility — startup
 
 |               Notification               |       Sender        |                                        Meaning                                         |
 |------------------------------------------|---------------------|----------------------------------------------------------------------------------------|
-| `VerificationNotification`               | Verification plugin | Block passed or failed cryptographic verification.                                     |
+| `VerificationNotification`               | Verification plugin | Block failed cryptographic verification; carries no block data.                        |
 | `PersistedNotification`                  | Storage plugins     | Block has been durably written by a provider.                                          |
 | `NewestBlockKnownToNetworkNotification`  | Publisher plugin    | Consensus Node has reported the latest known block header.                             |
 | `NextExpectedPublisherBlockNotification` | Publisher plugin    | A publisher was told this node is behind it; carries the next block this node expects. |
 | `PublisherStatusUpdateNotification`      | Publisher plugin    | Publisher connection state changed.                                                    |
 
-Any plugin may subscribe to notifications via `registerBlockNotificationHandler(BlockNotificationHandler, ...)`. Such a handler does not receive backfilled blocks, see Unvalidated Blocks below.
+Any plugin may subscribe to notifications via `registerBlockNotificationHandler(BlockNotificationHandler, ...)`. Every such handler receives verification failures through `handleFailedVerification`. It does not receive backfilled blocks or blocks that passed verification, see Unvalidated Blocks and Verified Blocks below.
 
 **Application State Notifications** — four typed notification events sent by the `ApplicationStateFacility` when node-level state changes. They travel on the block notification ring buffer:
 
@@ -130,6 +130,13 @@ Any plugin may subscribe via `registerApplicationStateNotificationHandler(Applic
 - `unregisterUnvalidatedBlockHandler(BlockNotificationHandler)`: stop receiving unvalidated blocks.
 
 `handleUnvalidatedBlock` is only called for handlers registered with `registerUnvalidatedBlockHandler`. A handler that needs both block notifications and unvalidated blocks registers both ways, and gets a separate thread for each ring.
+
+**Verified Blocks**: whole blocks that passed verification, from any source. They travel as `VerifiedBlockEvent` records (block number, block hash, the whole block and its `BlockSource`, all mandatory) on a ring buffer of their own, sized by `messaging.verifiedBlockQueueSize`:
+- `sendVerifiedBlock(VerifiedBlockEvent)`: called by the verification plugin for every block that passes verification, directly from the verification session thread. Several threads may send at once, and a full ring holds the sender back until the handlers catch up; verification then holds back the next blocks in its ordering stage. Block notifications, verification failures included, never wait on this ring.
+- `registerVerifiedBlockHandler(VerifiedBlockHandler, cpuIntensive, name)`: subscribe with back-pressure; the handler receives each block through `handleVerifiedBlock`. The handlers are `BlockFileRecentPlugin`, `BlockFileHistoricPlugin`, `CloudStorageArchivePlugin`, `ExpandedCloudStoragePlugin` and `StateManagementPlugin`.
+- `unregisterVerifiedBlockHandler(VerifiedBlockHandler)`: stop receiving verified blocks.
+
+`handleVerifiedBlock` is only called for handlers registered with `registerVerifiedBlockHandler`. Each one gets a thread of its own, named `MessageHandler:VerifiedBlocks:<name>`, separate from any other thread that delivers messages to the same object. A `VerifiedBlockHandler` is always gating, so a plugin that also needs application state notifications (which are non-gating) handles them in a separate object. Blocks that failed verification never reach this ring: they are sent as a `VerificationNotification` on the block notification ring.
 
 ### `HistoricalBlockFacility` (interface + plugin)
 
@@ -256,7 +263,7 @@ No changes to `BlockNodeApp` or any existing plugin are required.
 
 ### Inter-Plugin Messaging
 
-The `BlockMessagingFacility` decouples producers from consumers using three independent Disruptor ring buffers:
+The `BlockMessagingFacility` decouples producers from consumers using four independent Disruptor ring buffers:
 
 ```
 Publisher Plugin
@@ -269,9 +276,9 @@ Publisher Plugin
       ▼           ▼
  Subscriber    Verification    ...  (N handlers, each with optional back-pressure)
 
-Block Lifecycle Events (verification, persistence, etc.)
+Block Lifecycle Events (verification failures, persistence, etc.)
       │
-      ▼  sendBlockVerification() / sendBlockPersisted() / ...
+      ▼  sendFailedBlockVerification() / sendBlockPersisted() / ...
 ┌────────────────────────────┐
 │  Block Notification Buffer  │  (Disruptor ring)
 └────────────────────────────┘
@@ -288,6 +295,16 @@ Backfill / Cloud Storage Download / Other Plugins
       │
       ▼
  Verification   (handlers registered with registerUnvalidatedBlockHandler)
+
+Verification
+      │
+      ▼  sendVerifiedBlock()
+┌────────────────────────────┐
+│  Verified Block Buffer     │  (Disruptor ring)
+└────────────────────────────┘
+      │           │
+      ▼           ▼
+   Storage   State Management   (handlers registered with registerVerifiedBlockHandler)
 ```
 
 Handlers registered with back-pressure (default) slow the producer if they fall behind, providing flow control. Handlers registered without back-pressure (`NoBackPressureBlockItemHandler`) are called with a skip notification (`onTooFarBehindError`) when they fall more than 80% of the ring size behind.
@@ -418,11 +435,14 @@ flowchart LR
     CSD[Cloud Storage Download Plugin] -->|sendUnvalidatedBlock| UB
     UB --> VER
 
-    VER -->|sendBlockVerification| BN[Block Notification\nDisruptor]
-    STOR[Storage Plugin] -->|sendBlockPersisted| BN
+    VER -->|sendVerifiedBlock| VB[Verified Blocks\nDisruptor]
+    VB --> STOR[Storage Plugin]
+    VB --> STATE[State Management Plugin]
+
+    VER -->|sendFailedBlockVerification| BN[Block Notification\nDisruptor]
+    STOR -->|sendBlockPersisted| BN
     BN --> SUB2[Subscriber Plugin]
     BN --> PUB2[Publisher Plugin]
-    BN --> STOR[Storage Plugin]
     BN --> N2[... Plugin N]
 ```
 
