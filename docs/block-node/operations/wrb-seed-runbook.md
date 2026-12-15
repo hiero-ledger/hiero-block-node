@@ -36,6 +36,8 @@ If the target cluster does not have a default `StorageClass`, pre-apply the stat
 kubectl apply -f static-pvs.yaml
 ```
 
+Alternatively, set `blockNode.persistence.<volume>.pv.path` in the values so the chart renders a hostPath `PersistentVolume` and bound claim itself (chart README, "Use Pre-Provisioned Host Storage"); then this step is not needed.
+
 Verify PVs are `Available`:
 
 ```bash
@@ -82,32 +84,18 @@ Scale the BN down (the seed writes to the archive PV directly and must not race 
 kubectl scale statefulset/block-node-block-node-server --replicas=0 -n block-node
 ```
 
-Wait for pod termination, then run the backfill:
+Wait for pod termination, then run the backfill in pre-install mode. It seeds the stopped install and leaves the StatefulSet at 0, so the BN starts only in Step 4:
 
 ```bash
-CLI_JAR=/path/to/tools-*-all.jar \
-sudo -E ./backfill-wrb-to-bn.sh --install-and-seed \
-  --profile <env> \
-  --config config.yaml \
-  --values lfh.yaml \
-  /path/to/wrappedBlocks
+CLI_JAR=/path/to/tools-<version>-all.jar \
+sudo -E ./backfill-wrb-to-bn.sh --pre-install /path/to/wrappedBlocks
 ```
 
-For smaller VMs (see [Smoke-test variants](#smoke-test-variants)), swap in the `-smoketest` config/values and pass `--solo-flag --skip-hardware-checks`.
+`--install-and-seed` is the one-shot alternative for a box where Step 2 has not run yet. It installs the BN and scales it back up when it finishes, so scale down again before continuing.
 
-The script runs `blocks bulk-load` to stage the archive, hard-links (or copies, if cross-filesystem) into the archive PV's hostPath, and chowns to `2000:2000` (the BN's runtime user).
+The script runs `blocks bulk-load` to stage the archive, hard-links (or copies, if cross-filesystem) into the archive PV's hostPath under the chart's archive `subPath` (`archive-data` by default, override with `ARCHIVE_SUBPATH`, or set it to an empty string if your values use `subPath: ""`), and chowns to `2000:2000` (the BN's runtime user). It drops the bulk-load resume file `historic-plugin-bulk-load-state.json` from the staged files, since the BN archive does not use it.
 
-### Step 4. Move seeded files into the `archive-data/` subdir
-
-**Required manual step** because the chart's `archive-storage` volumeMount uses `subPath: archive-data`, so the pod reads from `<pv-hostpath>/archive-data/` rather than `<pv-hostpath>/` (see [Footgun 2](#footgun-2-subpath-mismatch-in-the-backfill-script)):
-
-```bash
-cd /mnt/fast-storage/block-node/archive
-sudo bash -c 'for e in *; do [ "$e" != "archive-data" ] && mv "$e" archive-data/; done'
-sudo chown -R 2000:2000 archive-data
-```
-
-### Step 5. Scale the BN back up
+### Step 4. Scale the BN back up
 
 ```bash
 kubectl scale statefulset/block-node-block-node-server --replicas=1 -n block-node
@@ -121,7 +109,7 @@ kubectl get pod -n block-node
 
 If `RESTARTS > 0`, see [Footgun 3](#footgun-3-plugin-crash-loop-on-single-corrupt-zip).
 
-### Step 6. Verify blocks are served
+### Step 5. Verify blocks are served
 
 ```bash
 kubectl port-forward -n block-node svc/block-node-block-node-server 18082:40982 &
@@ -152,7 +140,7 @@ The BN startup log should also show the range populated:
 Started BlockNode Server : State=RUNNING HistoricBlockRange=0->1699999
 ```
 
-If `serverStatus` returns `firstAvailableBlock: "18446744073709551615"` (UINT64_MAX sentinel), the plugin scanned an empty archive — the seed data is likely at the volume root instead of `archive-data/`. Re-run Step 4.
+If `serverStatus` returns `firstAvailableBlock: "18446744073709551615"` (UINT64_MAX sentinel), the plugin scanned an empty archive — the seed data is likely at the volume root instead of `archive-data/`, for example after seeding with an older version of the script. Move the files into the `archive-data/` subdirectory and restart the BN.
 
 ---
 
@@ -179,21 +167,17 @@ Non-obvious behaviors an operator will encounter. Working around each is documen
 
 **Cause**: the values file sets `persistence.*.create: true`, which asks the chart to provision PVCs via the cluster's default `StorageClass`. Solo Provisioner's stock previewnet install does not create a default `StorageClass`, so no `PersistentVolume` is ever produced to bind those PVCs to.
 
-**Fix**: apply `static-pvs.yaml` (Step 1 above) BEFORE `solo-provisioner install`. The 5 PVs in that file are pre-bound (`spec.claimRef`) to the exact PVC names the chart's volumeClaimTemplate generates, so they bind on creation.
+**Fix**: either set `blockNode.persistence.<volume>.pv.path` so the chart renders a hostPath `PersistentVolume` and bound claim itself (chart README, "Use Pre-Provisioned Host Storage"), or apply `static-pvs.yaml` (Step 1 above) BEFORE `solo-provisioner install`. The 5 PVs in that file are pre-bound (`spec.claimRef`) to the exact PVC names the chart's volumeClaimTemplate generates, so they bind on creation.
 
 **Upstream fix pending** ([#3669](https://github.com/hiero-ledger/hiero-block-node/issues/3669)): Solo Provisioner should install `local-path-provisioner` (or equivalent) into its default cluster setup so `persistence.create: true` works out of the box and this runbook does not need to embed infrastructure assumptions.
 
 ### Footgun 2: subPath mismatch in the backfill script
 
-**Symptom**: after running `backfill-wrb-to-bn.sh` and starting the BN, `serverStatus` returns `firstAvailableBlock: "18446744073709551615"` (UINT64_MAX sentinel) even though the seed reported success. The startup log shows `HistoricBlockRange=` (empty).
+**Symptom**: after seeding with an older version of `backfill-wrb-to-bn.sh` (one that wrote to the PV root) and starting the BN, `serverStatus` returns `firstAvailableBlock: "18446744073709551615"` (UINT64_MAX sentinel) even though the seed reported success. The startup log shows `HistoricBlockRange=` (empty).
 
-**Cause**: the chart's `archive-storage` volumeMount includes `subPath: archive-data`, so the pod's `/opt/hiero/block-node/data/historic` is backed by `<pv-hostpath>/archive-data/` (a subdirectory of the PV) rather than the PV root. The backfill script writes to the PV root, one level above where the pod actually reads.
+**Cause**: the chart's `archive-storage` volumeMount uses `subPath: archive-data` by default, so the pod's `/opt/hiero/block-node/data/historic` is backed by `<pv-hostpath>/archive-data/` rather than the PV root. The chart honors `subPath: ""` when the values set it (chart README, "Use Pre-Provisioned Host Storage"), in which case the PV root is the archive.
 
-The values file explicitly sets `subPath: ""` for the archive volume, but the effective pod spec still shows `subPath: archive-data`. Either the chart template ignores the values-file override, or applies a hardcoded default that clobbers it.
-
-**Fix**: after the script completes and BEFORE bringing the BN back up, move the seeded files into the `archive-data/` subdir (Step 4 above).
-
-**Upstream fix pending** ([#3670](https://github.com/hiero-ledger/hiero-block-node/issues/3670)): chart template should either honor the values-file `subPath: ""` override, or the backfill script should be aware of the effective `subPath` and write to the correct location directly.
+**Fix**: the script now copies into `<pv-hostpath>/${ARCHIVE_SUBPATH}` (default `archive-data`), so no manual move is needed. Set `ARCHIVE_SUBPATH=""` for an install whose values use `subPath: ""`. If a seed from an older script left files at the PV root, move them into `archive-data/` and `chown -R 2000:2000` it before starting the BN.
 
 ### Footgun 3: plugin crash-loop on single corrupt zip
 
@@ -211,7 +195,7 @@ This has been observed once on a previewnet smoke-test seed where a single zip i
 
 1. `corrupted/` subdirectory inside the historic dir (walked by the plugin as if it were part of the archive)
 2. An empty leaf directory where the quarantined file used to live (e.g., `000/000/000/000/17/`)
-3. A stale `historic-plugin-bulk-load-state.json` file left over from the bulk-load tool
+3. A stale `historic-plugin-bulk-load-state.json` file left over from the bulk-load tool (current versions of the script no longer copy it into the archive)
 
 Any of these three can make `maxStoredBlockNumber` return `-1` on subsequent init, which triggers the fatal `firstBlock (0) > latestBlock (-1)` check.
 
@@ -242,4 +226,4 @@ After cleanup the plugin comes up cleanly and serves the (170-out-of-171) valid 
 - WRB streaming design: [Special-purpose WRB BN design](../../design/wrb-streaming/sp-wrb-bn-design.md)
 - Backfill script source: `tools-and-tests/tools/scripts/backfill-wrb-to-bn.sh`
 - BN endpoint checker: `tools-and-tests/scripts/node-operations/bn-endpoint-checker.sh`
-- Static PVs YAML: `charts/block-node-server/values-overrides/static-pvs.yaml`
+- Static PVs YAML: `deployments/<env>/configs/BN/wrb/static-pvs.yaml` in hashgraph/block-node-infrastructure, or set `blockNode.persistence.<volume>.pv.path` (chart README, "Use Pre-Provisioned Host Storage")

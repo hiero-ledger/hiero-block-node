@@ -83,6 +83,9 @@
 #   ARCHIVE_PVC_NAME      PVC name for the archive  (default: archive-storage-pvc)
 #   FORCE_COPY            "true" -> always `cp -r`, (default: false, i.e.
 #                         never `cp -al`             auto-detect same-fs)
+#   ARCHIVE_SUBPATH       Subdir of the PV the chart (default: archive-data)
+#                         mounts for the archive;
+#                         "" for subPath: "" installs
 #
 # --post-install specific:
 #   HISTORIC_MOUNT_PATH   On-pod historic dir       (default: /opt/hiero/block-node/data/historic)
@@ -116,6 +119,7 @@ set -euo pipefail
 : "${SKIP_ROLLOUT:=false}"
 : "${KEEP_STAGING:=false}"
 : "${FORCE_COPY:=false}"
+: "${ARCHIVE_SUBPATH:=archive-data}"
 BN_HEDERA_UID="${BN_HEDERA_UID:-2000}"
 BN_HEDERA_GID="${BN_HEDERA_GID:-2000}"
 
@@ -248,6 +252,8 @@ run_pre_install() {
     log "Staging via 'blocks bulk-load' ($WRB_SOURCE_DIR -> $STAGING_DIR)..."
     java -jar "$CLI_JAR" blocks bulk-load --source "$WRB_SOURCE_DIR" --dest "$STAGING_DIR" \
         || fail "'blocks bulk-load' staging failed"
+    # bulk-load's resume state belongs to the staging dir, not the BN archive
+    rm -f "$STAGING_DIR/historic-plugin-bulk-load-state.json"
 
     local staged_count
     staged_count=$(find "$STAGING_DIR" -name '*.zip' | wc -l)
@@ -267,9 +273,13 @@ run_pre_install() {
 
     local sudo_prefix=""
     [[ $EUID -eq 0 ]] || sudo_prefix="sudo"
-    log "Copying into $pv_host_path (this may take a while for large archives)..."
-    $sudo_prefix cp $cp_flags "$STAGING_DIR"/. "$pv_host_path/" \
-        || fail "copy into $pv_host_path failed"
+    # the chart mounts the archive with a subPath, so the BN reads <pv-host-path>/<subPath>
+    local seed_dir="$pv_host_path"
+    [[ -z "$ARCHIVE_SUBPATH" ]] || seed_dir="$pv_host_path/$ARCHIVE_SUBPATH"
+    $sudo_prefix mkdir -p "$seed_dir" || fail "cannot create $seed_dir"
+    log "Copying into $seed_dir (this may take a while for large archives)..."
+    $sudo_prefix cp $cp_flags "$STAGING_DIR"/. "$seed_dir/" \
+        || fail "copy into $seed_dir failed"
 
     log "Setting ownership to ${BN_HEDERA_UID}:${BN_HEDERA_GID} (hedera:hedera on the BN container)..."
     $sudo_prefix chown -R "${BN_HEDERA_UID}:${BN_HEDERA_GID}" "$pv_host_path/" \
@@ -314,6 +324,8 @@ run_post_install() {
     mkdir -p "$STAGING_DIR"
     java -jar "$CLI_JAR" blocks bulk-load --source "$WRB_SOURCE_DIR" --dest "$STAGING_DIR" \
         || fail "'blocks bulk-load' staging failed"
+    # bulk-load's resume state belongs to the staging dir, not the BN archive
+    rm -f "$STAGING_DIR/historic-plugin-bulk-load-state.json"
 
     if [[ -z "$(find "$STAGING_DIR" -name '*.zip' -print -quit 2>/dev/null)" ]]; then
         fail "no .zip files staged; nothing to backfill"
