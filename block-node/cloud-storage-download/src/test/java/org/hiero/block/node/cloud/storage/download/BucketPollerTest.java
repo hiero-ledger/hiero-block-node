@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.matches;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -62,6 +63,7 @@ import org.hiero.metrics.core.MetricRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -486,13 +488,11 @@ class BucketPollerTest {
         assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
         verifyFailed(poller, 6L, FailureInfo.standard(failureType));
         assertThat(metrics.copiesRejected().get()).isEqualTo(1L);
-        // the first poll read the stubbed streams of its whole window
-        blocksPresent(3L, 6, 5 + THRESHOLD);
         blockPresent(4L, 6L, 6L);
         poller.poll();
-        // the submissions went back to block 6, which now comes from node 4
+        // only block 6 is submitted again, now from node 4
         final List<Long> expected = new ArrayList<>(blocks(5, 4 + THRESHOLD));
-        expected.addAll(blocks(6, 5 + THRESHOLD));
+        expected.add(6L);
         assertThat(persistence.submitted).containsExactlyElementsOf(expected);
         assertThat(metrics.blocksVerificationFailed().get()).isZero();
         assertThat(metrics.copiesRejected().get()).isEqualTo(1L);
@@ -586,7 +586,7 @@ class BucketPollerTest {
     }
 
     @Test
-    @DisplayName("A block whose persistence failed is submitted again by the next poll, from the same folder")
+    @DisplayName("A block whose persistence failed is submitted again on its own by the next poll")
     void failedPersistenceIsSubmittedAgain() throws Exception {
         final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L, 4L));
@@ -596,14 +596,13 @@ class BucketPollerTest {
         blocksPresent(3L, 5, 4 + THRESHOLD);
         poller.poll();
         poller.handlePersisted(new PersistedNotification(6L, false, 0, BlockSource.CLOUD_STORAGE));
-        blocksPresent(3L, 6, 5 + THRESHOLD);
+        blockPresent(3L, 6L, 6L);
         poller.poll();
         final List<Long> expected = new ArrayList<>(blocks(5, 4 + THRESHOLD));
-        expected.addAll(blocks(6, 5 + THRESHOLD));
+        expected.add(6L);
         assertThat(persistence.submitted).containsExactlyElementsOf(expected);
         assertThat(metrics.blocksVerificationFailed().get()).isZero();
         assertThat(metrics.copiesRejected().get()).isZero();
-        verify(s3Client, never()).openObjectStream(matches("blocks/4/.*"));
     }
 
     @Test
@@ -642,8 +641,8 @@ class BucketPollerTest {
         assertNotRejected(FailureInfo.informational(FailureType.BAD_BLOCK_PROOF));
     }
 
-    /// Block 6 of a pull from node 3 fails verification with the given failure: the submissions
-    /// go back to it, and the next poll submits it again from node 3, never reading node 4.
+    /// Block 6 of a pull from node 3 fails verification with the given failure: the next poll
+    /// submits only it again, from any folder since none is rejected.
     private void assertNotRejected(final FailureInfo failure) throws Exception {
         final BucketPoller poller = pullingPoller(10);
         poller.handleTssDataUpdate(roster(3L, 4L));
@@ -655,15 +654,14 @@ class BucketPollerTest {
         poller.poll();
         verifyFailed(poller, 6L, failure);
         assertThat(metrics.copiesRejected().get()).isZero();
-        // the first poll read the stubbed streams of its whole window
-        blocksPresent(3L, 6, 5 + THRESHOLD);
+        blockPresent(3L, 6L, 6L);
+        blockPresent(4L, 6L, 6L);
         poller.poll();
         final List<Long> expected = new ArrayList<>(blocks(5, 4 + THRESHOLD));
-        expected.addAll(blocks(6, 5 + THRESHOLD));
+        expected.add(6L);
         assertThat(persistence.submitted).containsExactlyElementsOf(expected);
         assertThat(metrics.copiesRejected().get()).isZero();
         assertThat(metrics.blocksVerificationFailed().get()).isZero();
-        verify(s3Client, never()).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
     }
 
     /// Reports that the copy of a block submitted from the bucket failed verification.
@@ -911,6 +909,149 @@ class BucketPollerTest {
     private void corruptPresent(final long nodeId, final long blockNumber) throws Exception {
         when(s3Client.openObjectStream(BlockKeys.blockKey(PREFIX, nodeId, blockNumber)))
                 .thenReturn(new ByteArrayInputStream("not zstd".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /// A pull of blocks 5 to 14 from node 3 of a roster of nodes 3 and 4, with the given download
+    /// window and bound of blocks in flight, and nothing in the bucket past block 14.
+    private BucketPoller pulledFiveToFourteen(final int downloadWindow, final int maxBlocksInFlight) throws Exception {
+        final BucketPoller poller = pullingPoller(downloadWindow, maxBlocksInFlight, 3_600_000L);
+        poller.handleTssDataUpdate(roster(3L, 4L));
+        poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+        probeFinds(3L, 4 + THRESHOLD);
+        blocksPresent(3L, 5, 4 + THRESHOLD);
+        poller.poll();
+        return poller;
+    }
+
+    @Nested
+    @DisplayName("Failed blocks are submitted again on their own")
+    class FailedBlockRetry {
+
+        @Test
+        @DisplayName("A verification failure after later blocks were submitted resubmits only the failed block")
+        void lateVerificationFailureResubmitsOnlyTheFailedBlock() throws Exception {
+            final BucketPoller poller = pulledFiveToFourteen(10, 50);
+            assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+            verifyFailed(poller, 6L, FailureInfo.standard(FailureType.BAD_BLOCK_PROOF));
+            blockPresent(4L, 6L, 6L);
+            poller.poll();
+            final List<Long> expected = new ArrayList<>(blocks(5, 4 + THRESHOLD));
+            expected.add(6L);
+            assertThat(persistence.submitted).containsExactlyElementsOf(expected);
+            // the later blocks were neither downloaded nor sent again
+            verify(s3Client, times(1)).openObjectStream(BlockKeys.blockKey(PREFIX, 3L, 7L));
+            verify(s3Client, times(1)).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
+            verify(s3Client, never()).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 7L));
+            // the submitted mark did not move back: each poll probed after block 14 only
+            verify(s3Client, times(2))
+                    .listObjectsPage(BlockKeys.blockKey(PREFIX, 3L, 4 + 2 * THRESHOLD), null, null, 1);
+            verify(s3Client, times(2))
+                    .listObjectsPage(BlockKeys.blockKey(PREFIX, 4L, 4 + 2 * THRESHOLD), null, null, 1);
+            assertThat(metrics.copiesRejected().get()).isEqualTo(1L);
+        }
+
+        @Test
+        @DisplayName("A retry does not count against the blocks in flight bound")
+        void retryIsNotBoundedByInFlight() throws Exception {
+            final BucketPoller poller = pulledFiveToFourteen(10, 3);
+            assertThat(persistence.submitted).containsExactly(5L, 6L, 7L);
+            verifyFailed(poller, 6L, FailureInfo.informational(FailureType.CANCELLED));
+            blockPresent(3L, 6L, 6L);
+            poller.poll();
+            // the bound is still reached, so nothing new goes out, but the failed block does
+            assertThat(persistence.submitted).containsExactly(5L, 6L, 7L, 6L);
+        }
+
+        @Test
+        @DisplayName("At the in flight limit a poll downloads nothing and submits nothing")
+        void atTheLimitAPollDownloadsNothing() throws Exception {
+            final BucketPoller poller = pulledFiveToFourteen(10, 3);
+            assertThat(persistence.submitted).containsExactly(5L, 6L, 7L);
+            clearInvocations(s3Client);
+            probeFinds(3L, 7 + THRESHOLD);
+            blocksPresent(3L, 8, 7 + THRESHOLD);
+            poller.poll();
+            verify(s3Client, never()).openObjectStream(anyString());
+            verifyNoInteractions(s3Client);
+            assertThat(persistence.submitted).containsExactly(5L, 6L, 7L);
+        }
+
+        @Test
+        @DisplayName("The bound is checked before each window, so a window past it is not downloaded")
+        void boundIsCheckedBeforeEachWindow() throws Exception {
+            final BucketPoller poller = pullingPoller(2, 3, 3_600_000L);
+            poller.handleTssDataUpdate(roster(3L));
+            poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+            probeFinds(3L, 4 + THRESHOLD);
+            blocksPresent(3L, 5, 4 + THRESHOLD);
+            poller.poll();
+            assertThat(persistence.submitted).containsExactly(5L, 6L, 7L);
+            verify(s3Client, never()).openObjectStream(BlockKeys.blockKey(PREFIX, 3L, 9L));
+            verify(s3Client, never()).openObjectStream(BlockKeys.blockKey(PREFIX, 3L, 10L));
+        }
+
+        @Test
+        @DisplayName("The probe block latency is set when the stored blocks update comes before the persisted one")
+        void probeLatencyWhenStoredUpdateComesFirst() throws Exception {
+            final Instant consensusTime = Instant.now().minusSeconds(60);
+            consensusTimestamp = Timestamp.newBuilder()
+                    .seconds(consensusTime.getEpochSecond())
+                    .nanos(consensusTime.getNano())
+                    .build();
+            final BucketPoller poller = pulledFiveToFourteen(10, 50);
+            assertThat(metrics.probeBlockLatencyMs().get()).isZero();
+            poller.handleStoredBlocksUpdate(stored(range(0, 4 + THRESHOLD)));
+            assertThat(metrics.probeBlockLatencyMs().get()).isZero();
+            poller.handlePersisted(new PersistedNotification(4 + THRESHOLD, true, 0, BlockSource.CLOUD_STORAGE));
+            assertThat(metrics.probeBlockLatencyMs().get()).isBetween(60_000L, 120_000L);
+        }
+
+        @Test
+        @DisplayName("A failed persistence of our block queues only that block")
+        void failedPersistenceQueuesOnlyThatBlock() throws Exception {
+            final BucketPoller poller = pulledFiveToFourteen(10, 50);
+            poller.handlePersisted(new PersistedNotification(8L, false, 0, BlockSource.CLOUD_STORAGE));
+            blockPresent(3L, 8L, 8L);
+            blockPresent(4L, 8L, 8L);
+            poller.poll();
+            final List<Long> expected = new ArrayList<>(blocks(5, 4 + THRESHOLD));
+            expected.add(8L);
+            assertThat(persistence.submitted).containsExactlyElementsOf(expected);
+            verify(s3Client, times(1)).openObjectStream(BlockKeys.blockKey(PREFIX, 3L, 7L));
+            verify(s3Client, never()).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 7L));
+        }
+
+        @Test
+        @DisplayName("A stall reset drops the queued retries, so the failed block is submitted once with the range")
+        void stallResetClearsRetries() throws Exception {
+            final BucketPoller poller = pullingPoller(10, 50, 20L);
+            poller.handleTssDataUpdate(roster(3L));
+            poller.handleStoredBlocksUpdate(stored(range(0, 4)));
+            probeFinds(3L, 4 + THRESHOLD);
+            blocksPresent(3L, 5, 4 + THRESHOLD);
+            poller.poll();
+            verifyFailed(poller, 6L, FailureInfo.standard(FailureType.CANCELLED));
+            // more than four poll intervals with no progress
+            Thread.sleep(300L);
+            blocksPresent(3L, 5, 4 + THRESHOLD);
+            poller.poll();
+            final List<Long> expected = new ArrayList<>(blocks(5, 4 + THRESHOLD));
+            expected.addAll(blocks(5, 4 + THRESHOLD));
+            assertThat(persistence.submitted).containsExactlyElementsOf(expected);
+        }
+
+        @Test
+        @DisplayName("A queued retry for a block stored by another source meanwhile is dropped")
+        void retryOfStoredBlockIsDropped() throws Exception {
+            final BucketPoller poller = pulledFiveToFourteen(10, 50);
+            verifyFailed(poller, 6L, FailureInfo.standard(FailureType.BAD_BLOCK_PROOF));
+            poller.handleStoredBlocksUpdate(stored(range(0, 6)));
+            blockPresent(4L, 6L, 6L);
+            poller.poll();
+            assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+            verify(s3Client, never()).openObjectStream(BlockKeys.blockKey(PREFIX, 4L, 6L));
+            verify(s3Client, times(1)).openObjectStream(BlockKeys.blockKey(PREFIX, 3L, 6L));
+        }
     }
 
     private record Pull(long last, long target, long sourceNode) {}

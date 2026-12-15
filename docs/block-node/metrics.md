@@ -335,25 +335,25 @@ Tracks the count and byte data size regarding single block uploads
 Tracks the blocks recovered from the bucket the Consensus Nodes upload blocks to. See
 [Cloud Storage Download Plugin Configuration](./configuration.md#cloud-storage-download-plugin-configuration).
 
-|  Type   |                  Name                   |                                                  Description                                                   |
-|---------|-----------------------------------------|----------------------------------------------------------------------------------------------------------------|
-| Counter | `cloud_download_blocks`                 | Blocks of a pull range by outcome, one increment per block, labeled `result`.                                  |
-| Counter | `cloud_download_copies_rejected`        | Copies discarded: bad zstd, parse error, wrong block number, or failed verification because of their content.  |
-| Counter | `cloud_download_request_failures`       | Bucket probes and downloads that failed with an error response or a network error, or missed their deadline.   |
-| Counter | `cloud_download_copies_downloaded`      | Block copies read in full, usable or not.                                                                      |
-| Counter | `cloud_download_copy_latency_ns`        | Total time spent reading those copies, in nanoseconds.                                                         |
+|  Type   |                  Name                   |                                                        Description                                                        |
+|---------|-----------------------------------------|---------------------------------------------------------------------------------------------------------------------------|
+| Counter | `cloud_download_blocks`                 | Blocks of a pull range by outcome, one increment per block, labeled `result`.                                             |
+| Counter | `cloud_download_copies_rejected`        | Copies discarded: bad zstd, parse error, wrong block number, or failed verification because of their content.             |
+| Counter | `cloud_download_request_failures`       | Bucket probes and downloads that failed with an error response or a network error, or missed their deadline.              |
+| Counter | `cloud_download_copies_downloaded`      | Block copies read in full, usable or not.                                                                                 |
+| Counter | `cloud_download_copy_latency_ns`        | Total time spent reading those copies, in nanoseconds.                                                                    |
 | Gauge   | `cloud_download_probe_block_latency_ms` | For the last probe block a pull submitted and saw persisted: time from its consensus timestamp to its persistence, in ms. |
 
-|       `result`        |                                            The block                                            |
-|-----------------------|-------------------------------------------------------------------------------------------------|
-| `submitted`           | Was submitted from its bucket copy.                                                             |
-| `already_stored`      | Was stored by another source before it was downloaded or submitted.                             |
-| `not_present`         | Had no object in any node folder.                                                               |
-| `download_failed`     | Had objects, but no usable copy.                                                                |
-| `verification_failed` | Had every folder's copy fail verification.                                                      |
+|       `result`        |                              The block                              |
+|-----------------------|---------------------------------------------------------------------|
+| `submitted`           | Was submitted from its bucket copy.                                 |
+| `already_stored`      | Was stored by another source before it was downloaded or submitted. |
+| `not_present`         | Had no object in any node folder.                                   |
+| `download_failed`     | Had objects, but no usable copy.                                    |
+| `verification_failed` | Had every folder's copy fail verification.                          |
 
 The last three end the pull. Blocks a pull never reached are not counted. A verification failure of a submitted block
-moves the submissions back to it, so the next poll submits it again, from another folder when the copy was at fault.
+queues the block to be submitted again on its own by the next poll, from another folder when the copy was at fault.
 
 `cloud_download_blocks{result="submitted"}` is the recovery signal: any increase means streaming from
 the Consensus Nodes fell behind and the bucket filled the gap. Each pull also logs one INFO line when

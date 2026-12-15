@@ -25,9 +25,11 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableSet;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -104,15 +106,24 @@ class BucketPoller implements Runnable {
     /// Stored block ranges in ascending order, as last reported.
     private volatile List<BlockRange> storedBlocks = List.of();
 
-    /// The last block this poller submitted in order, [#NO_PULL] when none is in flight. A block
-    /// whose copy fails verification or persistence moves it back below that block.
+    /// The last block this poller submitted in order, [#NO_PULL] when none is in flight. It only
+    /// moves forward, except when a stall drops the submissions.
     private final AtomicLong submittedUpTo = new AtomicLong(NO_PULL);
+
+    /// The submitted blocks whose copy failed verification or persistence, to be submitted again
+    /// on their own. The blocks submitted after them stay in verification, held until their turn.
+    private final NavigableSet<Long> retryBlocks = new ConcurrentSkipListSet<>();
 
     /// When the last stored block or the last submission last moved, in nanoseconds.
     private volatile long lastProgressNanos = System.nanoTime();
 
     /// The probe block of the pull in progress, [#NO_PULL] when none.
     private volatile long probeBlock = NO_PULL;
+
+    /// The probe block the pull in progress has submitted, until its persisted notification is
+    /// seen; `null` when none. Held apart from the submitted copies, which a stored blocks update
+    /// can drop before the persisted notification arrives.
+    private volatile ProbeCopy probeCopy;
 
     /// The copies submitted whose verification or persistence is not reported yet, by block.
     private final Map<Long, Submitted> submitted = new ConcurrentHashMap<>();
@@ -160,35 +171,34 @@ class BucketPoller implements Runnable {
         // a stored block needs no more tracking
         submitted.keySet().removeIf(this::isStored);
         rejectedFolders.keySet().removeIf(this::isStored);
+        retryBlocks.removeIf(this::isStored);
     }
 
     /// Ends the tracking of a submitted block once it is persisted, and sets the probe block
     /// latency when it is the probe block of the pull in progress. A copy that fails to persist
-    /// is submitted again by the next poll, since it verified and the failure says nothing about
-    /// another copy.
+    /// is submitted again on its own by the next poll, since it verified and the failure says
+    /// nothing about another copy.
     ///
     /// @param notification the persisted notification
     void handlePersisted(final PersistedNotification notification) {
         final long blockNumber = notification.blockNumber();
         final Submitted copy = submitted.remove(blockNumber);
-        if (copy != null) {
-            if (notification.succeeded()) {
-                if (blockNumber == probeBlock) {
-                    metrics.probeBlockLatencyMs()
-                            .set(Duration.between(copy.consensusTime(), Instant.now())
-                                    .toMillis());
-                }
-            } else if (notification.blockSource() == BlockSource.CLOUD_STORAGE) {
-                LOGGER.log(DEBUG, "Block {0} submitted from the bucket failed to persist", blockNumber);
-                rewindBefore(blockNumber);
-            }
+        final ProbeCopy probe = probeCopy;
+        if (notification.succeeded() && probe != null && probe.blockNumber() == blockNumber) {
+            probeCopy = null;
+            metrics.probeBlockLatencyMs()
+                    .set(Duration.between(probe.consensusTime(), Instant.now()).toMillis());
+        }
+        if (copy != null && !notification.succeeded() && notification.blockSource() == BlockSource.CLOUD_STORAGE) {
+            LOGGER.log(DEBUG, "Block {0} submitted from the bucket failed to persist", blockNumber);
+            retryBlocks.add(blockNumber);
         }
     }
 
     /// Records a submitted copy that failed verification. Only a failure caused by the content of
     /// the copy counts against the folder it came from, and the next download of the block skips
-    /// that folder. Any failure moves the submissions back to the block, so the next poll submits
-    /// it again.
+    /// that folder. Any failure queues the block to be submitted again on its own by the next
+    /// poll; the blocks submitted after it stay in verification until it passes.
     ///
     /// @param notification the verification notification
     void handleFailedVerification(final VerificationNotification notification) {
@@ -218,14 +228,9 @@ class BucketPoller implements Runnable {
                             blockNumber,
                             failure == null ? null : failure.failureType());
                 }
-                rewindBefore(blockNumber);
+                retryBlocks.add(blockNumber);
             }
         }
-    }
-
-    /// Moves the submissions back to just before a block, so the next poll submits it again.
-    private void rewindBefore(final long blockNumber) {
-        submittedUpTo.accumulateAndGet(blockNumber - 1, Math::min);
     }
 
     /// Records the node IDs of the current roster.
@@ -339,6 +344,7 @@ class BucketPoller implements Runnable {
                         submittedTo,
                         idleMs);
                 submittedUpTo.set(NO_PULL);
+                retryBlocks.clear();
             }
         }
         return Math.max(stored, submittedUpTo.get());
@@ -381,8 +387,10 @@ class BucketPoller implements Runnable {
             // the bucket is far enough ahead to pull once this block is complete in it
             final long target = last + config.aheadThresholdBlocks();
             try {
-                final long sourceNode = findBlock(nodes, target);
-                completed = sourceNode >= 0 && pull(last, target, sourceNode, nodes);
+                if (submitRetries(nodes) && !inFlightLimitReached(last)) {
+                    final long sourceNode = findBlock(nodes, target);
+                    completed = sourceNode >= 0 && pull(last, target, sourceNode, nodes);
+                }
             } catch (final IOException | S3ResponseException e) {
                 // the client reports an interrupt, as on stop, as an IOException
                 if (Thread.currentThread().isInterrupted()) {
@@ -394,6 +402,43 @@ class BucketPoller implements Runnable {
             }
         }
         return completed;
+    }
+
+    /// Whether the blocks submitted and not stored have reached `maxBlocksInFlight`. The check
+    /// comes before any download, so a node at the limit does not download windows it would drop.
+    ///
+    /// @param lastSubmittedOrStored the last block stored or submitted
+    private boolean inFlightLimitReached(final long lastSubmittedOrStored) {
+        return lastSubmittedOrStored - lastStored() >= config.maxBlocksInFlight();
+    }
+
+    /// Submits again, on their own, the submitted blocks whose copy failed verification or
+    /// persistence, from folders that did not fail for them. The blocks submitted after them are
+    /// still in verification and go on once these pass, so they are not submitted again.
+    ///
+    /// @param nodes the node IDs whose folders are read
+    /// @return `false` when a block could not be submitted, which ends the poll
+    private boolean submitRetries(final List<Long> nodes) {
+        final PullProgress progress = new PullProgress();
+        final List<Long> blocks = new ArrayList<>();
+        for (final long blockNumber : retryBlocks) {
+            if (!isStored(blockNumber)) {
+                blocks.add(blockNumber);
+            }
+        }
+        for (int from = 0; progress.endReason == null && from < blocks.size(); from += config.downloadWindow()) {
+            final int to = Math.min(blocks.size(), from + config.downloadWindow());
+            pullWindow(blocks.subList(from, to), NO_NODE, nodes, progress, true);
+        }
+        if (!blocks.isEmpty()) {
+            LOGGER.log(
+                    INFO,
+                    "Submitted {0} of {1} blocks again after a failed copy{2}",
+                    progress.submitted,
+                    blocks.size(),
+                    progress.endReason == null ? "" : "; ended early: " + progress.endReason);
+        }
+        return progress.endReason == null;
     }
 
     /// Looks for a block in the folder of a random roster node, then in the folder of one more
@@ -443,9 +488,17 @@ class BucketPoller implements Runnable {
         final PullProgress progress = new PullProgress();
         long windowStart = last + 1;
         while (progress.endReason == null && windowStart <= target) {
-            final long windowEnd = Math.min(target, windowStart + config.downloadWindow() - 1);
-            pullWindow(windowStart, windowEnd, sourceNode, nodes, progress);
-            windowStart = windowEnd + 1;
+            if (inFlightLimitReached(Math.max(last, submittedUpTo.get()))) {
+                progress.end(config.maxBlocksInFlight() + " blocks are in flight");
+            } else {
+                final long windowEnd = Math.min(target, windowStart + config.downloadWindow() - 1);
+                final List<Long> blocks = new ArrayList<>();
+                for (long blockNumber = windowStart; blockNumber <= windowEnd; blockNumber++) {
+                    blocks.add(blockNumber);
+                }
+                pullWindow(blocks, sourceNode, nodes, progress, false);
+                windowStart = windowEnd + 1;
+            }
         }
         LOGGER.log(
                 INFO,
@@ -459,18 +512,19 @@ class BucketPoller implements Runnable {
         return progress.endReason == null;
     }
 
-    /// Downloads one window in parallel, then submits its blocks in order.
+    /// Downloads one window of blocks in parallel, then submits them in order. The blocks of a
+    /// retry window are submitted again after a failed copy, and are already counted in flight.
     private void pullWindow(
-            final long windowStart,
-            final long windowEnd,
+            final List<Long> blocks,
             final long sourceNode,
             final List<Long> nodes,
-            final PullProgress progress) {
+            final PullProgress progress,
+            final boolean retry) {
         // only the blocks not stored yet are downloaded, each from the folders whose copy of it
         // did not fail verification
         final Map<Long, Future<Copy>> downloads = new HashMap<>();
         final Set<Long> noFolderLeft = new HashSet<>();
-        for (long blockNumber = windowStart; blockNumber <= windowEnd; blockNumber++) {
+        for (final long blockNumber : blocks) {
             if (!isStored(blockNumber)) {
                 final Set<Long> rejected = rejectedFolders.getOrDefault(blockNumber, Set.of());
                 final long firstNode = rejected.contains(sourceNode) ? NO_NODE : sourceNode;
@@ -488,7 +542,7 @@ class BucketPoller implements Runnable {
                 }
             }
         }
-        for (long blockNumber = windowStart; blockNumber <= windowEnd; blockNumber++) {
+        for (final long blockNumber : blocks) {
             final Future<Copy> download = downloads.get(blockNumber);
             if (progress.endReason != null || Thread.currentThread().isInterrupted()) {
                 if (download != null) {
@@ -509,7 +563,7 @@ class BucketPoller implements Runnable {
                 } else if (copy != null && copy.block() == null) {
                     progress.noUsableCopy(blockNumber, copy.present());
                 } else if (copy != null) {
-                    submit(blockNumber, copy, progress);
+                    submit(blockNumber, copy, progress, retry);
                 }
             }
         }
@@ -551,14 +605,18 @@ class BucketPoller implements Runnable {
     /// Submits one block for verification and persistence, and returns at once. The pull ends
     /// instead when `maxBlocksInFlight` blocks are submitted and not stored yet, which keeps the
     /// node within the verification plugin's active session buffer.
-    private void submit(final long blockNumber, final Copy copy, final PullProgress progress) {
-        if (submittedUpTo.get() - lastStored() >= config.maxBlocksInFlight()) {
+    private void submit(final long blockNumber, final Copy copy, final PullProgress progress, final boolean retry) {
+        if (!retry && inFlightLimitReached(submittedUpTo.get())) {
             progress.end(config.maxBlocksInFlight() + " blocks are in flight");
         } else {
             submitted.put(blockNumber, new Submitted(copy.nodeId(), copy.consensusTime()));
-            // record the block before sending it, so a failure reported at once moves it back
-            submittedUpTo.set(blockNumber);
+            // clear the block before sending it, so a failure reported at once queues it again
+            retryBlocks.remove(blockNumber);
+            submittedUpTo.accumulateAndGet(blockNumber, Math::max);
             lastProgressNanos = System.nanoTime();
+            if (blockNumber == probeBlock) {
+                probeCopy = new ProbeCopy(blockNumber, copy.consensusTime());
+            }
             messaging.sendUnverifiedBlock(
                     new UnverifiedBlockEvent(blockNumber, copy.block(), BlockSource.CLOUD_STORAGE));
             progress.submitted(blockNumber);
@@ -624,6 +682,12 @@ class BucketPoller implements Runnable {
     /// @param consensusTime the consensus timestamp in the block header, `null` when there is no
     ///     copy
     private record Copy(BlockUnparsed block, long nodeId, boolean present, Instant consensusTime) {}
+
+    /// The probe block a pull submitted, kept until its persisted notification arrives.
+    ///
+    /// @param blockNumber the probe block
+    /// @param consensusTime the consensus timestamp in its header
+    private record ProbeCopy(long blockNumber, Instant consensusTime) {}
 
     /// A copy submitted whose verification or persistence is not reported yet.
     ///

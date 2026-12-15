@@ -248,9 +248,11 @@ notifications of the blocks it submitted:
   block, the plugin counts a verification failure and the pull ends.
 * Any other verification failure says nothing about the copy, such as an evicted session or a
   block another source has verified. A failure that persistence reports for the block is the same.
-* In every failure case the submissions move back to just before the block, so the next poll
-  submits it again. If a block that was submitted is stored by another source meanwhile, it is
-  skipped as already stored.
+* In every failure case the block is queued to be submitted again on its own, before anything
+  new, by the next poll. The blocks submitted after it stay in verification, which holds each
+  result until its turn, and go on once the block passes, so they are not submitted again and no
+  duplicate session is created. A queued block that another source stores meanwhile is dropped.
+  The retry does not count against `maxBlocksInFlight`, since the block is already in flight.
 
 A lost notification cannot park the pull for good: when no block has been stored and none
 submitted for four poll intervals, the plugin drops the submissions it is tracking and the next
@@ -446,24 +448,24 @@ Credentials can also be supplied as environment variables (`CLOUD_STORAGE_DOWNLO
 All metrics are registered under the `blocknode` category. The exporter appends `_total` to
 counters, so the keys below do not end in it.
 
-|                 Metric                  |  Type   |                                                   Description                                                   |
-|-----------------------------------------|---------|-----------------------------------------------------------------------------------------------------------------|
-| `cloud_download_blocks`                 | counter | Blocks of a pull range by outcome, labeled `result` (see below).                                                |
-| `cloud_download_copies_rejected`        | counter | Copies discarded: bad zstd, parse error, wrong block number, or failed verification.                            |
-| `cloud_download_request_failures`       | counter | Bucket requests (probe or download) that timed out or failed with an S3 error; a plain 404 is not counted.      |
-| `cloud_download_copies_downloaded`      | counter | Copies downloaded in full, usable or not.                                                                       |
-| `cloud_download_copy_latency_ns`        | counter | Total time spent downloading those copies, in nanoseconds.                                                      |
-| `cloud_download_probe_block_latency_ms` | gauge   | For the last probe block a pull submitted and saw persisted: persistence time minus its consensus timestamp.    |
+|                 Metric                  |  Type   |                                                 Description                                                  |
+|-----------------------------------------|---------|--------------------------------------------------------------------------------------------------------------|
+| `cloud_download_blocks`                 | counter | Blocks of a pull range by outcome, labeled `result` (see below).                                             |
+| `cloud_download_copies_rejected`        | counter | Copies discarded: bad zstd, parse error, wrong block number, or failed verification.                         |
+| `cloud_download_request_failures`       | counter | Bucket requests (probe or download) that timed out or failed with an S3 error; a plain 404 is not counted.   |
+| `cloud_download_copies_downloaded`      | counter | Copies downloaded in full, usable or not.                                                                    |
+| `cloud_download_copy_latency_ns`        | counter | Total time spent downloading those copies, in nanoseconds.                                                   |
+| `cloud_download_probe_block_latency_ms` | gauge   | For the last probe block a pull submitted and saw persisted: persistence time minus its consensus timestamp. |
 
 `cloud_download_blocks` is incremented once per block, when the plugin is done with it:
 
-|       `result`        |                                           The block                                            |
-|-----------------------|------------------------------------------------------------------------------------------------|
-| `submitted`           | Was submitted from the bucket copy.                                                            |
-| `already_stored`      | Was stored by another source before it was downloaded or submitted.                            |
-| `not_present`         | Had no object in any node folder.                                                              |
-| `download_failed`     | Had objects, but no usable copy.                                                               |
-| `verification_failed` | Had every folder's copy fail verification.                                                     |
+|       `result`        |                              The block                              |
+|-----------------------|---------------------------------------------------------------------|
+| `submitted`           | Was submitted from the bucket copy.                                 |
+| `already_stored`      | Was stored by another source before it was downloaded or submitted. |
+| `not_present`         | Had no object in any node folder.                                   |
+| `download_failed`     | Had objects, but no usable copy.                                    |
+| `verification_failed` | Had every folder's copy fail verification.                          |
 
 The last three end the pull. Blocks the pull never reached, because it ended early or a bucket
 request failed, are not counted. `copies_rejected` and `request_failures` stay separate counters
@@ -489,19 +491,19 @@ so that distance is unknown.
 
 ## Exceptions
 
-|                 Condition                 |                                                     Handling                                                     |
-|-------------------------------------------|------------------------------------------------------------------------------------------------------------------|
-| Required bucket setting blank             | WARNING naming the setting, never its value; no poll scheduled; the plugin stays idle and the node starts.       |
-| Numeric setting below 1                   | Configuration build fails naming the setting; the node does not start.                                           |
-| bucky client cannot be built              | WARNING; no poll scheduled; the plugin stays idle and the node starts.                                           |
-| 404 for a block in one node folder        | Not an error; try the next node folder.                                                                          |
-| Bad zstd, parse error, wrong block number | DEBUG; `copies_rejected` incremented; try the next node folder.                                                  |
-| No node folder has a usable copy          | Block counted as `not_present`, or as `download_failed` with a WARNING; pull ends; next poll starts again.       |
-| Request timeout or S3 error               | `request_failures` incremented and logged; pull ends; next poll starts again. Never propagated to other plugins. |
+|                 Condition                 |                                                                              Handling                                                                              |
+|-------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Required bucket setting blank             | WARNING naming the setting, never its value; no poll scheduled; the plugin stays idle and the node starts.                                                         |
+| Numeric setting below 1                   | Configuration build fails naming the setting; the node does not start.                                                                                             |
+| bucky client cannot be built              | WARNING; no poll scheduled; the plugin stays idle and the node starts.                                                                                             |
+| 404 for a block in one node folder        | Not an error; try the next node folder.                                                                                                                            |
+| Bad zstd, parse error, wrong block number | DEBUG; `copies_rejected` incremented; try the next node folder.                                                                                                    |
+| No node folder has a usable copy          | Block counted as `not_present`, or as `download_failed` with a WARNING; pull ends; next poll starts again.                                                         |
+| Request timeout or S3 error               | `request_failures` incremented and logged; pull ends; next poll starts again. Never propagated to other plugins.                                                   |
 | Verification fails for a pulled block     | `copies_rejected` incremented, folder skipped for that block; next poll submits it from another folder; with none left, `verification_failed`, WARNING, pull ends. |
-| Blocks in flight reach the limit          | Pull ends; next poll goes on from the last submitted block once stored blocks free room.                         |
-| No notification for the submitted blocks  | After four poll intervals without a stored or submitted block, the plugin submits them again from the last stored block. |
-| `RuntimeException` in the poll task       | Caught and logged at WARNING so the scheduled task keeps running.                                                |
+| Blocks in flight reach the limit          | Pull ends; next poll goes on from the last submitted block once stored blocks free room.                                                                           |
+| No notification for the submitted blocks  | After four poll intervals without a stored or submitted block, the plugin submits them again from the last stored block.                                           |
+| `RuntimeException` in the poll task       | Caught and logged at WARNING so the scheduled task keeps running.                                                                                                  |
 
 Once the node has started, the plugin is fault-isolated: nothing it does can stop the publisher,
 backfill or the server. The block node has no per-plugin health status yet; until it does, the
@@ -542,7 +544,8 @@ idle WARNING).
 14. **Verification failure:** a copy-fault failure counts the first copy as rejected and records
     its folder; the next poll submits the block from another node's copy. When every folder is
     recorded, `verification_failed` is counted and the pull ends. A failure that does not judge
-    the copy only moves the submissions back.
+    the copy only queues the block to be submitted again on its own, without resubmitting the
+    blocks after it.
 15. **No wait and in-flight bound:** a pull submits its whole range with no persisted notification,
     the next poll does not submit those blocks again, and a pull ends at `maxBlocksInFlight`
     blocks submitted and not stored, going on once stored blocks free room.
