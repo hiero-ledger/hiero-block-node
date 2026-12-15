@@ -566,9 +566,10 @@ export GCS_BUCKET_NAME="your-bucket"
 # optional
 export GCS_ENDPOINT="https://s3.us-east-1.amazonaws.com"   # default: https://storage.googleapis.com
 export GCS_REGION="us-east-1"                              # default: us-east-1
+export GCS_REQUEST_TIMEOUT_MS="30000"                      # default: 30000, response timeout of one request
 ```
 
 The bucket must hold the record files in the same layout as the Hedera record stream buckets. With these
 variables set the bucket name comes from `GCS_BUCKET_NAME`, not from the network configuration's
-`gcsBucketName`. Without them the commands use Google Cloud Storage as before. Other download commands still
+`gcsBucketName`. A download that stalls while reading an object is closed after two minutes and retried, and transient errors are retried with backoff. Without them the commands use Google Cloud Storage as before. Other download commands still
 use Google Cloud Storage only.

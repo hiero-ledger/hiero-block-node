@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.block.tools.utils.s3;
 
+import com.hedera.bucky.RetryPolicy;
 import com.hedera.bucky.S3Client;
 import com.hedera.bucky.S3ResponseException;
 import java.io.FileNotFoundException;
@@ -11,7 +12,10 @@ import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.hiero.block.tools.records.model.unparsed.InMemoryFile;
 import org.hiero.block.tools.utils.gcp.ConcurrentDownloadManager;
@@ -24,6 +28,10 @@ import org.hiero.block.tools.utils.gcp.ConcurrentDownloadManager;
  * by a fixed limit. A failed download is retried with exponential backoff when the failure is transient (a
  * network error, a throttling response or a server error). A missing object fails the future with a
  * {@link FileNotFoundException} and is not retried.
+ *
+ * <p>The client's request timeout covers only the response headers, so each attempt also has a deadline
+ * for reading the body: a watchdog closes the stream when the deadline passes, which fails the read and
+ * lets the attempt be retried, so a stalled connection cannot hold a download slot for good.
  */
 public final class ConcurrentDownloadManagerS3 implements ConcurrentDownloadManager {
 
@@ -32,6 +40,12 @@ public final class ConcurrentDownloadManagerS3 implements ConcurrentDownloadMana
 
     /** Default delay before the first retry, in milliseconds. */
     public static final long DEFAULT_INITIAL_BACKOFF_MS = 500L;
+
+    /** Default time one attempt may take to read the body of an object, in milliseconds. */
+    public static final long DEFAULT_ATTEMPT_TIMEOUT_MS = 120_000L;
+
+    /** Default timeout for the response of one request, in milliseconds. */
+    public static final long DEFAULT_REQUEST_TIMEOUT_MS = 30_000L;
 
     /** The longest delay between two attempts, in milliseconds. */
     private static final long MAX_BACKOFF_MS = 15_000L;
@@ -47,7 +61,13 @@ public final class ConcurrentDownloadManagerS3 implements ConcurrentDownloadMana
     private final int maxConcurrency;
     private final int maxAttempts;
     private final long initialBackoffMs;
+    private final long attemptTimeoutMs;
     private final Semaphore gate;
+    private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        final Thread thread = new Thread(runnable, "s3-download-watchdog");
+        thread.setDaemon(true);
+        return thread;
+    });
     private final ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
     private final AtomicLong bytesDownloaded = new AtomicLong();
     private final AtomicLong objectsCompleted = new AtomicLong();
@@ -73,7 +93,13 @@ public final class ConcurrentDownloadManagerS3 implements ConcurrentDownloadMana
      */
     public ConcurrentDownloadManagerS3(
             final S3Client s3Client, final int maxConcurrency, final int maxAttempts, final long initialBackoffMs) {
-        this(s3Client::openObjectStream, s3Client::close, maxConcurrency, maxAttempts, initialBackoffMs);
+        this(
+                s3Client::openObjectStream,
+                s3Client::close,
+                maxConcurrency,
+                maxAttempts,
+                initialBackoffMs,
+                DEFAULT_ATTEMPT_TIMEOUT_MS);
     }
 
     ConcurrentDownloadManagerS3(
@@ -81,10 +107,12 @@ public final class ConcurrentDownloadManagerS3 implements ConcurrentDownloadMana
             final Runnable onClose,
             final int maxConcurrency,
             final int maxAttempts,
-            final long initialBackoffMs) {
-        if (maxConcurrency < 1 || maxAttempts < 1) {
-            throw new IllegalArgumentException("maxConcurrency and maxAttempts must be at least 1");
+            final long initialBackoffMs,
+            final long attemptTimeoutMs) {
+        if (maxConcurrency < 1 || maxAttempts < 1 || attemptTimeoutMs < 1) {
+            throw new IllegalArgumentException("maxConcurrency, maxAttempts and attemptTimeoutMs must be at least 1");
         }
+        this.attemptTimeoutMs = attemptTimeoutMs;
         this.opener = opener;
         this.onClose = onClose;
         this.maxConcurrency = maxConcurrency;
@@ -96,8 +124,9 @@ public final class ConcurrentDownloadManagerS3 implements ConcurrentDownloadMana
     /**
      * Creates a manager for the bucket described by the environment: {@code GCS_ENDPOINT} (default
      * {@code https://storage.googleapis.com}), {@code GCS_HMAC_ACCESS_ID}, {@code GCS_HMAC_SECRET},
-     * {@code GCS_BUCKET_NAME} and the optional {@code GCS_REGION} (default {@code us-east-1}). The variable
-     * names are kept from the S3 bucket lister, so one set of variables configures both.
+     * {@code GCS_BUCKET_NAME} and the optional {@code GCS_REGION} (default {@code us-east-1}) and
+     * {@code GCS_REQUEST_TIMEOUT_MS} (default 30000). The variable names are kept from the S3 bucket lister,
+     * so one set of variables configures both.
      *
      * @param maxConcurrency the most downloads in flight at once
      * @return the manager
@@ -109,11 +138,20 @@ public final class ConcurrentDownloadManagerS3 implements ConcurrentDownloadMana
         final String accessKey = required("GCS_HMAC_ACCESS_ID");
         final String secretKey = required("GCS_HMAC_SECRET");
         final String bucketName = required("GCS_BUCKET_NAME");
+        final long requestTimeoutMs = Long.parseLong(
+                System.getenv().getOrDefault("GCS_REQUEST_TIMEOUT_MS", String.valueOf(DEFAULT_REQUEST_TIMEOUT_MS)));
         System.out.println("[ConcurrentDownloadManagerS3] Using S3-compatible access with endpoint: " + endpoint);
         System.out.println("[ConcurrentDownloadManagerS3] Bucket: " + bucketName);
         try {
+            // without a request timeout a request that connects and then stalls never returns
+            final RetryPolicy retryPolicy = new RetryPolicy(
+                    RetryPolicy.DEFAULT.maxAttempts(),
+                    RetryPolicy.DEFAULT.baseDelayMs(),
+                    RetryPolicy.DEFAULT.maxDelayMs(),
+                    RetryPolicy.DEFAULT.totalTimeoutMs(),
+                    requestTimeoutMs);
             return new ConcurrentDownloadManagerS3(
-                    new S3Client(region, endpoint, bucketName, accessKey, secretKey), maxConcurrency);
+                    new S3Client(region, endpoint, bucketName, accessKey, secretKey, retryPolicy), maxConcurrency);
         } catch (final Exception e) {
             throw new IllegalStateException("Failed to create the S3 client", e);
         }
@@ -133,8 +171,10 @@ public final class ConcurrentDownloadManagerS3 implements ConcurrentDownloadMana
      * @return {@code true} when both {@code GCS_HMAC_ACCESS_ID} and {@code GCS_HMAC_SECRET} are set
      */
     public static boolean configuredInEnvironment() {
-        final String accessId = System.getenv("GCS_HMAC_ACCESS_ID");
-        final String secret = System.getenv("GCS_HMAC_SECRET");
+        return hasCredentials(System.getenv("GCS_HMAC_ACCESS_ID"), System.getenv("GCS_HMAC_SECRET"));
+    }
+
+    static boolean hasCredentials(final String accessId, final String secret) {
         return accessId != null && !accessId.isBlank() && secret != null && !secret.isBlank();
     }
 
@@ -176,7 +216,22 @@ public final class ConcurrentDownloadManagerS3 implements ConcurrentDownloadMana
             if (in == null) {
                 throw new FileNotFoundException("Object not found: " + objectName);
             }
-            return in.readAllBytes();
+            // closing the stream fails a read that stalls past the deadline
+            final ScheduledFuture<?> deadline = watchdog.schedule(
+                    () -> {
+                        try {
+                            in.close();
+                        } catch (final IOException e) {
+                            // the read reports the failure
+                        }
+                    },
+                    attemptTimeoutMs,
+                    TimeUnit.MILLISECONDS);
+            try {
+                return in.readAllBytes();
+            } finally {
+                deadline.cancel(false);
+            }
         }
     }
 
@@ -225,6 +280,7 @@ public final class ConcurrentDownloadManagerS3 implements ConcurrentDownloadMana
     public void close() {
         closed = true;
         exec.shutdownNow();
+        watchdog.shutdownNow();
         onClose.run();
     }
 }

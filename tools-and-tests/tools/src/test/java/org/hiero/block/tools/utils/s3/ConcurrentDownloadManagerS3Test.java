@@ -3,6 +3,7 @@ package org.hiero.block.tools.utils.s3;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -11,10 +12,12 @@ import com.hedera.bucky.S3ResponseException;
 import java.io.ByteArrayInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.http.HttpHeaders;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -33,7 +36,7 @@ class ConcurrentDownloadManagerS3Test {
 
     private static ConcurrentDownloadManagerS3 manager(
             final ConcurrentDownloadManagerS3.ObjectOpener opener, final AtomicBoolean closed, final int attempts) {
-        return new ConcurrentDownloadManagerS3(opener, () -> closed.set(true), 4, attempts, 1L);
+        return new ConcurrentDownloadManagerS3(opener, () -> closed.set(true), 4, attempts, 1L, 5_000L);
     }
 
     @Test
@@ -155,10 +158,65 @@ class ConcurrentDownloadManagerS3Test {
     void rejectsInvalidLimits() {
         assertThrows(
                 IllegalArgumentException.class,
-                () -> new ConcurrentDownloadManagerS3(name -> null, () -> {}, 0, 1, 1L));
+                () -> new ConcurrentDownloadManagerS3(name -> null, () -> {}, 0, 1, 1L, 1L));
         assertThrows(
                 IllegalArgumentException.class,
-                () -> new ConcurrentDownloadManagerS3(name -> null, () -> {}, 1, 0, 1L));
+                () -> new ConcurrentDownloadManagerS3(name -> null, () -> {}, 1, 0, 1L, 1L));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new ConcurrentDownloadManagerS3(name -> null, () -> {}, 1, 1, 1L, 0L));
+    }
+
+    @Test
+    @DisplayName("A read that stalls past the deadline is closed and retried")
+    void stalledReadIsClosedAndRetried() throws Exception {
+        final AtomicInteger calls = new AtomicInteger();
+        try (ConcurrentDownloadManagerS3 manager = new ConcurrentDownloadManagerS3(
+                name -> {
+                    if (calls.incrementAndGet() == 1) {
+                        return new StallingStream();
+                    }
+                    return new ByteArrayInputStream(new byte[] {7});
+                },
+                () -> {},
+                1,
+                3,
+                1L,
+                100L)) {
+            assertArrayEquals(
+                    new byte[] {7}, manager.downloadAsync("b", "o").get().data());
+            assertEquals(2, calls.get());
+        }
+    }
+
+    @Test
+    @DisplayName("Credentials are detected only when both the access id and the secret are set")
+    void detectsCredentials() {
+        assertTrue(ConcurrentDownloadManagerS3.hasCredentials("id", "secret"));
+        assertFalse(ConcurrentDownloadManagerS3.hasCredentials(null, "secret"));
+        assertFalse(ConcurrentDownloadManagerS3.hasCredentials("id", null));
+        assertFalse(ConcurrentDownloadManagerS3.hasCredentials(" ", "secret"));
+        assertFalse(ConcurrentDownloadManagerS3.hasCredentials("id", ""));
+    }
+
+    /** A stream whose read blocks until it is closed, like a stalled connection. */
+    private static final class StallingStream extends InputStream {
+        private final CountDownLatch closed = new CountDownLatch(1);
+
+        @Override
+        public int read() throws IOException {
+            try {
+                closed.await();
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IOException("stream closed");
+        }
+
+        @Override
+        public void close() {
+            closed.countDown();
+        }
     }
 
     private static Throwable rootOf(final Throwable t) {
