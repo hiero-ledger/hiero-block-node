@@ -29,10 +29,13 @@ import org.hiero.block.api.SubscribeStreamResponse;
 import org.hiero.block.api.SubscribeStreamResponse.Code;
 import org.hiero.block.internal.SubscribeStreamResponseUnparsed;
 import org.hiero.block.internal.SubscribeStreamResponseUnparsed.Builder;
+import org.hiero.block.node.app.config.GlobalThrottleConfig;
 import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.BlockNodePlugin;
 import org.hiero.block.node.spi.ServiceBuilder;
 import org.hiero.block.node.spi.bulkhead.BlockReadBulkhead;
+import org.hiero.block.node.spi.throttle.ConcurrencyLimit;
+import org.hiero.block.node.spi.throttle.ThrottleSpec;
 import org.hiero.block.node.stream.subscriber.BlockStreamSubscriberSession.SessionContext;
 import org.hiero.metrics.LongCounter;
 import org.hiero.metrics.LongGauge;
@@ -45,8 +48,11 @@ import org.hiero.metrics.core.MetricRegistry;
  *
  * <p>The plugin registers itself with the service builder during initialization and manages
  * the lifecycle of subscriber connections.
+ *
+ * <p>{@code subscribeBlockStream} has a node-wide concurrency ceiling ({@link ThrottleSpec}). Its permits are never
+ * reaped, since a subscription has no fixed length; each is released when its session ends with the call.
  */
-public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubscribeServiceInterface {
+public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubscribeServiceInterface, ThrottleSpec {
     /** Metric key for the number of open subscriber connections */
     public static final MetricKey<LongGauge> METRIC_SUBSCRIBER_OPEN_CONNECTIONS =
             MetricKey.of("subscriber_open_connections", LongGauge.class).addCategory(METRICS_CATEGORY);
@@ -68,6 +74,8 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
     private BlockReadBulkhead blockReadBulkhead;
     /** A handler for client requests */
     private SubscribeBlockStreamHandler clientHandler;
+    /** This service's node-wide admission limits, computed once in {@link #init}; empty if throttling is off. */
+    private volatile Map<String, ConcurrencyLimit> concurrencyLimits = Map.of();
 
     /*==================== BlockNodePlugin Methods ====================*/
 
@@ -78,10 +86,30 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
     public void init(@NonNull final BlockNodeContext context, @NonNull final ServiceBuilder serviceBuilder) {
         this.context = requireNonNull(context);
         this.blockReadBulkhead = serviceBuilder.blockReadBulkhead();
+        final SubscriberConfig subscriberConfig = context.configuration().getConfigData(SubscriberConfig.class);
+        if (subscriberConfig.throttleEnabled()) {
+            configureThrottling(subscriberConfig);
+        }
         // register us as a service; a null port (the default) shares server.port
-        final Integer port =
-                context.configuration().getConfigData(SubscriberConfig.class).port();
-        serviceBuilder.registerGrpcService(port, this);
+        serviceBuilder.registerGrpcService(subscriberConfig.port(), this);
+    }
+
+    /**
+     * Build the admission limits before the service is registered, since registration reads them through
+     * {@link ThrottleSpec}.
+     */
+    private void configureThrottling(@NonNull final SubscriberConfig subscriberConfig) {
+        final GlobalThrottleConfig globalThrottleConfig =
+                context.configuration().getConfigData(GlobalThrottleConfig.class);
+        this.concurrencyLimits = Map.of(
+                BlockStreamSubscribeServiceMethod.subscribeBlockStream.name(),
+                new ConcurrencyLimit(globalThrottleConfig.subscribeBlockStreamMaxConcurrent(), 0));
+        if (subscriberConfig.idleSessionTimeoutSeconds() == 0) {
+            LOGGER.log(
+                    Level.WARNING,
+                    "subscriber.idleSessionTimeoutSeconds is 0: a subscriber whose cancel never reaches the node "
+                            + "keeps its admission permit until the connection closes");
+        }
     }
 
     @Override
@@ -133,6 +161,15 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
     public void subscribeBlockStream(
             SubscribeStreamRequest request, Pipeline<? super SubscribeStreamResponse> replies) {
         // This method is not used as wr override the open method directly, but is required by the interface.
+    }
+
+    /*==================== ThrottleSpec Methods ====================*/
+
+    /** {@inheritDoc} */
+    @NonNull
+    @Override
+    public Map<String, ConcurrencyLimit> concurrencyLimits() {
+        return concurrencyLimits;
     }
 
     // Visible for Testing
