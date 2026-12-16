@@ -327,48 +327,35 @@ for the JSON schema.
 
 ### Throttle Configuration
 
-The `serverStatus`, `serverStatusDetail`, `getAddressBook` and `getTssData` gRPC methods are throttled per client and node-wide. All keys have defaults.
+The `serverStatus`, `serverStatusDetail`, `getAddressBook`, `getTssData`, `getBlock` and `subscribeBlockStream` gRPC methods each have a node-wide concurrency ceiling: the most calls of that method in flight at once, across all clients. A call over the ceiling is rejected; there are no per-client limits. All keys have defaults, and every default is provisional until load tested ([#3534](https://github.com/hiero-ledger/hiero-block-node/issues/3534)). The design and the reasoning behind each default are in [API throttling](../design/apis/api-throttling.md).
 
-#### Global limits (prefix `throttle.global.`)
+| ENV Variable                                          | Description                                                                                                                                                                                                                                                                                                         | Default |
+|:------------------------------------------------------|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------:|
+| THROTTLE_GLOBAL_SERVER_STATUS_MAX_CONCURRENT          | Node-wide ceiling on concurrent `serverStatus` calls.                                                                                                                                                                                                                                                               |   1,000 |
+| THROTTLE_GLOBAL_SERVER_STATUS_DETAIL_MAX_CONCURRENT   | Node-wide ceiling on concurrent `serverStatusDetail` calls.                                                                                                                                                                                                                                                         |   1,000 |
+| THROTTLE_GLOBAL_GET_ADDRESS_BOOK_MAX_CONCURRENT       | Node-wide ceiling on concurrent `getAddressBook` calls.                                                                                                                                                                                                                                                             |     100 |
+| THROTTLE_GLOBAL_GET_TSS_DATA_MAX_CONCURRENT           | Node-wide ceiling on concurrent `getTssData` calls.                                                                                                                                                                                                                                                                 |     500 |
+| THROTTLE_GLOBAL_GET_BLOCK_MAX_CONCURRENT              | Node-wide ceiling on concurrent `getBlock` calls. Keep it below `BLOCKREADBULKHEAD_PERMITS`, so `getBlock` alone cannot take every read permit away from subscriber catch-up.                                                                                                                                       |      40 |
+| THROTTLE_GLOBAL_SUBSCRIBE_BLOCK_STREAM_MAX_CONCURRENT | Node-wide ceiling on open `subscribeBlockStream` subscriptions, live or historical. A subscription holds its slot until it ends; see `SUBSCRIBER_THROTTLE_ENABLED` and `SUBSCRIBER_IDLE_SESSION_TIMEOUT_SECONDS`.                                                                                                   |     200 |
+| THROTTLE_GLOBAL_UNARY_MAX_PERMIT_HOLD_SECONDS         | Age after which a unary call's slot that is still held is force-released by a background reaper. This only corrects the throttle's accounting for calls whose connection dropped before completing; it never terminates a call. The reaper runs about every half of this value (minimum 1 second). `0` never reaps. |      60 |
 
-| Config Key                      | Description                                                                                                           | Default |
-|:--------------------------------|:----------------------------------------------------------------------------------------------------------------------|--------:|
-| serverStatusMaxConcurrent       | Node-wide ceiling on concurrent in-flight `serverStatus` calls across all clients.                                    |   1,000 |
-| serverStatusDetailMaxConcurrent | Node-wide ceiling on concurrent in-flight `serverStatusDetail` calls across all clients.                              |   1,000 |
-| getAddressBookMaxConcurrent     | Node-wide ceiling on concurrent in-flight `getAddressBook` calls across all clients.                                  |     100 |
-| getTssDataMaxConcurrent         | Node-wide ceiling on concurrent in-flight `getTssData` calls across all clients.                                      |     500 |
-| clientStateTtlMinutes           | How long a throttled method keeps a client's rate and concurrency state after its last call before it can be evicted. |      30 |
-| clientStateSweepIntervalMinutes | How often the sweep that evicts stale client state runs.                                                              |       5 |
+The config keys are the same names under `throttle.global.`, for example `throttle.global.getBlockMaxConcurrent`.
 
-#### Per-method limits (prefixes `throttle.serverStatus.`, `throttle.serverStatusDetail.`, `throttle.getAddressBook.` and `throttle.getTssData.`)
+#### When a call is rejected
 
-The same four keys apply under each prefix. The defaults in the table are those of `serverStatus` and `serverStatusDetail`; `getAddressBook` and `getTssData` default lower (see below), because the roster data they return changes rarely.
+The client receives gRPC status `RESOURCE_EXHAUSTED` with the reason "node-wide concurrency limit reached for `<service>.<method>`", and `throttle_calls{outcome="rejected_global_concurrency"}` increments. A `getBlock` call can also be rejected with `RESOURCE_EXHAUSTED` ("block storage read capacity exhausted") when the [read bulkhead](#block-read-bulkhead-configuration) has no free permit. See [metrics](./metrics.md#throttle).
 
-| Config Key             | Description                                                                                                                                                                                                                                                                                                          |                                        Default |
-|:-----------------------|:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------:|
-| ratePerSecond          | Sustained requests per second allowed per client.                                                                                                                                                                                                                                                                    |                                             50 |
-| burstTolerance         | How many pacing intervals early a request may arrive and still be admitted.                                                                                                                                                                                                                                          |                                             20 |
-| maxConcurrentPerClient | Concurrent in-flight calls allowed per client.                                                                                                                                                                                                                                                                       |                                              5 |
-| maxPermitHoldSeconds   | Age after which a concurrency permit that is still held is force-released by a background sweep. This only corrects the throttle's accounting for calls whose connection dropped before completing. It never terminates a call. The sweep runs about every half of the smallest configured value (minimum 1 second). | 10 (`serverStatus`), 60 (`serverStatusDetail`) |
+#### Removed per-client settings
 
-The defaults for the roster calls, `throttle.getAddressBook.` and `throttle.getTssData.`:
+Earlier builds also had per-client limits under `throttle.serverStatus.`, `throttle.serverStatusDetail.`, `throttle.getAddressBook.` and `throttle.getTssData.` (`ratePerSecond`, `burstTolerance`, `maxConcurrentPerClient`, `maxPermitHoldSeconds`), and `throttle.global.clientStateTtlMinutes` and `throttle.global.clientStateSweepIntervalMinutes`. They no longer exist and are ignored. If any of them is still set, as a property or an environment variable such as `THROTTLE_SERVERSTATUS_RATE_PER_SECOND`, the node logs one WARNING at startup listing them, so they can be removed.
 
-| Config Key             | Default |
-|:-----------------------|--------:|
-| ratePerSecond          |      10 |
-| burstTolerance         |      10 |
-| maxConcurrentPerClient |       3 |
-| maxPermitHoldSeconds   |      60 |
+#### Fronting the node with a rate-limiting proxy
 
-#### When a client is rejected
+The node does not limit one client relative to another: one busy client can fill a method's ceiling. An operator who needs per-client fairness can put a rate-limiting proxy (for example Envoy) in front of the node. Keep in mind:
 
-The client receives gRPC status `RESOURCE_EXHAUSTED` with a reason string: rate limit exceeded, per-client concurrency limit reached, or node-wide concurrency limit reached. The matching `outcome` label on the `throttle_calls` metric increments. See [metrics](./metrics.md).
-
-#### Operator note: client identity
-
-Client identity is the remote IP address. Behind a Kubernetes LoadBalancer Service with the default `externalTrafficPolicy: Cluster`, source IPs are SNATed, so all external clients share one key and therefore one per-client budget. Set `externalTrafficPolicy: Local` or raise the per-client limits. The helm chart has no setting for this today.
-
-The opposite holds for IPv6: one client usually controls a whole /64, so it can rotate addresses to get fresh per-client budgets, and the client-state table has no size cap. Subnet-level limits are tracked in [#3573](https://github.com/hiero-ledger/hiero-block-node/issues/3573).
+- `subscribeBlockStream` calls are long-lived gRPC streams. Limit how many streams a client may open, or how fast, not requests per second, and set the proxy's stream idle and maximum duration timeouts well above `SUBSCRIBER_IDLE_SESSION_TIMEOUT_SECONDS`, or the proxy ends healthy subscriptions.
+- The proxy must speak HTTP/2 end to end, and the node then sees the proxy's address for every client, which the node-wide ceilings do not depend on.
+- Keep the proxy's own concurrency limits at or below the node's ceilings, so clients get the proxy's rejection rather than the node's.
 
 ### Publisher Plugin Configuration
 
@@ -406,16 +393,17 @@ The opposite holds for IPv6: one client usually controls a whole /64, so it can 
 
 ### Subscriber Plugin Configuration
 
-| ENV Variable                                       | Description                                                                                                                                                                                                                           |   Default |
-|:---------------------------------------------------|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------:|
-| SUBSCRIBER_LIVE_QUEUE_SIZE                         | Queue size (in batches) for transferring live data between messaging and client threads. Must be ≥100.                                                                                                                                |      4000 |
-| SUBSCRIBER_MAXIMUM_FUTURE_REQUEST                  | Max blocks ahead of latest “live” block a request can start from. Must be ≥10.                                                                                                                                                        |      4000 |
-| SUBSCRIBER_MINIMUM_LIVE_QUEUE_CAPACITY             | Minimum free capacity in the live queue before dropping oldest blocks. Typically ~10% of queue size.                                                                                                                                  |       400 |
-| SUBSCRIBER_MAX_CHUNK_SIZE_BYTES                    | Max size (bytes) for a chunk of block items when streaming historical blocks. Large blocks are split into chunks to stay within PBJ’s 4 MB buffer limit.                                                                              | 1,048,576 |
-| SUBSCRIBER_MAX_PROTOBUF_MESSAGE_SIZE_BYTES         | Max protobuf message size (bytes) accepted when parsing a block to stream to a subscriber.                                                                                                                                            | 131072000 |
-| SUBSCRIBER_PORT                                    | Dedicated port for the subscriber gRPC service. When unset, the service shares `SERVER_PORT`.                                                                                                                                         |   (unset) |
-| SUBSCRIBER_COMPLETED_SESSION_REAP_INTERVAL_SECONDS | How often the background reaper drains completed subscriber sessions, independent of new traffic.                                                                                                                                     |         5 |
-| SUBSCRIBER_IDLE_SESSION_TIMEOUT_SECONDS            | Seconds a session may send nothing before it ends with `SUCCESS`, releasing dead clients. Also ends healthy sessions while no blocks arrive (e.g. quiescence); they reconnect. Each session adds up to 10% random jitter. 0 disables. |      1800 |
+| ENV Variable                                       | Description                                                                                                                                                                                                                                                                                                                       |   Default |
+|:---------------------------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------:|
+| SUBSCRIBER_LIVE_QUEUE_SIZE                         | Queue size (in batches) for transferring live data between messaging and client threads. Must be ≥100.                                                                                                                                                                                                                            |      4000 |
+| SUBSCRIBER_MAXIMUM_FUTURE_REQUEST                  | Max blocks ahead of latest “live” block a request can start from. Must be ≥10.                                                                                                                                                                                                                                                    |      4000 |
+| SUBSCRIBER_MINIMUM_LIVE_QUEUE_CAPACITY             | Minimum free capacity in the live queue before dropping oldest blocks. Typically ~10% of queue size.                                                                                                                                                                                                                              |       400 |
+| SUBSCRIBER_MAX_CHUNK_SIZE_BYTES                    | Max size (bytes) for a chunk of block items when streaming historical blocks. Large blocks are split into chunks to stay within PBJ’s 4 MB buffer limit.                                                                                                                                                                          | 1,048,576 |
+| SUBSCRIBER_MAX_PROTOBUF_MESSAGE_SIZE_BYTES         | Max protobuf message size (bytes) accepted when parsing a block to stream to a subscriber.                                                                                                                                                                                                                                        | 131072000 |
+| SUBSCRIBER_PORT                                    | Dedicated port for the subscriber gRPC service. When unset, the service shares `SERVER_PORT`.                                                                                                                                                                                                                                     |   (unset) |
+| SUBSCRIBER_COMPLETED_SESSION_REAP_INTERVAL_SECONDS | How often the background reaper drains completed subscriber sessions, independent of new traffic.                                                                                                                                                                                                                                 |         5 |
+| SUBSCRIBER_IDLE_SESSION_TIMEOUT_SECONDS            | Seconds a session may send nothing before it ends with `SUCCESS`, releasing dead clients. Also ends healthy sessions while no blocks arrive (e.g. quiescence); they reconnect. Each session adds up to 10% random jitter. 0 disables.                                                                                             |      1800 |
+| SUBSCRIBER_THROTTLE_ENABLED                        | Whether subscriptions go through the node-wide ceiling `THROTTLE_GLOBAL_SUBSCRIBE_BLOCK_STREAM_MAX_CONCURRENT`. `false` admits every subscription, as before throttling; use it only to rule throttling out while diagnosing a problem. With throttling on and the idle session timeout at 0, the node logs a WARNING at startup. |      true |
 
 ### TSS Bootstrap Plugin Configuration
 

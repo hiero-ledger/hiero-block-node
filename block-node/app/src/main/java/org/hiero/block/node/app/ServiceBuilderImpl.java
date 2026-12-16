@@ -67,7 +67,7 @@ public class ServiceBuilderImpl implements ServiceBuilder {
     private final ThreadPoolManager threadPoolManager;
     private WebServerResult generalWebserver;
     private final LinkedHashSet<WebServerResult> additionalWebservers;
-    /** The single, shared block-read bulkhead every plugin's [#blockReadBulkhead] call returns. */
+    /** The single, shared block-read bulkhead every plugin's {@link #blockReadBulkhead()} call returns. */
     private final BlockReadBulkhead blockReadBulkhead;
 
     /**

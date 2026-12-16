@@ -54,9 +54,8 @@ The latest address book is derived from the history: the address book of its las
 
 ### Throttling
 
-Each RPC has its own per-client throttle settings and its own node-wide concurrency ceiling, as described in
-[API Throttling](./api-throttling.md). `getAddressBook` and `getTssData` have their own settings, like the other status
-RPCs.
+Each RPC has its own node-wide concurrency ceiling, as described in [API Throttling](./api-throttling.md).
+`getAddressBook` and `getTssData` have their own ceilings, like the other status RPCs.
 
 ## Design
 
@@ -214,18 +213,14 @@ older peer. The fields are therefore deprecated first.
 
 ## Configuration
 
-Each new RPC has throttle settings that follow the `throttle.serverStatusDetail` pattern, plus a node-wide maximum
-concurrency in the global throttle settings:
+Each new RPC has a node-wide ceiling in the global throttle settings, like the other status RPCs:
 
-|                     Setting                      |                 Meaning                  |
-|--------------------------------------------------|------------------------------------------|
-| `throttle.getAddressBook.ratePerSecond`          | Sustained requests per second per client |
-| `throttle.getAddressBook.burstTolerance`         | Burst allowance                          |
-| `throttle.getAddressBook.maxConcurrentPerClient` | Concurrent requests allowed per client   |
-| `throttle.getAddressBook.maxPermitHoldSeconds`   | Longest time a permit may be held        |
-| `throttle.getTssData.*`                          | The same four settings for `getTssData`  |
+|                    Setting                    |                       Meaning                        |
+|-----------------------------------------------|------------------------------------------------------|
+| `throttle.global.getAddressBookMaxConcurrent` | Concurrent `getAddressBook` calls across all clients |
+| `throttle.global.getTssDataMaxConcurrent`     | Concurrent `getTssData` calls across all clients     |
 
-Both calls return values that change rarely, so their defaults can be lower than the defaults for `serverStatusDetail`.
+Both calls return values that change rarely, so their ceilings can be lower than the ceiling for `serverStatusDetail`.
 
 The `server.status.port` and `server.status.heartbeatPeriodSeconds` settings are unchanged.
 
@@ -253,7 +248,7 @@ by throttling use the behavior described in [API Throttling](./api-throttling.md
 4. `getAddressBook` with `exclude_history = false` also returns the history in block order.
 5. `getTssData` behaves the same way for TSS data and its history.
 6. Both calls return a valid empty response when no data is known.
-7. The new calls are throttled per client and per node with their own settings.
+7. The new calls are throttled node-wide, each with its own ceiling.
 8. The new request counters increment once per request.
 9. A client that sends an empty `serverStatusDetail` request keeps working while the roster fields are deprecated.
 10. During the migration step, a client falls back to `serverStatusDetail` when a peer does not implement the new calls.

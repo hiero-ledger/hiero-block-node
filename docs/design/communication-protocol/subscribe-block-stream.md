@@ -187,6 +187,8 @@ When the Block Node shuts down gracefully it closes each open session with `stat
 
 A stream can also end from the subscriber side. When the deadline the subscriber set for the call passes, the Block Node ends the session and sends nothing more, not even `status`; the subscriber's gRPC library reports `DEADLINE_EXCEEDED`. A cancel ends the session the same way once it reaches the Block Node; a cancel that does not reach it is detected at the next failed send or at the idle session limit. Do not set a deadline on an indefinite stream unless the stream should end then.
 
+The Block Node may also refuse a subscription before its session starts. It then ends the call with gRPC status `RESOURCE_EXHAUSTED` and sends no `status` message: the Block Node already has as many open subscriptions as its node-wide limit allows. Live and historical subscriptions share that limit. Back off exponentially before retrying, or use another Block Node. See [Throttle Configuration](../../block-node/configuration.md#throttle-configuration).
+
 Because `SUCCESS` does not imply all requested blocks were delivered (orderly shutdown, connection limit and idle session limit are also reported as `SUCCESS`), subscribers MUST NOT assume delivery is complete on receiving `SUCCESS` for an indefinite or partially-delivered stream.
 
 ### Error handling diagram
