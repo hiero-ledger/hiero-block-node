@@ -27,7 +27,7 @@ final class GlobalConcurrencyGate {
     private final Set<Permit> livePermits = ConcurrentHashMap.newKeySet();
 
     /// @param limit the ceiling and permit hold limit this gate enforces
-    /// @param throttleMetrics the shared metrics this gate's calls, gauge and reaps report into
+    /// @param throttleMetrics the shared metrics this gate's calls and reaps report into
     /// @param service the throttled service's name, for metric labels and rejection reasons
     /// @param method the one method this gate enforces a ceiling for
     GlobalConcurrencyGate(
@@ -41,7 +41,6 @@ final class GlobalConcurrencyGate {
         this.method = method;
         this.maxPermitHoldNanos =
                 Duration.ofSeconds(limit.maxPermitHoldSeconds()).toNanos();
-        throttleMetrics.inFlightGaugeFor(service, method).accept(this::inFlight);
     }
 
     /// Admits a call if the ceiling has not been reached.
@@ -92,9 +91,14 @@ final class GlobalConcurrencyGate {
         return limit.maxPermitHoldSeconds();
     }
 
-    /// @return the number of permits currently held
-    int inFlight() {
+    /// @return the number of permits currently held, for the in-flight gauge
+    long inFlight() {
         return inFlight.get();
+    }
+
+    /// @return this gate's node-wide ceiling, for the in-flight limit gauge
+    long limit() {
+        return limit.maxConcurrent();
     }
 
     private boolean tryReserve() {

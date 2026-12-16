@@ -1,9 +1,23 @@
 {
-    "configs": [{
-        "blockNodeUrl": "localhost:40840",
-        "protobufPath": "../../k6-proto",
-        "smokeTestConfigs": {
-            "numOfBlocksToStream": 10
+    "configs": [
+        {
+            "blockNodeUrl": "localhost:40840",
+            "protobufPath": "../../k6-proto",
+            "smokeTestConfigs": {
+                "numOfBlocksToStream": 10,
+                "numOfBlocksToQuery": 100
+            },
+            "readStormConfigs": {
+                "baselineSeconds": 60,
+                "stormSeconds": 120,
+                "recoverySeconds": 60,
+                "subscribers": 40,
+                "blocksPerSubscription": 50,
+                "rejectedBackoffMillis": 1000,
+                "getBlockRate": 100,
+                "monitorIntervalMillis": 250,
+                "maxTimeSinceBlockAdvanceMillis": 10000
+            }
         }
-    }]
+    ]
 }

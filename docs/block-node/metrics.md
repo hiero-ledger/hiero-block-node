@@ -69,12 +69,15 @@ Node‑level state and current block numbers.
 **Plugin:** `block-access [block-access-service]`
 Observes the block access service that serves requests for blocks.
 
-|  Type   |                Name                |                 Description                 |
-|---------|------------------------------------|---------------------------------------------|
-| Counter | `get_block_requests`               | Number of get block requests                |
-| Counter | `get_block_requests_success`       | Successful single block requests            |
-| Counter | `get_block_requests_not_available` | Requests for blocks that were not available |
-| Counter | `get_block_requests_not_found`     | Requests for blocks that were not found     |
+|  Type   |                Name                |                                                Description                                                 |
+|---------|------------------------------------|------------------------------------------------------------------------------------------------------------|
+| Counter | `get_block_requests`               | Number of get block requests                                                                               |
+| Counter | `get_block_requests_success`       | Successful single block requests                                                                           |
+| Counter | `get_block_requests_not_available` | Requests for blocks that were not available                                                                |
+| Counter | `get_block_requests_not_found`     | Requests for blocks that were not found                                                                    |
+| Counter | `get_block_requests_rejected`      | Requests rejected with `RESOURCE_EXHAUSTED` because the [read bulkhead](#read-bulkhead) had no free permit |
+
+Calls refused by the [throttle](#throttle) never reach the service, so they count in `throttle_calls`, not here. Requests rejected as invalid count only in `get_block_requests`.
 
 ---
 
@@ -86,9 +89,10 @@ Observes the shared bulkhead that caps concurrent block-storage reads. See [Bloc
 |  Type   |           Name           |                                                 Labels                                                 |                                                                 Description                                                                 |
 |---------|--------------------------|--------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------|
 | Gauge   | `bulkhead_read_in_use`   | `resource` (`block`)                                                                                   | Permits currently held                                                                                                                      |
+| Gauge   | `bulkhead_read_permits`  | `resource` (`block`)                                                                                   | Size of the permit pool (`blockReadBulkhead.permits`)                                                                                       |
 | Counter | `bulkhead_read_requests` | `resource` (`block`), `method` (`get_block`, `subscriber_catch_up`), `status` (`acquired`, `rejected`) | Acquire attempts. A `rejected` `get_block` is returned to the client as `RESOURCE_EXHAUSTED`; a `rejected` `subscriber_catch_up` is retried |
 
-Saturation is `bulkhead_read_in_use` divided by the configured permits.
+Saturation is `bulkhead_read_in_use / bulkhead_read_permits`.
 
 ---
 
@@ -281,19 +285,17 @@ Observes the server status API that provides information about the node.
 
 ### Throttle
 
-**Plugin:** `server-status [block-node-server-status]`
-Per-client and node-wide throttling of the `serverStatus`, `serverStatusDetail`, `getAddressBook` and `getTssData` methods. See [Throttle Configuration](./configuration.md#throttle-configuration).
+**Plugin:** `app` (registered by the throttle mechanism for every throttled service)
+Node-wide admission control of the `serverStatus`, `serverStatusDetail`, `getAddressBook`, `getTssData`, `getBlock` and `subscribeBlockStream` methods. See [Throttle Configuration](./configuration.md#throttle-configuration).
 
-|  Type   |               Name                |                                                                                   Description                                                                                    |
-|---------|-----------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Counter | `throttle_calls`                  | Calls to a throttled method, labels: `service`, `method`, `outcome={admitted,rejected_global_concurrency,rejected_client_concurrency,rejected_rate}`                             |
-| Gauge   | `throttle_client_state_count`     | Number of distinct clients currently tracked by the throttle for a method, labels: `service`, `method`                                                                           |
-| Gauge   | `throttle_in_flight`              | Current node-wide count of in-flight calls holding a concurrency permit for a method, labels: `service`, `method`                                                                |
-| Gauge   | `throttle_clients_in_flight`      | Number of distinct clients currently holding at least one in-flight call for a method, labels: `service`, `method`                                                               |
-| Counter | `throttle_permits_reaped`         | Permits force-released by the sweep after exceeding `maxPermitHoldSeconds`, labels: `service`, `method`. A sustained non-zero rate means calls are abandoned without completing. |
-| Counter | `throttle_unknown_remote_address` | Calls whose client address could not be determined and were grouped under a shared fallback key                                                                                  |
+|  Type   |            Name            |                                                                                 Description                                                                                  |
+|---------|----------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Counter | `throttle_calls`           | Calls to a throttled method, labels: `service`, `method`, `outcome={admitted,rejected_global_concurrency}`                                                                   |
+| Gauge   | `throttle_in_flight`       | Current node-wide count of in-flight calls holding a concurrency permit for a method, labels: `service`, `method`                                                            |
+| Gauge   | `throttle_in_flight_limit` | The node-wide concurrency ceiling that `throttle_in_flight` is checked against, with the same labels, so `throttle_in_flight / throttle_in_flight_limit` is the share in use |
+| Counter | `throttle_permits_reaped`  | Permits force-released after exceeding the permit hold limit, labels: `service`, `method`. A sustained non-zero rate means calls are abandoned without completing.           |
 
-> **Note:** The throttle counters are registered without a `_total` suffix; Prometheus appends `_total` at scrape time (for example `throttle_calls_total`).
+> **Note:** The throttle counters are registered without a `_total` suffix; the node's OpenMetrics endpoint appends `_total` to every counter (for example `throttle_calls_total`).
 
 ### Backfill
 
@@ -453,11 +455,23 @@ is a block-count cap, not a disk-size cap (see [Host / Volume](#host--volume-ext
 | M        | `verification_block_time`                  | If value exceeds 20s, otherwise, configure as needed |
 | M        | `files_recent_persistence_time_latency_ns` | If value exceeds 20s, otherwise, configure as needed |
 
+**API Throttling**: Alerts for admission control and the shared block read bulkhead (see [Throttle](#throttle) and [Read Bulkhead](#read-bulkhead))
+
+The expressions use the names as scraped, with the `blocknode_` prefix and the `_total` counter suffix. Thresholds are starting points; tune them once the limits have load-test data.
+
+| Severity | Alert                               | Why it matters                                                                                 | Condition                                                                                                                                             |
+|:---------|:------------------------------------|:-----------------------------------------------------------------------------------------------|:------------------------------------------------------------------------------------------------------------------------------------------------------|
+| M        | Subscriptions refused               | A Mirror Node or other consumer cannot open its stream and falls behind                        | `sum by (instance) (rate(blocknode_throttle_calls_total{service="BlockStreamSubscribeService", outcome!="admitted"}[5m])) > 0` for 10m                |
+| L        | Throttle near its node-wide ceiling | New calls are about to be rejected with `rejected_global_concurrency`                          | `max by (instance, service, method) (blocknode_throttle_in_flight / blocknode_throttle_in_flight_limit) >= 0.9` for 5m                                |
+| L        | Read bulkhead saturated             | `getBlock` is rejected and subscriber catch-up stalls                                          | `max by (instance) (blocknode_bulkhead_read_in_use{resource="block"} / blocknode_bulkhead_read_permits{resource="block"}) >= 0.9` for 5m              |
+| L        | Subscriber catch-up stalled         | Catch-up reads keep waiting for a bulkhead permit, so admitted subscribers fall further behind | `sum by (instance) (rate(blocknode_bulkhead_read_requests_total{resource="block", method="subscriber_catch_up", status="rejected"}[5m])) > 0` for 15m |
+| L        | Permits reaped                      | Calls are abandoned without completing, so their permits had to be force-released              | `sum by (instance, service, method) (increase(blocknode_throttle_permits_reaped_total[15m])) > 0`                                                     |
+
 **Cloud Expanded**: Alerts for metrics regarding expanded cloud storage (single-block S3 uploads)
 
 > **Note:** The three counters in this alerting table (`cloud_expanded_total_upload_failures`,
 > `cloud_expanded_total_uploads`, `cloud_expanded_total_upload_bytes`) are registered without a
-> `_total` suffix; Prometheus appends `_total` at scrape time, producing the PromQL names shown here.
+> `_total` suffix; the node's OpenMetrics endpoint appends `_total`, producing the PromQL names shown here.
 
 | Severity | Alert                         | Metric                                       |                         Condition                          |
 |:---------|:------------------------------|:---------------------------------------------|------------------------------------------------------------|

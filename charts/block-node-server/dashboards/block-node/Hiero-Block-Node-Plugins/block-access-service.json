@@ -243,10 +243,22 @@
           "legendFormat": "not found",
           "range": true,
           "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "sum (rate(blocknode_get_block_requests_rejected_total{environment=~\"$environment\", instance=~\"$instance\"}[$__rate_interval])) or vector(0)",
+          "legendFormat": "rejected",
+          "range": true,
+          "refId": "D"
         }
       ],
       "title": "Outcomes/s (fleet)",
-      "type": "timeseries"
+      "type": "timeseries",
+      "description": "Rejected counts block-read bulkhead refusals (RESOURCE_EXHAUSTED). Throttle rejections never reach the service; see the API Throttling dashboard."
     },
     {
       "collapsed": false,

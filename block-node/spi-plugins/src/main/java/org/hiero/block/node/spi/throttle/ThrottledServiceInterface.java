@@ -44,10 +44,11 @@ public final class ThrottledServiceInterface implements ServiceInterface, Permit
         this.delegate = delegate;
         final Map<String, GlobalConcurrencyGate> gatesByMethod = new HashMap<>();
         for (final Map.Entry<String, ConcurrencyLimit> entry : concurrencyLimits.entrySet()) {
-            gatesByMethod.put(
-                    entry.getKey(),
-                    new GlobalConcurrencyGate(
-                            entry.getValue(), throttleMetrics, delegate.serviceName(), entry.getKey()));
+            final String method = entry.getKey();
+            final GlobalConcurrencyGate gate =
+                    new GlobalConcurrencyGate(entry.getValue(), throttleMetrics, delegate.serviceName(), method);
+            throttleMetrics.observeGate(delegate.serviceName(), method, gate);
+            gatesByMethod.put(method, gate);
         }
         this.gates = Map.copyOf(gatesByMethod);
     }

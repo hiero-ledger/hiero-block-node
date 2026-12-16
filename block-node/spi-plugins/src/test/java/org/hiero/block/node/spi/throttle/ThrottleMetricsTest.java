@@ -36,6 +36,7 @@ class ThrottleMetricsTest {
                 MetricRegistry.builder().setMetricsExporter(exporter).build();
         final ThrottleMetrics metrics = new ThrottleMetrics(registry);
         gate = new GlobalConcurrencyGate(new ConcurrencyLimit(10, 10), metrics, "svc", "method");
+        metrics.observeGate("svc", "method", gate);
     }
 
     @Test
@@ -48,6 +49,7 @@ class ThrottleMetricsTest {
         assertTrue(values.containsKey(PREFIX + "throttle_calls"));
         assertTrue(values.containsKey(PREFIX + "throttle_permits_reaped"));
         assertTrue(values.containsKey(PREFIX + "throttle_in_flight"));
+        assertTrue(values.containsKey(PREFIX + "throttle_in_flight_limit"));
         assertFalse(
                 values.keySet().stream().anyMatch(name -> name.endsWith("_total")),
                 "counter names must not include _total, the exporter adds it");
@@ -67,6 +69,14 @@ class ThrottleMetricsTest {
 
         assertEquals(0, exporter.sums().get(PREFIX + "throttle_in_flight"));
         assertEquals(3, exporter.sums().get(PREFIX + "throttle_permits_reaped"));
+    }
+
+    @Test
+    @DisplayName("throttle_in_flight_limit reports the gate's ceiling and does not move with admitted calls")
+    void inFlightLimitGaugeReportsGateCeiling() {
+        gate.tryAdmit(NOW);
+
+        assertEquals(10, exporter.sums().get(PREFIX + "throttle_in_flight_limit"));
     }
 
     /// A test [MetricsExporter] that sums each metric's long measurements across its label sets.

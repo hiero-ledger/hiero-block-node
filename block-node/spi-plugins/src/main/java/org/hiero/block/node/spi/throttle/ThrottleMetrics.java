@@ -3,15 +3,13 @@ package org.hiero.block.node.spi.throttle;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Locale;
-import java.util.function.Consumer;
-import java.util.function.LongSupplier;
 import org.hiero.block.node.spi.BlockNodePlugin;
 import org.hiero.metrics.LongCounter;
 import org.hiero.metrics.ObservableGauge;
 import org.hiero.metrics.core.MetricKey;
 import org.hiero.metrics.core.MetricRegistry;
 
-/// Registers the throttle mechanism's call-outcome, in-flight and reaper metrics exactly once,
+/// Registers the throttle mechanism's call-outcome, in-flight, capacity and reaper metrics exactly once,
 /// shared by every [GlobalConcurrencyGate] instance the node creates. See
 /// `docs/design/apis/api-throttling.md`'s Metrics section.
 ///
@@ -28,6 +26,7 @@ public final class ThrottleMetrics {
     private final LongCounter callsCounter;
     private final LongCounter permitsReapedCounter;
     private final ObservableGauge inFlightGauge;
+    private final ObservableGauge inFlightLimitGauge;
 
     /// @param metricRegistry the registry to register this mechanism's shared metrics with
     public ThrottleMetrics(@NonNull final MetricRegistry metricRegistry) {
@@ -44,6 +43,11 @@ public final class ThrottleMetrics {
                 ObservableGauge.builder(MetricKey.of("throttle_in_flight", ObservableGauge.class)
                                 .addCategory(BlockNodePlugin.METRICS_CATEGORY))
                         .setDescription("Node-wide in-flight calls holding a concurrency permit, per method")
+                        .addDynamicLabelNames(LABEL_SERVICE, LABEL_METHOD));
+        inFlightLimitGauge = metricRegistry.register(
+                ObservableGauge.builder(MetricKey.of("throttle_in_flight_limit", ObservableGauge.class)
+                                .addCategory(BlockNodePlugin.METRICS_CATEGORY))
+                        .setDescription("Node-wide concurrency ceiling for a method, the limit for throttle_in_flight")
                         .addDynamicLabelNames(LABEL_SERVICE, LABEL_METHOD));
     }
 
@@ -67,15 +71,17 @@ public final class ThrottleMetrics {
         return measurement;
     }
 
-    /// Registers the node-wide in-flight supplier for one `(service, method)`. Called exactly once,
-    /// at that method's gate construction.
+    /// Registers one [GlobalConcurrencyGate]'s in-flight count and its ceiling under the same
+    /// `(service, method)` labels, so dashboards can divide one by the other. Called exactly once per
+    /// gate, after its construction.
     ///
     /// @param service the throttled service's name
     /// @param method the method the gate enforces a ceiling for
-    /// @return a consumer the caller invokes exactly once, with the gate's in-flight supplier
-    @NonNull
-    Consumer<LongSupplier> inFlightGaugeFor(@NonNull final String service, @NonNull final String method) {
-        return supplier -> inFlightGauge.observe(supplier, LABEL_SERVICE, service, LABEL_METHOD, method);
+    /// @param gate the gate to observe
+    void observeGate(
+            @NonNull final String service, @NonNull final String method, @NonNull final GlobalConcurrencyGate gate) {
+        inFlightGauge.observe(gate::inFlight, LABEL_SERVICE, service, LABEL_METHOD, method);
+        inFlightLimitGauge.observe(gate::limit, LABEL_SERVICE, service, LABEL_METHOD, method);
     }
 
     /// Records permits force-released by the reaper for one `(service, method)`.

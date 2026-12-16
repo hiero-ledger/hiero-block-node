@@ -44,6 +44,14 @@ Each subdirectory contains its own k6 test scripts and configuration files.
 The `./tools-and-tests/k6/src/average-load` directory contains test scripts designed to simulate average load conditions on
 the application.
 
+### Throttle Tests
+
+The `./tools-and-tests/k6/src/throttle` directory checks the API throttle (see
+[Throttle Configuration](../../docs/block-node/configuration.md#throttle-configuration)).
+`bn-read-storm.js` runs heavy subscribe and `getBlock` traffic and checks that the newest block does not stall while a
+consensus node publishes. Its settings are in `configs.readStormConfigs` in `data.json`. Run it with `k6 run` against a
+node that a consensus node is publishing to.
+
 ### Smoke Tests
 
 The `./tools-and-tests/k6/src/smoke` directory contains basic smoke test scripts to verify the application's core functionality.
