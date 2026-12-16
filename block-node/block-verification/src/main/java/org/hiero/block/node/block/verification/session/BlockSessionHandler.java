@@ -6,7 +6,9 @@ import static java.lang.System.Logger.Level.INFO;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
 import org.hiero.block.node.block.verification.BadBlockDumper;
 import org.hiero.block.node.block.verification.VerificationConfig;
 import org.hiero.block.node.block.verification.VerificationDataProvider;
@@ -22,10 +24,23 @@ import org.hiero.block.node.spi.blockmessaging.BlockSource;
 /// of its block, and cancels the publisher session of a block that never finished.
 /// The [ActiveSessionsBuffer] holds the sessions for it: every admission clears the
 /// sessions that are complete, and applies the eviction policy when the buffer is
-/// still full.
+/// still full and no session holding the next block, the one right after the last
+/// verified block, will complete: one with its whole block, or a publisher session
+/// still receiving it while a publisher is connected. When such a session holds it,
+/// the admission adds nothing and reports that. The ingress thread delivering the
+/// block then parks for a moment, outside the buffer's lock, and tries again, until
+/// that session completes and makes room: the session of the next block never waits
+/// for order. The
+/// ring the thread reads from fills up meanwhile, and its senders wait for room in
+/// turn. The messaging facility interrupts the thread when it unregisters the handler
+/// or stops, and that ends the wait: the session is then not admitted, but still
+/// receives its items and reports its result.
 public final class BlockSessionHandler {
     /// Logger for the handler.
     private static final System.Logger LOGGER = System.getLogger(BlockSessionHandler.class.getName());
+    /// The time an ingress thread parks between two attempts to admit a session to a
+    /// full active sessions buffer.
+    private static final long ADMISSION_PARK_NANOS = TimeUnit.MICROSECONDS.toNanos(100L);
     /// The holder for all verification metrics, passed to created sessions.
     private final MetricsHolder metricsHolder;
     /// Metrics recorded by this handler.
@@ -105,9 +120,10 @@ public final class BlockSessionHandler {
     /// publisher session of a block that never finished, as we can safely assume the publisher has moved
     /// on, and counts it as superseded, unless the session had already produced its result on its own.
     /// The batch then starts a new session, admitted before it receives any items, so the buffer
-    /// protects it until it has received the end of its block, even a block that comes in one batch. Any
-    /// other batch goes to the active publisher session; a batch arriving when there is none is
-    /// disregarded.
+    /// protects it until it has received the end of its block, even a block that comes in one batch. The
+    /// admission may wait for room, see the class documentation; the superseded session is cancelled
+    /// before that, so the publisher thread never waits behind a block it stopped sending. Any other
+    /// batch goes to the active publisher session; a batch arriving when there is none is disregarded.
     ///
     /// @param blockItems the publisher supplied block items to process
     private void processPublisherLiveItems(final BlockItems blockItems) {
@@ -121,7 +137,9 @@ public final class BlockSessionHandler {
                 }
             }
             session = startNewSession(blockItems, BlockSource.PUBLISHER);
-            activeSessions.admit(session);
+            while (!activeSessions.tryAdmit(session) && !Thread.currentThread().isInterrupted()) {
+                LockSupport.parkNanos(ADMISSION_PARK_NANOS);
+            }
         } else {
             session = activeSessions.activePublisherSession();
         }
@@ -138,13 +156,16 @@ public final class BlockSessionHandler {
     /// Process the reception of complete blocks from outside the live stream (for example backfill or
     /// cloud storage). Such blocks always come complete in a single batch of [BlockItems]. The session for
     /// the block is marked complete before it is admitted, so an eviction reports a cancelled complete block.
+    /// The admission may wait for room, see the class documentation.
     ///
     /// @param blockItems to process
     /// @param blockSource the source the block was received from
     private void processUnverifiedBlockItems(final BlockItems blockItems, final BlockSource blockSource) {
         final BlockVerificationSession session = startNewSession(blockItems, blockSource);
         session.markEndOfBlockReceived();
-        activeSessions.admit(session);
+        while (!activeSessions.tryAdmit(session) && !Thread.currentThread().isInterrupted()) {
+            LockSupport.parkNanos(ADMISSION_PARK_NANOS);
+        }
         session.getBlockItemsDeque().offer(blockItems);
     }
 

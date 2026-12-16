@@ -51,14 +51,17 @@ contiguous, in order stream of verified blocks they can process safely.
    - Successful verifications **must** be propagated strictly in order, subject
      to the ordering configuration described below.
    - Failures **must** be propagated immediately, without ordering.
-4. The plugin **must** bound the number of simultaneously active sessions: an
-   admission that finds the buffer full first gives up one of the sessions
-   already held, so the count never exceeds the limit, whatever order and rate
-   the sources deliver blocks in, and a session is never given up by its own
-   admission. A session stuck behind a block that no session holds goes first, the
-   highest one first; only when no session is stuck does a session that would
-   complete on its own make room. The block the publisher is still streaming is
-   never given up.
+4. The plugin **must** bound the number of simultaneously active sessions,
+   whatever order and rate the sources deliver blocks in, and slow its sources
+   down rather than give up work that will complete. An admission that finds the
+   buffer full while a session holding the next block will complete waits for
+   that session; the ingress thread parks, so its ring fills and the source
+   sending on it waits. Otherwise the admission first gives up one of the
+   sessions already held, so the count never exceeds the limit, and a session is
+   never given up by its own admission. A session stuck behind a block that no
+   session holds goes first, the highest one first; only when no session is stuck
+   does a session that would complete on its own make room. The block the
+   publisher is still streaming is never given up.
 5. A failure for a block that was *recently verified successfully* **must** be
    distinguishable from a first-time failure, so downstream plugins can treat it
    as informational.
@@ -84,8 +87,9 @@ result handling.</dd>
 sessions and their lifecycle: it starts, supplies and cancels them, and routes
 incoming data to the correct session.</dd>
 <dt><code>Active Sessions Buffer</code></dt><dd>A passive helper of the session
-handler that holds the running sessions in two lanes under one limit and
-applies the eviction policy when an admission exceeds it.</dd>
+handler that holds the running sessions in two lanes under one limit. An
+admission into a full buffer reports failure while a session holding the next
+block will complete, and applies the eviction policy otherwise.</dd>
 <dt><code>Verification Notification</code></dt><dd>A message sent to the
 internal messaging system, on the block notification ring, when a verification
 session fails. It carries the failure details, the block number and the source,
@@ -284,12 +288,38 @@ the publisher's later batches go to it and the eviction policy never selects
 it. When the next publisher block starts before it ended, the session handler
 cancels it, because the publisher has moved on. Every admission first clears
 the sessions that are complete, which stay in their lanes until then. If the
-buffer is still full, the buffer consults an **eviction policy**: a separate
-unit that receives an immutable view of both lanes and the last verified block,
-and selects one of the sessions already held to give up. Only then is the new
-session added. The count therefore never exceeds the limit, a session is never
-evicted by its own admission, and admissions run one at a time, their clearing
-and eviction included. The policy in use sorts every session into one of three
+buffer is still full, the admission looks at the *next block*, the one right
+after the last verified block:
+
+- When a session holding the next block will complete, the admission adds
+  nothing and reports that it did not admit the session. A session holding the
+  next block will complete when it has received the whole block, or when it is a
+  publisher session still receiving its block while at least one publisher is
+  connected: the publisher finishes it, or, when that publisher disconnects in
+  the middle of the block, the publisher plugin asks another one to send the
+  block again, and its new start of the block replaces the session. The plugin
+  counts the connected publishers from the publisher status updates it receives.
+  That session never waits for order, so once it completes, the admission after
+  that clears it and finds room. The session handler parks
+  the ingress thread for 100 microseconds, outside the buffer's lock, and tries
+  again. While it waits, the thread takes nothing more from its ring, so the
+  ring fills and the source sending on it waits for room: this is how
+  verification applies back pressure to the publisher, backfill and cloud
+  storage. Messaging interrupts the thread when it unregisters the handler or
+  stops, and that ends the wait.
+- Otherwise the buffer consults an **eviction policy**: a separate unit that
+  receives an immutable view of both lanes and the last verified block, and
+  selects one of the sessions already held to give up. Only then is the new
+  session added. Waiting would not make room here: every session waiting for
+  order waits for the next block, which nobody is working on, or which only a
+  publisher session still receiving it holds while no publisher is connected.
+  Nobody finishes such a block: a publisher that disconnects in the middle of a
+  block sends nothing more, and its session ends only when a publisher connects
+  and starts a block again.
+
+The count therefore never exceeds the limit, a session is never evicted by its
+own admission, and admissions run one at a time, their clearing and eviction
+included. The policy in use sorts every session into one of three
 states, by the same `OrderingRules` the ordering stage applies.
 
 - *Finishing*: the session does not wait for order. No block has been verified
@@ -356,10 +386,11 @@ does not resend a block that ends incomplete, so evicting it would lose the
 block. The policy chooses among the sessions already in the buffer, so the
 session being admitted always gets its place, and a block that arrives stuck
 far ahead of the rest goes on a later admission, as the highest stuck session.
-The policy is consulted once per admission into a full buffer; eviction happens
-only when a session is admitted, never on a timer; an admission never waits for
-room; and each admission runs under one lock, its eviction included, so the two
-ingress threads never admit or evict at the same time. The
+The policy is consulted at most once per admission into a full buffer, and only
+when no session holding the next block will complete; eviction happens only when a
+session is admitted, never on a timer; a waiting admission parks outside the
+lock and tries again; and each admission runs under one lock, its eviction
+included, so the two ingress threads never admit or evict at the same time. The
 `verification_active_sessions` gauge shows the count, and
 `verification_sessions_evicted` counts the evictions. How often sessions are
 evicted depends on how far ahead the sources deliver: backfill sends its blocks
@@ -521,9 +552,13 @@ How the active sessions buffer makes room:
 
 ```mermaid
 flowchart TD
-    NS[New session starts] --> FULL{"Combined count at the limit?"}
+    NS[New session starts] --> CLEAR[Clear the complete sessions]
+    CLEAR --> FULL{"Combined count at the limit?"}
     FULL -- no --> ADD[Add it to its lane]
-    FULL -- yes --> GAP["Find the first gap among the sessions already held: the lowest block after the last verified block that no session holds"]
+    FULL -- yes --> NEXT{"A session holds the next block, whole, or still streamed while a publisher is connected?"}
+    NEXT -- yes --> WAIT["Report failure; the ingress thread parks 100 microseconds, outside the lock"]
+    WAIT --> CLEAR
+    NEXT -- no --> GAP["Find the first gap among the sessions already held: the lowest block after the last verified block that no session holds"]
     GAP --> STUCK{"A stuck session above the gap, other than the active publisher session?"}
     STUCK -- yes --> C1["Best candidate: the highest stuck session, the low priority one on a tie"]
     STUCK -- no --> LOW{"A low priority session whose eviction opens no gap below a high priority session?"}
@@ -543,15 +578,15 @@ flowchart TD
 
 Configuration prefix: `verification`
 
-|              Property              |                  Default                   |                                                                                                                    Description                                                                                                                    |
-|------------------------------------|--------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `recentlyVerifiedBlocksBufferSize` | `100`                                      | Maximum number of recently verified block numbers kept for the informational failure check. When full, the oldest entry is dropped.                                                                                                               |
-| `activeSessionsBufferSize`         | `31`                                       | Limit of simultaneously active sessions across both lanes. An admission at the limit first evicts one, stuck sessions first, never the block being streamed. Must be at least 7; a prime is preferred, a Mersenne number (2^n - 1) is acceptable. |
-| `firstOrderedBlock`                | `0`                                        | The first block number that requires strict ordering. Blocks below this value report success immediately, without waiting for order.                                                                                                              |
-| `allSourcesRequireOrdering`        | `true`                                     | If `true`, successes from every source are strictly ordered. If `false`, only publisher blocks are ordered. Should remain `true` on Tier 1 Block Nodes.                                                                                           |
-| `dumpEnabled`                      | `false`                                    | Whether to write failing block bytes and metadata to disk for diagnostics.                                                                                                                                                                        |
-| `dumpDirectoryPath`                | `/opt/hiero/block-node/verification/dumps` | Directory where bad block dump files are written.                                                                                                                                                                                                 |
-| `dumpRetentionDays`                | `7`                                        | How many days dump files are retained before the daily purge removes them.                                                                                                                                                                        |
+|              Property              |                  Default                   |                                                                                                        Description                                                                                                         |
+|------------------------------------|--------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `recentlyVerifiedBlocksBufferSize` | `100`                                      | Maximum number of recently verified block numbers kept for the informational failure check. When full, the oldest entry is dropped.                                                                                        |
+| `activeSessionsBufferSize`         | `31`                                       | Limit of simultaneously active sessions across both lanes. At the limit, an admission waits while the next block's session will complete, else evicts one, stuck sessions first. Must be at least 7; a prime is preferred. |
+| `firstOrderedBlock`                | `0`                                        | The first block number that requires strict ordering. Blocks below this value report success immediately, without waiting for order.                                                                                       |
+| `allSourcesRequireOrdering`        | `true`                                     | If `true`, successes from every source are strictly ordered. If `false`, only publisher blocks are ordered. Should remain `true` on Tier 1 Block Nodes.                                                                    |
+| `dumpEnabled`                      | `false`                                    | Whether to write failing block bytes and metadata to disk for diagnostics.                                                                                                                                                 |
+| `dumpDirectoryPath`                | `/opt/hiero/block-node/verification/dumps` | Directory where bad block dump files are written.                                                                                                                                                                          |
+| `dumpRetentionDays`                | `7`                                        | How many days dump files are retained before the daily purge removes them.                                                                                                                                                 |
 
 ## Metrics
 
@@ -604,9 +639,11 @@ The combined number of sessions in both lanes of the active sessions buffer,
 set on every admission, once the complete sessions are cleared and the new
 session is added, so it changes only when a session is admitted. It never
 exceeds `activeSessionsBufferSize`: an admission that finds the buffer full
-evicts one session before it adds the new one. A value that sits at the limit
-means the sources deliver faster than the node verifies, and sessions are
-evicted to make room.
+either waits for the session of the next block to complete or evicts one
+session before it adds the new one. A value that sits at the limit means the
+sources deliver faster than the node verifies or stores blocks: while
+`verification_sessions_evicted` stays flat, verification is slowing the
+sources down; while it rises, sessions are evicted to make room.
 
 #### `verification_sessions_evicted`
 

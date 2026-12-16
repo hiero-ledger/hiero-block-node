@@ -2,6 +2,7 @@
 package org.hiero.block.node.block.verification.session;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -16,6 +17,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.hiero.block.internal.BlockItemUnparsed;
 import org.hiero.block.node.app.fixtures.TestConfigurationBuilder;
@@ -47,9 +50,10 @@ import org.junit.jupiter.params.provider.EnumSource;
 /// Tests for the [BlockSessionHandler] together with the [ActiveSessionsBuffer] it
 /// admits sessions to.
 /// Sessions run on a [BlockingExecutor] and therefore never progress on their own:
-/// a session ends only when it is cancelled, and a cancellation reports
-/// synchronously through the [TestBlockMessagingFacility] behind the outbox. Every
-/// test runs at the limit of 7, the smallest the configuration accepts.
+/// a session ends only when it is cancelled, or when a test runs its queued task, and a
+/// cancellation reports synchronously through the [TestBlockMessagingFacility] behind
+/// the outbox. Every test runs at the limit of 7, the smallest the configuration
+/// accepts.
 @DisplayName("Block Session Handler Tests")
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 class BlockSessionHandlerTest {
@@ -58,6 +62,9 @@ class BlockSessionHandlerTest {
     /// The executor the sessions are submitted to; it runs them only when a test says so,
     /// and most tests never do.
     private BlockingExecutor executor;
+    /// The queue holding the tasks of the started sessions, in the order they were
+    /// started, so a test can run the task of one session.
+    private LinkedBlockingQueue<Runnable> sessionTasks;
     /// Captures the notifications the sessions send.
     private TestBlockMessagingFacility blockMessaging;
     /// The metrics of the handler under test.
@@ -70,6 +77,9 @@ class BlockSessionHandlerTest {
     private VerificationDataProvider verificationDataProvider;
     /// The last verified block handed to the handler under test.
     private AtomicLong lastVerifiedBlock;
+    /// The number of connected publishers handed to the buffer under test, 0 unless a
+    /// test sets it.
+    private AtomicInteger activePublishers;
     /// The recently verified blocks handed to the handler under test.
     private ConcurrentLinkedDeque<Long> recentlyVerifiedBlocks;
 
@@ -81,8 +91,10 @@ class BlockSessionHandlerTest {
         metrics = MetricsHolder.create(TestUtils.createMetrics());
         verificationDataProvider = new VerificationDataProvider(context);
         lastVerifiedBlock = new AtomicLong(-1L);
+        activePublishers = new AtomicInteger(0);
         recentlyVerifiedBlocks = new ConcurrentLinkedDeque<>();
-        executor = new BlockingExecutor(new LinkedBlockingQueue<>());
+        sessionTasks = new LinkedBlockingQueue<>();
+        executor = new BlockingExecutor(sessionTasks);
     }
 
     /// This test aims to assert that when the session handler expects to start a new block on the publisher
@@ -492,16 +504,15 @@ class BlockSessionHandlerTest {
             assertThat(evictedHighPriority()).isEqualTo(1L);
         }
 
-        /// This test aims to assert that held historical backfill, blocks at or below the
-        /// last verified block, goes before any publisher block when no session is stuck:
-        /// with the last verified block 100, the publisher blocks 101 to 106 form a run with
-        /// it and the backfilled block 50 fills the buffer. The admissions of the backfilled
-        /// blocks 51 and 52 each evict the held backfilled block below them, 50 and then 51,
-        /// as the first backup candidate, while every publisher session is kept.
+        /// This test aims to assert that held backfill goes before any publisher block when
+        /// no session is stuck: no block is verified yet, so no session waits for order and
+        /// none holds the next block, block 0. The publisher blocks 101 to 106 and the
+        /// backfilled block 50 fill the buffer. The admissions of the backfilled blocks 51
+        /// and 52 each evict the held backfilled block below them, 50 and then 51, as the
+        /// highest low priority session, while every publisher session is kept.
         @Test
-        @DisplayName("processBlockItems() evicts held historical backfill before any publisher block")
-        void testEvictsHeldHistoricalBackfillBeforeAnyPublisherBlock() {
-            lastVerifiedBlock.set(100L);
+        @DisplayName("processBlockItems() evicts held backfill before any publisher block when no session is stuck")
+        void testEvictsHeldBackfillBeforeAnyPublisherBlockWhenNoSessionIsStuck() {
             final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
             publishRun(toTest, 101L, 106L);
             backfillRun(toTest, 50L, 52L);
@@ -521,16 +532,15 @@ class BlockSessionHandlerTest {
         /// This test aims to assert that a backfilled block admitted to a buffer full of
         /// publisher sessions, with no session stuck and no backfilled session held, gets
         /// its place at the cost of the publisher session at the backup position, since the
-        /// policy chooses among the held sessions only: with the last verified block 100,
-        /// the publisher blocks 101 to 107 form a run with it and fill the buffer, and the
-        /// admission of the historical block 50 evicts the third held session from the top,
-        /// 105, which is reported as a cancelled complete publisher block for the publisher
-        /// to resend.
+        /// policy chooses among the held sessions only: no block is verified yet, so no
+        /// session waits for order and none holds the next block, block 0. The publisher
+        /// blocks 101 to 107 fill the buffer, and the admission of the backfilled block 50
+        /// evicts the third held session from the top, 105, which is reported as a cancelled
+        /// complete publisher block for the publisher to resend.
         @Test
         @DisplayName(
                 "processBlockItems() evicts the publisher session at the backup position to admit a backfilled block when none is held")
         void testEvictsThePublisherSessionAtTheBackupPositionToAdmitABackfilledBlockWhenNoneIsHeld() {
-            lastVerifiedBlock.set(100L);
             final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
             publishRun(toTest, 101L, 107L);
             backfill(toTest, TestBlockBuilder.generateBlockWithNumber(50L));
@@ -547,31 +557,6 @@ class BlockSessionHandlerTest {
             assertThat(gauge()).isEqualTo(7L);
             assertThat(evictedHighPriority()).isEqualTo(1L);
             assertThat(evictedLowPriority()).isZero();
-        }
-
-        /// This test aims to assert that a backfilled run contiguous with the last verified
-        /// block is held at the limit without evicting the block being admitted: with the
-        /// last verified block 100, the blocks 101 to 107 fill the buffer and none is stuck,
-        /// so the admission of 108 evicts the highest held backfilled session, 107. That
-        /// leaves every later block stuck above the gap at 107 once it is added, so each
-        /// following admission evicts the block admitted before it. The buffer keeps 101 to
-        /// 106, which verify as a run, and the last block, 120, which waits for the gap.
-        @Test
-        @DisplayName(
-                "processBlockItems() holds a run contiguous with the last verified block at the limit, never evicting the block being admitted")
-        void testHoldsARunContiguousWithTheLastVerifiedBlockAtTheLimit() {
-            lastVerifiedBlock.set(100L);
-            final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
-            backfillRun(toTest, 101L, 120L);
-            assertThat(notifications())
-                    .extracting(VerificationNotification::blockNumber)
-                    .containsExactlyElementsOf(blockNumbers(107L, 119L));
-            assertThat(notifications()).allSatisfy(BlockSessionHandlerTest::assertCancelledBackfilledBlock);
-            final List<Long> kept = new ArrayList<>(blockNumbers(101L, 106L));
-            kept.add(120L);
-            assertThat(lowPriorityKeys()).extracting(SessionKey::blockNumber).containsExactlyElementsOf(kept);
-            assertThat(gauge()).isEqualTo(7L);
-            assertThat(evictedLowPriority()).isEqualTo(13L);
         }
 
         /// This test aims to assert that the next expected block is admitted to a full
@@ -598,33 +583,6 @@ class BlockSessionHandlerTest {
                     .containsExactlyElementsOf(blockNumbers(103L, 108L));
             assertThat(lowPriorityKeys()).containsExactly(key(101L, 7L));
             assertThat(evictedHighPriority()).isEqualTo(1L);
-        }
-
-        /// This test aims to assert that a publisher burst contiguous with the last verified
-        /// block is held at the limit: with the last verified block 100, the blocks 101 to
-        /// 109 each wait only for the blocks below them. The admission of 108 finds no held
-        /// session stuck and evicts the publisher session at the backup position, the third
-        /// held session from the top, 105. That opens a gap below 106, 107 and, once it is
-        /// added, 108, so the admission of 109 evicts the highest stuck session, 108. Both
-        /// are reported as cancelled complete publisher blocks, which the publisher resends.
-        @Test
-        @DisplayName(
-                "processBlockItems() holds a contiguous publisher burst at the limit, starting at the backup position")
-        void testHoldsAContiguousPublisherBurstAtTheLimit() {
-            lastVerifiedBlock.set(100L);
-            final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
-            publishRun(toTest, 101L, 109L);
-            assertThat(notifications())
-                    .extracting(VerificationNotification::blockNumber)
-                    .containsExactly(105L, 108L);
-            assertThat(notifications()).allSatisfy(BlockSessionHandlerTest::assertCancelledPublisherBlock);
-            final List<Long> kept = new ArrayList<>(blockNumbers(101L, 104L));
-            kept.add(106L);
-            kept.add(107L);
-            kept.add(109L);
-            assertThat(highPriorityKeys()).extracting(SessionKey::blockNumber).containsExactlyElementsOf(kept);
-            assertThat(gauge()).isEqualTo(7L);
-            assertThat(evictedHighPriority()).isEqualTo(2L);
         }
 
         /// This test aims to assert that the backfilled block that closes the gap below a full
@@ -660,34 +618,33 @@ class BlockSessionHandlerTest {
 
         /// This test aims to assert that a backfilled block that arrives stuck far ahead of
         /// a run still gets its place, and goes on the next admission: with the last
-        /// verified block 100 and the backfilled run 101 to 107 filling the buffer, no held
-        /// session is stuck, so the admission of 500 evicts the highest held session, 107.
-        /// 500 then waits above the gap at 107 as the only stuck session, so when backfill
-        /// delivers 107 again, 500 is evicted to make room, and the run 101 to 107 is whole
-        /// again.
+        /// verified block 100 and block 101 missing, the backfilled blocks 102 to 108 fill
+        /// the buffer, all stuck, so the admission of 500 evicts the highest of them, 108.
+        /// 500 is then the highest stuck session, so when backfill delivers 108 again, 500
+        /// is evicted to make room, and the run 102 to 108 is whole again.
         @Test
         @DisplayName("processBlockItems() admits a backfilled block stuck far ahead of the run and evicts it next")
         void testAdmitsABackfilledBlockStuckFarAheadOfTheRunAndEvictsItNext() {
             lastVerifiedBlock.set(100L);
             final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
-            backfillRun(toTest, 101L, 107L);
+            backfillRun(toTest, 102L, 108L);
             backfill(toTest, TestBlockBuilder.generateBlockWithNumber(500L));
             assertThat(notifications())
                     .extracting(VerificationNotification::blockNumber)
-                    .containsExactly(107L);
-            final List<Long> withTheFarAheadBlock = new ArrayList<>(blockNumbers(101L, 106L));
+                    .containsExactly(108L);
+            final List<Long> withTheFarAheadBlock = new ArrayList<>(blockNumbers(102L, 107L));
             withTheFarAheadBlock.add(500L);
             assertThat(lowPriorityKeys())
                     .extracting(SessionKey::blockNumber)
                     .containsExactlyElementsOf(withTheFarAheadBlock);
-            backfill(toTest, TestBlockBuilder.generateBlockWithNumber(107L));
+            backfill(toTest, TestBlockBuilder.generateBlockWithNumber(108L));
             assertThat(notifications())
                     .extracting(VerificationNotification::blockNumber)
-                    .containsExactly(107L, 500L);
+                    .containsExactly(108L, 500L);
             assertThat(notifications()).allSatisfy(BlockSessionHandlerTest::assertCancelledBackfilledBlock);
             assertThat(lowPriorityKeys())
                     .extracting(SessionKey::blockNumber)
-                    .containsExactlyElementsOf(blockNumbers(101L, 107L));
+                    .containsExactlyElementsOf(blockNumbers(102L, 108L));
             assertThat(evictedLowPriority()).isEqualTo(2L);
         }
 
@@ -714,6 +671,167 @@ class BlockSessionHandlerTest {
                     .extracting(SessionKey::blockNumber)
                     .containsExactlyElementsOf(blockNumbers(103L, 108L));
             assertThat(lowPriorityKeys()).containsExactly(key(101L, 7L));
+            assertThat(evictedLowPriority()).isEqualTo(1L);
+        }
+    }
+
+    /// Tests for the admissions that wait for room: a full buffer while the session of
+    /// the next block, the block right after the last verified block, has its whole
+    /// block. Each waiting admission runs on an ingress thread of its own.
+    @Nested
+    @DisplayName("Back Pressure Tests")
+    class BackPressureTests {
+        /// This test aims to assert that an admission into a full buffer waits, without
+        /// evicting anything, while the session of the next block has its whole block, and
+        /// is admitted once that session completes: with the last verified block 100, the
+        /// whole blocks 101 to 107 fill the buffer, so the ingress thread admitting block
+        /// 108 keeps waiting, nothing is reported or evicted, and the lanes stay as they
+        /// were. The test then runs the task of the session of 101, the first one started,
+        /// which completes it (its block does not verify in this test, which has no
+        /// verification data, and that is reported as a failure, not as a cancellation).
+        /// The waiting admission then clears 101, finds room and adds 108, still without
+        /// evicting anything.
+        @ParameterizedTest
+        @EnumSource(
+                value = BlockSource.class,
+                names = {"PUBLISHER", "BACKFILL"})
+        @DisplayName("processBlockItems() waits for room, then admits once the session of the next block completes")
+        void testWaitsForRoomThenAdmitsOnceTheSessionOfTheNextBlockCompletes(final BlockSource source)
+                throws Exception {
+            lastVerifiedBlock.set(100L);
+            final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
+            supplyRun(toTest, 101L, 107L, source);
+            final ExecutorService ingressThread = Executors.newVirtualThreadPerTaskExecutor();
+            try {
+                final Future<Void> admission = ingressThread.submit(
+                        () -> supply(toTest, TestBlockBuilder.generateBlockWithNumber(108L), source));
+                assertThatThrownBy(() -> admission.get(300L, TimeUnit.MILLISECONDS))
+                        .isInstanceOf(TimeoutException.class);
+                assertThat(notifications()).isEmpty();
+                assertThat(laneKeys(source))
+                        .extracting(SessionKey::blockNumber)
+                        .containsExactlyElementsOf(blockNumbers(101L, 107L));
+                sessionTasks.poll().run();
+                admission.get(10L, TimeUnit.SECONDS);
+            } finally {
+                ingressThread.shutdownNow();
+            }
+            assertThat(laneKeys(source))
+                    .extracting(SessionKey::blockNumber)
+                    .containsExactlyElementsOf(blockNumbers(102L, 108L));
+            assertThat(notifications())
+                    .singleElement()
+                    .returns(101L, VerificationNotification::blockNumber)
+                    .satisfies(notification -> assertThat(notification.failureInfo())
+                            .isNotEqualTo(FailureInfo.standard(FailureType.CANCELLED)));
+            assertThat(evictedHighPriority() + evictedLowPriority()).isZero();
+            assertThat(gauge()).isEqualTo(7L);
+        }
+
+        /// This test aims to assert that interrupting a waiting ingress thread ends the
+        /// wait, as the messaging facility does when it unregisters the handler or stops:
+        /// with the last verified block 100, the whole backfilled blocks 101 to 107 fill the
+        /// buffer and the ingress thread admitting block 108 waits. Once it is interrupted,
+        /// it returns without admitting 108, nothing is evicted or reported, and the lanes
+        /// and the gauge stay as they were. The session of 108 still receives its block and
+        /// reports its result once it runs, which the executor of this test never does.
+        @Test
+        @DisplayName("processBlockItems() stops waiting for room when the ingress thread is interrupted")
+        void testStopsWaitingForRoomWhenTheIngressThreadIsInterrupted() throws Exception {
+            lastVerifiedBlock.set(100L);
+            final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
+            backfillRun(toTest, 101L, 107L);
+            final ExecutorService ingressThread = Executors.newVirtualThreadPerTaskExecutor();
+            try {
+                final Future<Void> admission = ingressThread.submit(
+                        () -> supply(toTest, TestBlockBuilder.generateBlockWithNumber(108L), BlockSource.BACKFILL));
+                assertThatThrownBy(() -> admission.get(300L, TimeUnit.MILLISECONDS))
+                        .isInstanceOf(TimeoutException.class);
+            } finally {
+                ingressThread.shutdownNow();
+            }
+            assertThat(ingressThread.awaitTermination(10L, TimeUnit.SECONDS)).isTrue();
+            assertThat(lowPriorityKeys())
+                    .extracting(SessionKey::blockNumber)
+                    .containsExactlyElementsOf(blockNumbers(101L, 107L));
+            assertThat(notifications()).isEmpty();
+            assertThat(evictedHighPriority() + evictedLowPriority()).isZero();
+            assertThat(gauge()).isEqualTo(7L);
+        }
+
+        /// This test aims to assert that a backfilled block waits behind the next block while
+        /// a connected publisher is still streaming it, and stops waiting once the last
+        /// publisher disconnects, since nobody finishes the block then: with the last
+        /// verified block 100 and one publisher connected, only the header of block 101 has
+        /// arrived, and the backfilled blocks 102 to 107 fill the buffer. The ingress thread
+        /// admitting the backfilled block 108 keeps waiting, and nothing is reported or
+        /// evicted. Once the number of connected publishers drops to 0, the admission evicts
+        /// the highest backfilled session, 107, reported as a cancelled complete backfilled
+        /// block, adds 108, and keeps 101 as the active publisher session.
+        @Test
+        @DisplayName("processBlockItems() waits behind a streamed publisher block until no publisher is connected")
+        void testWaitsBehindAStreamedPublisherBlockUntilNoPublisherIsConnected() throws Exception {
+            lastVerifiedBlock.set(100L);
+            activePublishers.set(1);
+            final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
+            toTest.processBlockItems(headerOnly(TestBlockBuilder.generateBlockWithNumber(101L)), BlockSource.PUBLISHER);
+            backfillRun(toTest, 102L, 107L);
+            final ExecutorService ingressThread = Executors.newVirtualThreadPerTaskExecutor();
+            try {
+                final Future<Void> admission = ingressThread.submit(
+                        () -> supply(toTest, TestBlockBuilder.generateBlockWithNumber(108L), BlockSource.BACKFILL));
+                assertThatThrownBy(() -> admission.get(300L, TimeUnit.MILLISECONDS))
+                        .isInstanceOf(TimeoutException.class);
+                assertThat(notifications()).isEmpty();
+                activePublishers.set(0);
+                admission.get(10L, TimeUnit.SECONDS);
+            } finally {
+                ingressThread.shutdownNow();
+            }
+            assertThat(notifications())
+                    .singleElement()
+                    .returns(107L, VerificationNotification::blockNumber)
+                    .satisfies(BlockSessionHandlerTest::assertCancelledBackfilledBlock);
+            final List<Long> kept = new ArrayList<>(blockNumbers(102L, 106L));
+            kept.add(108L);
+            assertThat(lowPriorityKeys()).extracting(SessionKey::blockNumber).containsExactlyElementsOf(kept);
+            assertThat(activeSessions.activePublisherSession().sessionKey().blockNumber())
+                    .isEqualTo(101L);
+        }
+
+        /// This test aims to assert that a backfilled block does not wait behind a publisher
+        /// block that is still being streamed when no publisher is connected, since nobody
+        /// finishes that block: with the last verified block 100, only the header of block
+        /// 101 has arrived, and the backfilled blocks 102 to 107 fill the buffer. The
+        /// admission of the backfilled block 108 returns at once: it evicts the highest
+        /// backfilled session, 107, reported as a cancelled complete backfilled block, adds
+        /// 108, and keeps 101 as the active publisher session.
+        @Test
+        @DisplayName(
+                "processBlockItems() does not wait behind a streamed publisher block when no publisher is connected")
+        void testDoesNotWaitBehindAStreamedPublisherBlockWhenNoPublisherIsConnected() throws Exception {
+            lastVerifiedBlock.set(100L);
+            final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
+            toTest.processBlockItems(headerOnly(TestBlockBuilder.generateBlockWithNumber(101L)), BlockSource.PUBLISHER);
+            backfillRun(toTest, 102L, 107L);
+            final ExecutorService ingressThread = Executors.newVirtualThreadPerTaskExecutor();
+            try {
+                ingressThread
+                        .submit(() ->
+                                supply(toTest, TestBlockBuilder.generateBlockWithNumber(108L), BlockSource.BACKFILL))
+                        .get(10L, TimeUnit.SECONDS);
+            } finally {
+                ingressThread.shutdownNow();
+            }
+            assertThat(notifications())
+                    .singleElement()
+                    .returns(107L, VerificationNotification::blockNumber)
+                    .satisfies(BlockSessionHandlerTest::assertCancelledBackfilledBlock);
+            final List<Long> kept = new ArrayList<>(blockNumbers(102L, 106L));
+            kept.add(108L);
+            assertThat(lowPriorityKeys()).extracting(SessionKey::blockNumber).containsExactlyElementsOf(kept);
+            assertThat(activeSessions.activePublisherSession().sessionKey().blockNumber())
+                    .isEqualTo(101L);
             assertThat(evictedLowPriority()).isEqualTo(1L);
         }
     }
@@ -764,23 +882,54 @@ class BlockSessionHandlerTest {
                             .reversed());
         }
 
-        /// This test aims to assert that when both ingress threads admit sessions at the
-        /// same time and no session is stuck, every admission into the full buffer still evicts one
-        /// session, whatever the interleaving: with the last verified block 1000, the
-        /// publisher blocks from 1001 are admitted in ascending order on one thread and form
-        /// a run with the last verified block, and the backfilled blocks are all at or below
-        /// it. The combined count is exactly the limit once both threads are done, every
-        /// admitted block ended either as an active session or as exactly one cancellation
-        /// notification, no block was reported twice, and the evictions counters add up to
-        /// the number of cancellations.
+        /// This test aims to assert that both ingress threads wait on a full buffer at the
+        /// same time without evicting anything while the session of the next block has its
+        /// whole block, and that an interrupt ends both waits: with the last verified block
+        /// 1000, the whole publisher block 1001 is admitted first and never completes. Then
+        /// one thread admits the publisher blocks from 1002 and another the backfilled
+        /// blocks from 1, far more than the buffer holds, so both fill it and then wait.
+        /// While both wait, the combined count and the gauge stay at the limit, block 1001
+        /// is held, and nothing is evicted or reported. Once both threads are interrupted,
+        /// every remaining admission stops waiting, so both finish, and still nothing has
+        /// been evicted.
         @Test
         @DisplayName(
-                "processBlockItems() keeps the combined count within the limit under concurrent admissions when no session is stuck")
-        void testConcurrentAdmissionsKeepTheCombinedCountWithinTheLimitWhenNoSessionIsStuck() throws Exception {
+                "processBlockItems() makes both ingress threads wait on a full buffer without evicting while the next block is held whole")
+        void testBothIngressThreadsWaitWithoutEvictingWhileTheNextBlockIsHeldWhole() throws Exception {
             lastVerifiedBlock.set(1000L);
-            admitConcurrentlyAndAssertTheBufferIsAtItsLimit(
-                    TestBlockBuilder.generateBlocksInRange(1001L, 1000L + BLOCKS_PER_THREAD),
-                    TestBlockBuilder.generateBlocksInRange(1L, BLOCKS_PER_THREAD));
+            final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
+            publish(toTest, TestBlockBuilder.generateBlockWithNumber(1001L));
+            final CountDownLatch start = new CountDownLatch(1);
+            final ExecutorService ingressThreads = Executors.newVirtualThreadPerTaskExecutor();
+            try {
+                final Future<Void> publisherRun = ingressThreads.submit(new Admissions(
+                        toTest,
+                        TestBlockBuilder.generateBlocksInRange(1002L, 1001L + BLOCKS_PER_THREAD),
+                        BlockSource.PUBLISHER,
+                        start));
+                final Future<Void> backfillRun = ingressThreads.submit(new Admissions(
+                        toTest,
+                        TestBlockBuilder.generateBlocksInRange(1L, BLOCKS_PER_THREAD),
+                        BlockSource.BACKFILL,
+                        start));
+                start.countDown();
+                assertThatThrownBy(() -> publisherRun.get(500L, TimeUnit.MILLISECONDS))
+                        .isInstanceOf(TimeoutException.class);
+                assertThatThrownBy(() -> backfillRun.get(500L, TimeUnit.MILLISECONDS))
+                        .isInstanceOf(TimeoutException.class);
+                assertThat(combinedSize()).isEqualTo(BUFFER_SIZE);
+                assertThat(gauge()).isEqualTo(BUFFER_SIZE);
+                assertThat(highPriorityKeys())
+                        .extracting(SessionKey::blockNumber)
+                        .contains(1001L);
+                assertThat(notifications()).isEmpty();
+            } finally {
+                ingressThreads.shutdownNow();
+            }
+            assertThat(ingressThreads.awaitTermination(10L, TimeUnit.SECONDS)).isTrue();
+            assertThat(combinedSize()).isEqualTo(BUFFER_SIZE);
+            assertThat(notifications()).isEmpty();
+            assertThat(evictedHighPriority() + evictedLowPriority()).isZero();
         }
 
         /// Admits the publisher blocks from one thread and the backfilled blocks from another,
@@ -937,13 +1086,13 @@ class BlockSessionHandlerTest {
         }
 
         /// This test aims to assert that the gauge stays at the limit when no session is
-        /// stuck: with the last verified block 100, the publisher blocks 101 to 109 form a
-        /// run with it, each admission into the full buffer still evicts one session, and the
-        /// gauge reports the limit, matching the combined size of both lanes.
+        /// stuck: no block is verified yet, so no session waits for order and none holds the
+        /// next block, block 0. The publisher blocks 101 to 109 fill the buffer, each
+        /// admission into the full buffer evicts one session, and the gauge reports the
+        /// limit, matching the combined size of both lanes.
         @Test
         @DisplayName("gauge stays at the limit when no session is stuck")
         void testGaugeStaysAtTheLimitWhenNoSessionIsStuck() {
-            lastVerifiedBlock.set(100L);
             final BlockSessionHandler toTest = newHandlerWithProductionPolicy();
             publishRun(toTest, 101L, 109L);
             assertThat(gauge()).isEqualTo(7L).isEqualTo(combinedSize());
@@ -969,7 +1118,8 @@ class BlockSessionHandlerTest {
 
     /// Build a handler with the given policy and configuration, and keep its buffer.
     private BlockSessionHandler newHandler(final SessionEvictionPolicy policy, final VerificationConfig config) {
-        activeSessions = new ActiveSessionsBuffer(config, policy, lastVerifiedBlock, metrics.sessionHandlerMetrics());
+        activeSessions = new ActiveSessionsBuffer(
+                config, policy, lastVerifiedBlock, activePublishers, metrics.sessionHandlerMetrics());
         return new BlockSessionHandler(
                 metrics,
                 config,
@@ -1007,6 +1157,21 @@ class BlockSessionHandlerTest {
     private static void publishRun(final BlockSessionHandler handler, final long firstBlock, final long lastBlock) {
         for (final TestBlock block : TestBlockBuilder.generateBlocksInRange(firstBlock, lastBlock)) {
             publish(handler, block);
+        }
+    }
+
+    /// Supply a complete block as a single batch from the given source.
+    private static Void supply(final BlockSessionHandler handler, final TestBlock block, final BlockSource source) {
+        handler.processBlockItems(block.asBlockItems(), source);
+        return null;
+    }
+
+    /// Supply each block from the first block to the last, in ascending order, as a
+    /// complete block in a single batch from the given source.
+    private static void supplyRun(
+            final BlockSessionHandler handler, final long firstBlock, final long lastBlock, final BlockSource source) {
+        for (final TestBlock block : TestBlockBuilder.generateBlocksInRange(firstBlock, lastBlock)) {
+            supply(handler, block, source);
         }
     }
 
@@ -1076,6 +1241,14 @@ class BlockSessionHandlerTest {
     /// The keys of the low priority lane.
     private NavigableSet<SessionKey> lowPriorityKeys() {
         return activeSessions.snapshot().lowPrioritySessions();
+    }
+
+    /// The keys of the lane the sessions of the given source are admitted to.
+    private NavigableSet<SessionKey> laneKeys(final BlockSource source) {
+        return switch (source) {
+            case PUBLISHER -> highPriorityKeys();
+            case BACKFILL, CLOUD_STORAGE, HISTORY, UNKNOWN -> lowPriorityKeys();
+        };
     }
 
     /// The combined size of both lanes.

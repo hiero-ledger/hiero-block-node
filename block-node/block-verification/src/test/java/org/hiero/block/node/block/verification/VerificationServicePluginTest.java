@@ -3,6 +3,7 @@ package org.hiero.block.node.block.verification;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.hiero.block.node.app.fixtures.blocks.ResourceTestBlockBuilder.consecutiveWRBBlocks;
 
@@ -25,8 +26,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.assertj.core.api.ObjectAssert;
 import org.hiero.block.common.hasher.HashAlgorithm;
 import org.hiero.block.internal.BlockItemUnparsed;
@@ -45,6 +49,8 @@ import org.hiero.block.node.block.verification.harness.HarnessChainBuilder;
 import org.hiero.block.node.spi.blockmessaging.ApplicationStateNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockItems;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
+import org.hiero.block.node.spi.blockmessaging.PublisherStatusUpdateNotification;
+import org.hiero.block.node.spi.blockmessaging.PublisherStatusUpdateNotification.UpdateType;
 import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
@@ -1238,6 +1244,56 @@ class VerificationServicePluginTest {
                     .extracting(VerifiedBlockEvent::blockNumber)
                     .startsWith(block0.number(), block1.number())
                     .containsExactlyInAnyOrder(0L, 1L, 2L, 2L, 3L, 4L, 4L, 5L);
+        }
+
+        /// This test aims to assert that the plugin follows the publisher status updates when
+        /// an admission finds the buffer full while the next block is still being streamed:
+        /// after block 0 is verified, one publisher is reported connected, the publisher
+        /// sends only the header of block 1, the next block, and backfilled copies of blocks
+        /// 2, 3 and 4 fill the buffer of seven, all waiting for block 1. The ingress thread
+        /// admitting the backfilled block 5 keeps waiting, since the connected publisher is
+        /// expected to finish block 1, and nothing is reported. Once the publisher is
+        /// reported disconnected, with no publisher left, nobody finishes block 1, so the
+        /// admission makes room: the newest copy of block 4, which another session also
+        /// holds, is evicted and reported as CANCELLED with source BACKFILL, and block 5 is
+        /// admitted.
+        @Test
+        @DisplayName(
+                "Active Sessions Buffer - waits behind the next block while a publisher streams it, makes room once none is connected")
+        void testWaitsBehindTheNextBlockWhileAPublisherStreamsItAndMakesRoomOnceNoneIsConnected() throws Exception {
+            final List<ResourceTestWRBBlock> loadedBlocks = ResourceTestBlockBuilder.loadMultiple(consecutiveWRBBlocks);
+            final ResourceTestWRBBlock block0 = loadedBlocks.get(0);
+            final ResourceTestWRBBlock block1 = loadedBlocks.get(1);
+            final ResourceTestWRBBlock block4 = loadedBlocks.get(4);
+            final ResourceTestWRBBlock block5 = loadedBlocks.get(5);
+            updateAddressBook(block0.nodeAddressBook());
+            plugin.handleBlockItemsReceived(block0.asBlockItems());
+            blockMessaging.getSentVerifiedBlocks(1);
+            blockMessaging.sendPublisherStatusUpdate(
+                    new PublisherStatusUpdateNotification(UpdateType.PUBLISHER_CONNECTED, 1));
+            plugin.handleBlockItemsReceived(
+                    new BlockItems(List.of(block1.getHeaderUnparsed()), block1.number(), true, false));
+            backfillCopies(loadedBlocks.get(2), 2);
+            backfillCopies(loadedBlocks.get(3), 2);
+            backfillCopies(block4, 2);
+            final ExecutorService ingressThread = Executors.newVirtualThreadPerTaskExecutor();
+            try {
+                final Future<?> admission = ingressThread.submit(
+                        () -> plugin.handleUnverifiedBlock(block5.asUnverifiedEvent(BlockSource.BACKFILL)));
+                assertThatThrownBy(() -> admission.get(300L, TimeUnit.MILLISECONDS))
+                        .isInstanceOf(TimeoutException.class);
+                assertThat(blockMessaging.getSentVerificationNotifications()).isEmpty();
+                blockMessaging.sendPublisherStatusUpdate(
+                        new PublisherStatusUpdateNotification(UpdateType.PUBLISHER_DISCONNECTED, 0));
+                admission.get(10L, TimeUnit.SECONDS);
+            } finally {
+                ingressThread.shutdownNow();
+            }
+            assertThat(blockMessaging.getSentVerificationNotifications(1))
+                    .singleElement()
+                    .returns(FailureInfo.standard(FailureType.CANCELLED), VerificationNotification::failureInfo)
+                    .returns(block4.number(), VerificationNotification::blockNumber)
+                    .returns(BlockSource.BACKFILL, VerificationNotification::source);
         }
 
         /// Supply the given number of copies of a complete block, one after the other, as
