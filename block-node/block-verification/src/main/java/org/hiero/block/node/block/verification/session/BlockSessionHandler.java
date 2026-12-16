@@ -91,7 +91,7 @@ public final class BlockSessionHandler {
     public void processBlockItems(final BlockItems blockItems, final BlockSource blockSource) {
         switch (blockSource) {
             case PUBLISHER -> processPublisherLiveItems(blockItems);
-            case BACKFILL, CLOUD_STORAGE -> processUnvalidatedBlockItems(blockItems, blockSource);
+            case BACKFILL, CLOUD_STORAGE -> processUnverifiedBlockItems(blockItems, blockSource);
             case null, default ->
                 LOGGER.log(INFO, "Received block items from unknown or unsupported source: {0}", blockSource);
         }
@@ -141,7 +141,7 @@ public final class BlockSessionHandler {
     ///
     /// @param blockItems to process
     /// @param blockSource the source the block was received from
-    private void processUnvalidatedBlockItems(final BlockItems blockItems, final BlockSource blockSource) {
+    private void processUnverifiedBlockItems(final BlockItems blockItems, final BlockSource blockSource) {
         final BlockVerificationSession session = startNewSession(blockItems, blockSource);
         session.markEndOfBlockReceived();
         activeSessions.admit(session);

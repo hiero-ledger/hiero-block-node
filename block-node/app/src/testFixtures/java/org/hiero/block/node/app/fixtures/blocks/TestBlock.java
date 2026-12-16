@@ -18,7 +18,7 @@ import org.hiero.block.internal.BlockUnparsed;
 import org.hiero.block.internal.PublishStreamRequestUnparsed;
 import org.hiero.block.node.spi.blockmessaging.BlockItems;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
-import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
 import org.hiero.block.node.spi.historicalblocks.BlockAccessor;
 
 /**
@@ -124,8 +124,8 @@ public class TestBlock {
                 .build();
     }
 
-    public UnvalidatedBlockNotification asUnvalidatedNotification(final BlockSource source) {
-        return new UnvalidatedBlockNotification(number, blockUnparsed, source);
+    public UnverifiedBlockEvent asUnverifiedEvent(final BlockSource source) {
+        return new UnverifiedBlockEvent(number, blockUnparsed, source);
     }
 
     public BlockHeader header() {

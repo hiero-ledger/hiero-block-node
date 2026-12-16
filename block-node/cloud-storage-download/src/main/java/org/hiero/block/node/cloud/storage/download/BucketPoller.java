@@ -46,7 +46,7 @@ import org.hiero.block.node.spi.blockmessaging.BlockMessagingFacility;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
-import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
 
 /// The scheduled poll of the bucket: probes it for the block the bucket must hold before a pull
 /// is worth it, and pulls the missing range when it does. Only the poll thread runs the poll;
@@ -417,8 +417,8 @@ class BucketPoller implements Runnable {
         boolean replaced = false;
         while (copy != null) {
             awaiter.track(blockNumber);
-            messaging.sendUnvalidatedBlock(
-                    new UnvalidatedBlockNotification(blockNumber, copy.block(), BlockSource.CLOUD_STORAGE));
+            messaging.sendUnverifiedBlock(
+                    new UnverifiedBlockEvent(blockNumber, copy.block(), BlockSource.CLOUD_STORAGE));
             final Outcome outcome = awaiter.await(blockNumber, config.persistWaitTimeoutMs());
             final Copy next = handleOutcome(blockNumber, outcome, copy, replaced, progress);
             replaced = replaced || next != null;

@@ -90,13 +90,14 @@ public interface BlockMessagingFacility extends BlockNodePlugin {
     void sendBlockPersisted(final PersistedNotification notification);
 
     /**
-     * Use this method to send unvalidated block notifications to all handlers registered with
-     * {@link #registerUnvalidatedBlockHandler}. If those handlers are too slow, it will apply back pressure to this
-     * caller, by this call taking a long time to return. Several threads may call this method at the same time.
+     * Use this method to send a block that is not verified yet and does not come from the live publisher to all
+     * handlers registered with {@link #registerUnverifiedBlockHandler}. If those handlers are too slow, it will apply
+     * back pressure to this caller, by this call taking a long time to return. Several threads may call this method at
+     * the same time.
      *
-     * @param notification the unvalidated block notification to send
+     * @param event the unverified block to send
      */
-    void sendUnvalidatedBlock(final UnvalidatedBlockNotification notification);
+    void sendUnverifiedBlock(final UnverifiedBlockEvent event);
 
     /**
      * Use this method to notify the system about a new block known to the network.
@@ -147,28 +148,27 @@ public interface BlockMessagingFacility extends BlockNodePlugin {
     void unregisterBlockNotificationHandler(BlockNotificationHandler handler);
 
     /**
-     * Use this method to register an unvalidated block handler. Unvalidated blocks are whole blocks that are not
-     * verified yet and do not come from the live publisher, the blocks sent with
-     * {@link #sendUnvalidatedBlock}. The {@link BlockNotificationHandler#handleUnvalidatedBlock} method of the
-     * handler will be called for every one of them, on its own thread. It can consume unvalidated blocks at its own
-     * pace, if it is too slow then it will apply back pressure to the senders of unvalidated blocks, never to the
-     * senders of block items or block notifications.
+     * Use this method to register an unverified block handler. Unverified blocks are whole blocks that are not
+     * verified yet and do not come from the live publisher, the blocks sent with {@link #sendUnverifiedBlock}. The
+     * {@link UnverifiedBlockHandler#handleUnverifiedBlock} method of the handler will be called for every one of them,
+     * on its own thread. It can consume unverified blocks at its own pace, if it is too slow then it will apply back
+     * pressure to the senders of unverified blocks, never to the senders of block items or block notifications.
      *
-     * @param handler             the unvalidated block handler to register
+     * @param handler             the unverified block handler to register
      * @param cpuIntensiveHandler hint to the service that this handler is CPU intensive vs IO intensive
      * @param handlerName         the name of the handler, used for thread name and logging
      */
-    void registerUnvalidatedBlockHandler(
-            BlockNotificationHandler handler, boolean cpuIntensiveHandler, String handlerName);
+    void registerUnverifiedBlockHandler(
+            UnverifiedBlockHandler handler, boolean cpuIntensiveHandler, String handlerName);
 
     /**
-     * Use this method to dynamically unregister an unvalidated block handler. The handler will no longer be called when
-     * new unvalidated blocks arrive. You only need to unregister handlers if they need to be unregistered before the
+     * Use this method to dynamically unregister an unverified block handler. The handler will no longer be called when
+     * new unverified blocks arrive. You only need to unregister handlers if they need to be unregistered before the
      * service is shutdown. Shutting down the service will unregister all handlers.
      *
-     * @param handler the unvalidated block handler to unregister
+     * @param handler the unverified block handler to unregister
      */
-    void unregisterUnvalidatedBlockHandler(BlockNotificationHandler handler);
+    void unregisterUnverifiedBlockHandler(UnverifiedBlockHandler handler);
 
     /**
      * Use this method to register a verified block handler. Verified blocks are whole blocks that passed

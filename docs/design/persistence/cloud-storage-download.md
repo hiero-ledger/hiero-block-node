@@ -99,7 +99,7 @@ is hard to stage, it stubs `S3Client` with Mockito, which can mock final classes
 A new value of the `BlockSource` enum, carried on every notification about a block that came
 from the bucket. See [Block source](#block-source).
 
-### `UnvalidatedBlockNotification`
+### `UnverifiedBlockEvent`
 
 Carries a `source` field. As an example, backfill plugin sends `BACKFILL` and this plugin sends
 `CLOUD_STORAGE`.
@@ -217,7 +217,7 @@ not wasted on them. Proof and chain verification stay in the verification plugin
 For each downloaded block, in order, the plugin sends
 
 ```java
-new UnvalidatedBlockNotification(blockNumber, block, BlockSource.CLOUD_STORAGE)
+new UnverifiedBlockEvent(blockNumber, block, BlockSource.CLOUD_STORAGE)
 ```
 
 and waits for a successful `PersistedNotification` for that block number before moving on, the
@@ -258,10 +258,10 @@ the next: each block it pulls moves the acknowledgement forward by one.
 
 ### Block source
 
-Bucket blocks reuse the unvalidated block notification that backfill sends, so the plugin needs no
+Bucket blocks reuse the unverified block event that backfill sends, so the plugin needs no
 new ingest path, but they carry a new `BlockSource.CLOUD_STORAGE` instead of `BACKFILL`:
 
-* `VerificationServicePlugin.handleUnvalidatedBlock` takes the source from the notification instead
+* `VerificationServicePlugin.handleUnverifiedBlock` takes the source from the event instead
   of hard-coding `BACKFILL`, and accepts only `BACKFILL` and `CLOUD_STORAGE`.
 * `BlockSessionHandler` treats `CLOUD_STORAGE` like `BACKFILL` and passes the source through to
   the verified block or the verification failure notification, and on to the persisted
@@ -352,7 +352,7 @@ flowchart TD
     G -- bad copy --> G2{Another node left?}
     G2 -- yes --> G
     G2 -- no --> X["Count not present or<br/>download failure, end pull"]
-    G -- good copy --> S["Send UnvalidatedBlockNotification<br/>source CLOUD_STORAGE"]
+    G -- good copy --> S["Send UnverifiedBlockEvent<br/>source CLOUD_STORAGE"]
     S --> W{"Persisted?"}
     W -- timeout --> T["Count persist timeout,<br/>end pull"]
     W -- "verification failed" --> R{"Retried once<br/>already?"}
@@ -379,8 +379,8 @@ sequenceDiagram
     loop each block in [last + 1, target], in order
         CSDP->>Bucket: download(prefix/node/block/N)
         Bucket-->>CSDP: zstd block file
-        CSDP->>MF: UnvalidatedBlockNotification(CLOUD_STORAGE)
-        MF->>Ver: handleUnvalidatedBlock
+        CSDP->>MF: UnverifiedBlockEvent(CLOUD_STORAGE)
+        MF->>Ver: handleUnverifiedBlock
         Ver->>MF: VerifiedBlockEvent(CLOUD_STORAGE)
         MF->>Store: persist
         Store->>MF: PersistedNotification(CLOUD_STORAGE)
@@ -542,7 +542,7 @@ idle WARNING).
     `cloud_download_copy_latency_ns`. `cloud_download_probe_block_latency_ms` is set from the
     probe block's consensus timestamp when its persisted notification arrives, and stays
     unchanged by a pull that ends before that.
-17. **Verification source:** a `CLOUD_STORAGE` unvalidated block notification yields a verified
+17. **Verification source:** a `CLOUD_STORAGE` unverified block event yields a verified
     block and a persisted notification carrying `CLOUD_STORAGE`, or a verification failure
     carrying it; the backfill plugin ignores them; the publisher acknowledges them.
 

@@ -33,9 +33,10 @@ Detect missing gaps in the stored block sequence and autonomously fetch missing 
     (delay = initialRetryDelay × 2^(attempts-1), capped at maxBackoffMs).
     Nodes in backoff are excluded from selection until the period expires.</dd>
 
-  <dt>UnvalidatedBlockNotification</dt>
-  <dd>A Notification Type published to the Messaging Facility containing a whole block that is not
-    verified yet. Backfill sends one with source BACKFILL for every block fetched from a peer.</dd>
+  <dt>UnverifiedBlockEvent</dt>
+  <dd>An Event Type published to the Messaging Facility on the unverified block ring, containing a
+    whole block that is not verified yet. Backfill sends one with source BACKFILL for every block
+    fetched from a peer.</dd>
 
   <dt>BlockSource</dt>
   <dd>An Enum carried on VerifiedBlockEvent, VerificationNotification (verification failures) and
@@ -133,7 +134,7 @@ flowchart TB
   CLI <-->|"gRPC"| PEER
 
   %% Dispatch flow
-  RNR -->|"4. UnvalidatedBlockNotification"| VER
+  RNR -->|"4. UnverifiedBlockEvent"| VER
   VER --> PERS
 
   %% Backpressure flow
@@ -185,7 +186,7 @@ sequenceDiagram
             Fetcher->>Fetcher: Select best node
             Fetcher-->>BP: Fetch blocks (batches)
             loop Each block
-                BP->>MF: UnvalidatedBlockNotification
+                BP->>MF: UnverifiedBlockEvent
             end
             MF->>Persist: Verify & persist
             Persist-->>BP: PersistedNotification
@@ -223,7 +224,7 @@ sequenceDiagram
     alt Gap exists
         BP->>Fetcher: Fetch missing blocks
         Fetcher-->>BP: Blocks
-        BP->>MF: UnvalidatedBlockNotification
+        BP->>MF: UnverifiedBlockEvent
     end
 ```
 

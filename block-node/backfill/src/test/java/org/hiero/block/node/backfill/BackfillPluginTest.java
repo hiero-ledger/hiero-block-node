@@ -40,7 +40,8 @@ import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.NewestBlockKnownToNetworkNotification;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
-import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockHandler;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.hiero.block.node.spi.blockmessaging.VerifiedBlockHandler;
@@ -1757,12 +1758,12 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
         final Map<Long, AtomicInteger> fetchCountsByBlock = new ConcurrentHashMap<>();
         final CountDownLatch firstFetchLatch = new CountDownLatch(1);
         final CountDownLatch resubmitFetchLatch = new CountDownLatch(1);
-        blockMessaging.registerUnvalidatedBlockHandler(
-                new BlockNotificationHandler() {
+        blockMessaging.registerUnverifiedBlockHandler(
+                new UnverifiedBlockHandler() {
                     @Override
-                    public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
+                    public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
                         int fetchCount = fetchCountsByBlock
-                                .computeIfAbsent(notification.blockNumber(), b -> new AtomicInteger())
+                                .computeIfAbsent(event.blockNumber(), b -> new AtomicInteger())
                                 .incrementAndGet();
                         if (fetchCount == 1) {
                             firstFetchLatch.countDown();
@@ -1839,11 +1840,11 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
         // The target block fails verification only on its first fetch, mirroring a node whose TSS data
         // is not loaded yet; every other block (and the target's later attempts) verifies and persists.
         final AtomicBoolean targetFailedOnce = new AtomicBoolean();
-        blockMessaging.registerUnvalidatedBlockHandler(
-                new BlockNotificationHandler() {
+        blockMessaging.registerUnverifiedBlockHandler(
+                new UnverifiedBlockHandler() {
                     @Override
-                    public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                        final long blockNumber = notification.blockNumber();
+                    public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                        final long blockNumber = event.blockNumber();
                         int fetchCount = fetchCountsByBlock
                                 .computeIfAbsent(blockNumber, b -> new AtomicInteger())
                                 .incrementAndGet();
@@ -1868,10 +1869,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                             blockNodeContext
                                     .blockMessaging()
                                     .sendVerifiedBlock(new VerifiedBlockEvent(
-                                            blockNumber,
-                                            Bytes.wrap("123"),
-                                            notification.block(),
-                                            BlockSource.BACKFILL));
+                                            blockNumber, Bytes.wrap("123"), event.block(), BlockSource.BACKFILL));
                             blockNodeContext
                                     .blockMessaging()
                                     .sendBlockPersisted(
@@ -1925,11 +1923,11 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
         final AtomicBoolean genesisPersisted = new AtomicBoolean();
         final AtomicBoolean successorFetchedTooEarly = new AtomicBoolean();
         final CountDownLatch successorFetchedLatch = new CountDownLatch(1);
-        blockMessaging.registerUnvalidatedBlockHandler(
-                new BlockNotificationHandler() {
+        blockMessaging.registerUnverifiedBlockHandler(
+                new UnverifiedBlockHandler() {
                     @Override
-                    public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                        final long blockNumber = notification.blockNumber();
+                    public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                        final long blockNumber = event.blockNumber();
                         if (blockNumber > 0) {
                             if (!genesisPersisted.get()) {
                                 successorFetchedTooEarly.set(true);
@@ -1939,7 +1937,7 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
                         blockNodeContext
                                 .blockMessaging()
                                 .sendVerifiedBlock(new VerifiedBlockEvent(
-                                        blockNumber, Bytes.wrap("123"), notification.block(), BlockSource.BACKFILL));
+                                        blockNumber, Bytes.wrap("123"), event.block(), BlockSource.BACKFILL));
                         if (blockNumber == 0) {
                             // Confirm block 0 only after a delay, so a successor dispatched in the same
                             // chunk would be observed before the confirmation rather than after it.
@@ -2129,17 +2127,14 @@ class BackfillPluginTest extends PluginTestBase<BackfillPlugin, ExecutorService,
     }
 
     private void registerDefaultTestBackfillHandler() {
-        this.blockMessaging.registerUnvalidatedBlockHandler(
-                new BlockNotificationHandler() {
+        this.blockMessaging.registerUnverifiedBlockHandler(
+                new UnverifiedBlockHandler() {
                     @Override
-                    public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
+                    public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
                         blockNodeContext
                                 .blockMessaging()
                                 .sendVerifiedBlock(new VerifiedBlockEvent(
-                                        notification.blockNumber(),
-                                        Bytes.wrap("123"),
-                                        notification.block(),
-                                        BlockSource.BACKFILL));
+                                        event.blockNumber(), Bytes.wrap("123"), event.block(), BlockSource.BACKFILL));
                     }
                 },
                 false,

@@ -29,10 +29,10 @@ import org.hiero.block.internal.BlockUnparsed;
 import org.hiero.block.node.app.fixtures.plugintest.PluginTestBase;
 import org.hiero.block.node.app.fixtures.plugintest.SimpleInMemoryHistoricalBlockFacility;
 import org.hiero.block.node.base.CompressionType;
-import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
-import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockHandler;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -128,7 +128,7 @@ class CloudStorageDownloadIntegrationTest
         config.put("cloud.storage.download.downloadWindow", "4");
         config.put("cloud.storage.download.pollIntervalMs", "3600000");
         start(new CloudStorageDownloadPlugin(), new SimpleInMemoryHistoricalBlockFacility(), config);
-        blockMessaging.registerUnvalidatedBlockHandler(persistence, false, "persistence");
+        blockMessaging.registerUnverifiedBlockHandler(persistence, false, "persistence");
         updateTssData(roster());
         if (lastStored >= 0) {
             replaceStoredBlocks(List.of(
@@ -262,16 +262,16 @@ class CloudStorageDownloadIntegrationTest
 
     /// Stands in for verification and persistence: records each submitted block and the node
     /// whose copy it is, and reports it persisted.
-    private final class Persistence implements BlockNotificationHandler {
+    private final class Persistence implements UnverifiedBlockHandler {
         private final List<Long> submitted = new CopyOnWriteArrayList<>();
         private final List<Long> sourceNodes = new CopyOnWriteArrayList<>();
 
         @Override
-        public void handleUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
-            submitted.add(notification.blockNumber());
+        public void handleUnverifiedBlock(final UnverifiedBlockEvent event) {
+            submitted.add(event.blockNumber());
             try {
                 final BlockHeader header = BlockHeader.PROTOBUF.parse(
-                        notification.block().blockItems().getFirst().blockHeaderOrThrow());
+                        event.block().blockItems().getFirst().blockHeaderOrThrow());
                 final long nodeId = header.softwareVersionOrThrow().major();
                 if (!sourceNodes.contains(nodeId)) {
                     sourceNodes.add(nodeId);
@@ -280,7 +280,7 @@ class CloudStorageDownloadIntegrationTest
                 throw new IllegalStateException(e);
             }
             blockMessaging.sendBlockPersisted(
-                    new PersistedNotification(notification.blockNumber(), true, 0, BlockSource.CLOUD_STORAGE));
+                    new PersistedNotification(event.blockNumber(), true, 0, BlockSource.CLOUD_STORAGE));
         }
     }
 }
