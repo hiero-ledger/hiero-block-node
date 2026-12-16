@@ -15,11 +15,6 @@ import com.hedera.pbj.runtime.grpc.GrpcStatus;
 import com.hedera.pbj.runtime.grpc.Pipeline;
 import com.hedera.pbj.runtime.grpc.ServiceInterface;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
-import java.net.SocketAddress;
-import java.net.UnknownHostException;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -42,8 +37,7 @@ import org.hiero.block.node.app.fixtures.blocks.TestBlockBuilder;
 import org.hiero.block.node.app.fixtures.logging.TestLogHandler;
 import org.hiero.block.node.app.fixtures.plugintest.GrpcPluginTestBase;
 import org.hiero.block.node.app.fixtures.plugintest.SimpleInMemoryHistoricalBlockFacility;
-import org.hiero.block.node.spi.throttle.PerClientThrottleSettings;
-import org.hiero.block.node.spi.throttle.RemoteAddressKeyExtractor;
+import org.hiero.block.node.spi.throttle.ConcurrencyLimit;
 import org.hiero.block.node.spi.throttle.ThrottleMetrics;
 import org.hiero.block.node.spi.throttle.ThrottledServiceInterface;
 import org.hiero.metrics.core.MetricRegistry;
@@ -433,72 +427,42 @@ public class ServerStatusServicePluginTest
     }
 
     @Test
-    @DisplayName("ThrottleSpec reports each method's own per-client settings and global ceiling")
-    void perClientSettingsAndGlobalCeilingsReflectConfigPerMethod() {
+    @DisplayName("ThrottleSpec reports each method's own node-wide ceiling and the shared unary hold limit")
+    void concurrencyLimitsReflectConfigPerMethod() {
         final ServerStatusServicePlugin localPlugin = new ServerStatusServicePlugin();
         start(
                 localPlugin,
                 localPlugin.methods().getFirst(),
                 new SimpleInMemoryHistoricalBlockFacility(),
-                Map.ofEntries(
-                        Map.entry("throttle.serverStatus.ratePerSecond", "42"),
-                        Map.entry("throttle.serverStatus.burstTolerance", "7"),
-                        Map.entry("throttle.serverStatus.maxConcurrentPerClient", "3"),
-                        Map.entry("throttle.serverStatus.maxPermitHoldSeconds", "11"),
-                        Map.entry("throttle.serverStatusDetail.ratePerSecond", "20"),
-                        Map.entry("throttle.serverStatusDetail.maxPermitHoldSeconds", "61"),
-                        Map.entry("throttle.getAddressBook.ratePerSecond", "4"),
-                        Map.entry("throttle.getAddressBook.maxConcurrentPerClient", "2"),
-                        Map.entry("throttle.getTssData.burstTolerance", "6"),
-                        Map.entry("throttle.getTssData.maxPermitHoldSeconds", "30"),
-                        Map.entry("throttle.global.serverStatusMaxConcurrent", "99"),
-                        Map.entry("throttle.global.serverStatusDetailMaxConcurrent", "55"),
-                        Map.entry("throttle.global.getAddressBookMaxConcurrent", "77"),
-                        Map.entry("throttle.global.getTssDataMaxConcurrent", "88")));
+                Map.of(
+                        "throttle.global.serverStatusMaxConcurrent", "99",
+                        "throttle.global.serverStatusDetailMaxConcurrent", "55",
+                        "throttle.global.getAddressBookMaxConcurrent", "77",
+                        "throttle.global.getTssDataMaxConcurrent", "88",
+                        "throttle.global.unaryMaxPermitHoldSeconds", "11"));
 
         assertEquals(
                 Map.of(
-                        "serverStatus", new PerClientThrottleSettings(42, 7, 3, 11),
-                        "serverStatusDetail", new PerClientThrottleSettings(20, 20, 5, 61),
-                        "getAddressBook", new PerClientThrottleSettings(4, 10, 2, 60),
-                        "getTssData", new PerClientThrottleSettings(10, 6, 3, 30)),
-                localPlugin.perClientSettings(),
-                "each method gets its own settings; unset keys fall back to that method's defaults");
-        assertEquals(
-                Map.of("serverStatus", 99, "serverStatusDetail", 55, "getAddressBook", 77, "getTssData", 88),
-                localPlugin.globalConcurrencyCeilings());
+                        "serverStatus", new ConcurrencyLimit(99, 11),
+                        "serverStatusDetail", new ConcurrencyLimit(55, 11),
+                        "getAddressBook", new ConcurrencyLimit(77, 11),
+                        "getTssData", new ConcurrencyLimit(88, 11)),
+                localPlugin.concurrencyLimits());
     }
 
     @Test
-    @DisplayName("Default throttle settings give serverStatus a 10 s and serverStatusDetail a 60 s permit hold limit")
-    void defaultPermitHoldLimitsDifferPerMethod() {
+    @DisplayName("Default throttle settings give each method its default ceiling and a 60 s permit hold limit")
+    void defaultConcurrencyLimits() {
         final ServerStatusServicePlugin localPlugin = new ServerStatusServicePlugin();
         start(localPlugin, localPlugin.methods().getFirst(), new SimpleInMemoryHistoricalBlockFacility(), Map.of());
 
-        assertEquals(10, localPlugin.perClientSettings().get("serverStatus").maxPermitHoldSeconds());
         assertEquals(
-                60, localPlugin.perClientSettings().get("serverStatusDetail").maxPermitHoldSeconds());
-        assertEquals(
-                Map.of("serverStatus", 1000, "serverStatusDetail", 1000, "getAddressBook", 100, "getTssData", 500),
-                localPlugin.globalConcurrencyCeilings());
-    }
-
-    @Test
-    @DisplayName("The roster calls default to lower per-client limits than serverStatusDetail")
-    void rosterCallsDefaultToLowerLimitsThanDetail() {
-        final ServerStatusServicePlugin localPlugin = new ServerStatusServicePlugin();
-        start(localPlugin, localPlugin.methods().getFirst(), new SimpleInMemoryHistoricalBlockFacility(), Map.of());
-
-        final PerClientThrottleSettings detail = localPlugin.perClientSettings().get("serverStatusDetail");
-        for (final String method : new String[] {"getAddressBook", "getTssData"}) {
-            final PerClientThrottleSettings roster =
-                    localPlugin.perClientSettings().get(method);
-            assertEquals(new PerClientThrottleSettings(10, 10, 3, 60), roster, method + " defaults");
-            assertTrue(roster.ratePerSecond() < detail.ratePerSecond(), method + " rate is below the detail rate");
-            assertTrue(
-                    roster.maxConcurrentPerClient() < detail.maxConcurrentPerClient(),
-                    method + " concurrency is below the detail concurrency");
-        }
+                Map.of(
+                        "serverStatus", new ConcurrencyLimit(1000, 60),
+                        "serverStatusDetail", new ConcurrencyLimit(1000, 60),
+                        "getAddressBook", new ConcurrencyLimit(100, 60),
+                        "getTssData", new ConcurrencyLimit(500, 60)),
+                localPlugin.concurrencyLimits());
     }
 
     @Nested
@@ -508,19 +472,14 @@ public class ServerStatusServicePluginTest
         private static final String[] ROSTER_METHODS = {"getAddressBook", "getTssData"};
 
         /// Starts a plugin with the given settings and wraps it in the same throttle decorator the server registers it
-        /// with, so the rejection comes from the real per-client and node-wide limits of the plugin.
+        /// with, so the rejection comes from the real node-wide limits of the plugin.
         private ThrottledServiceInterface throttled(final Map<String, String> settings) {
             final ServerStatusServicePlugin localPlugin = new ServerStatusServicePlugin();
             start(localPlugin, localPlugin.methods().getFirst(), new SimpleInMemoryHistoricalBlockFacility(), settings);
-            final MetricRegistry registry = MetricRegistry.builder().build();
             return new ThrottledServiceInterface(
                     localPlugin,
-                    localPlugin.perClientSettings(),
-                    localPlugin.defaultPerClientSettings(),
-                    localPlugin.globalConcurrencyCeilings(),
-                    new RemoteAddressKeyExtractor(registry),
-                    new ThrottleMetrics(registry),
-                    Duration.ofDays(1));
+                    localPlugin.concurrencyLimits(),
+                    new ThrottleMetrics(MetricRegistry.builder().build()));
         }
 
         private ServiceInterface.Method method(final ThrottledServiceInterface service, final String name) {
@@ -531,45 +490,8 @@ public class ServerStatusServicePluginTest
         }
 
         @Test
-        @DisplayName("A second concurrent call from the same client is rejected with RESOURCE_EXHAUSTED")
-        void perClientConcurrencyLimitRejectsSecondCall() {
-            for (final String name : ROSTER_METHODS) {
-                final ThrottledServiceInterface service =
-                        throttled(Map.of("throttle." + name + ".maxConcurrentPerClient", "1"));
-                final ServiceInterface.Method method = method(service, name);
-                final CapturingPipeline first = new CapturingPipeline();
-                final CapturingPipeline second = new CapturingPipeline();
-
-                // The first call keeps its permit because it is never completed.
-                service.open(method, optionsFor("10.0.0.1"), first);
-                service.open(method, optionsFor("10.0.0.1"), second);
-
-                assertTrue(first.errors.isEmpty(), name + ": the first call is admitted");
-                assertEquals(1, second.errors.size(), name + ": the second call is rejected");
-                assertInstanceOf(GrpcException.class, second.errors.getFirst());
-                assertEquals(GrpcStatus.RESOURCE_EXHAUSTED, ((GrpcException) second.errors.getFirst()).status(), name);
-            }
-        }
-
-        @Test
-        @DisplayName("A call from another client is admitted while the first client holds its permit")
-        void anotherClientIsNotAffectedByTheClientLimit() {
-            for (final String name : ROSTER_METHODS) {
-                final ThrottledServiceInterface service =
-                        throttled(Map.of("throttle." + name + ".maxConcurrentPerClient", "1"));
-                final ServiceInterface.Method method = method(service, name);
-                final CapturingPipeline other = new CapturingPipeline();
-
-                service.open(method, optionsFor("10.0.0.1"), new CapturingPipeline());
-                service.open(method, optionsFor("10.0.0.2"), other);
-
-                assertTrue(other.errors.isEmpty(), name + ": a different client has its own allowance");
-            }
-        }
-
-        @Test
-        @DisplayName("The node-wide ceiling rejects a call from another client with RESOURCE_EXHAUSTED")
-        void nodeWideCeilingRejectsCallFromAnotherClient() {
+        @DisplayName("The node-wide ceiling rejects a second concurrent call with RESOURCE_EXHAUSTED")
+        void nodeWideCeilingRejectsSecondCall() {
             for (final String name : ROSTER_METHODS) {
                 final ThrottledServiceInterface service =
                         throttled(Map.of("throttle.global." + name + "MaxConcurrent", "1"));
@@ -577,27 +499,29 @@ public class ServerStatusServicePluginTest
                 final CapturingPipeline first = new CapturingPipeline();
                 final CapturingPipeline second = new CapturingPipeline();
 
-                service.open(method, optionsFor("10.0.0.1"), first);
-                service.open(method, optionsFor("10.0.0.2"), second);
+                // The first call keeps its permit because it is never completed.
+                service.open(method, OPTIONS, first);
+                service.open(method, OPTIONS, second);
 
                 assertTrue(first.errors.isEmpty(), name + ": the first call is admitted");
                 assertEquals(1, second.errors.size(), name + ": the node-wide ceiling rejects the second call");
+                assertInstanceOf(GrpcException.class, second.errors.getFirst());
                 assertEquals(GrpcStatus.RESOURCE_EXHAUSTED, ((GrpcException) second.errors.getFirst()).status(), name);
             }
         }
 
         @Test
-        @DisplayName("The limits of one roster call do not affect the other")
-        void limitsAreIndependentPerMethod() {
+        @DisplayName("The ceiling of one roster call does not affect the other")
+        void ceilingsAreIndependentPerMethod() {
             final ThrottledServiceInterface service = throttled(Map.of(
-                    "throttle.getAddressBook.maxConcurrentPerClient", "1",
-                    "throttle.getTssData.maxConcurrentPerClient", "1"));
+                    "throttle.global.getAddressBookMaxConcurrent", "1",
+                    "throttle.global.getTssDataMaxConcurrent", "1"));
             final CapturingPipeline tss = new CapturingPipeline();
 
-            service.open(method(service, "getAddressBook"), optionsFor("10.0.0.1"), new CapturingPipeline());
-            service.open(method(service, "getTssData"), optionsFor("10.0.0.1"), tss);
+            service.open(method(service, "getAddressBook"), OPTIONS, new CapturingPipeline());
+            service.open(method(service, "getTssData"), OPTIONS, tss);
 
-            assertTrue(tss.errors.isEmpty(), "getTssData has its own allowance for the same client");
+            assertTrue(tss.errors.isEmpty(), "getTssData has its own ceiling");
         }
     }
 
@@ -620,30 +544,18 @@ public class ServerStatusServicePluginTest
         public void onComplete() {}
     }
 
-    private static ServiceInterface.RequestOptions optionsFor(final String ipAddress) {
-        final InetSocketAddress address;
-        try {
-            address = new InetSocketAddress(InetAddress.getByName(ipAddress), 40840);
-        } catch (final UnknownHostException e) {
-            throw new IllegalStateException(e);
+    /// The throttle decorator ignores request options; any value satisfies `open()`'s signature.
+    private static final ServiceInterface.RequestOptions OPTIONS = new ServiceInterface.RequestOptions() {
+        @Override
+        public Optional<String> authority() {
+            return Optional.empty();
         }
-        return new ServiceInterface.RequestOptions() {
-            @Override
-            public Optional<String> authority() {
-                return Optional.empty();
-            }
 
-            @Override
-            public String contentType() {
-                return ServiceInterface.RequestOptions.APPLICATION_GRPC_PROTO;
-            }
-
-            @Override
-            public SocketAddress remoteAddress() {
-                return address;
-            }
-        };
-    }
+        @Override
+        public String contentType() {
+            return ServiceInterface.RequestOptions.APPLICATION_GRPC_PROTO;
+        }
+    };
 
     /**
      * Helper method to send a specified number of test blocks to the block messaging system.

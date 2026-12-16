@@ -11,8 +11,6 @@ import com.hedera.pbj.runtime.grpc.GrpcStatus;
 import com.hedera.pbj.runtime.grpc.Pipeline;
 import com.hedera.pbj.runtime.grpc.ServiceInterface;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,7 +30,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-/// Verifies the admission decision order and that the concurrency permit is released via the
+/// Verifies node-wide admission per method and that the concurrency permit is released via the
 /// *outgoing* `responses` pipeline passed into [ServiceInterface#open], not the pipeline `open()`
 /// returns. The fake delegate's returned pipeline is never wired to anything, mimicking a real
 /// server-streaming call, to prove the decorator doesn't depend on it.
@@ -57,24 +55,24 @@ class ThrottledServiceInterfaceTest {
     @Test
     @DisplayName("An admitted call is passed through to the delegate")
     void admittedCallReachesDelegate() {
-        final ThrottledServiceInterface throttled = throttledWith(100, 10, 5, 5);
+        final ThrottledServiceInterface throttled = throttledWith(5);
         final CapturingPipeline replies = new CapturingPipeline();
 
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), replies);
+        throttled.open(ONLY_METHOD, OPTIONS, replies);
 
         assertEquals(1, recordingService.openCalls);
         assertTrue(replies.errors.isEmpty());
     }
 
     @Test
-    @DisplayName("The per-client concurrency ceiling rejects a second concurrent call from the same client")
-    void perClientConcurrencyCeilingRejectsSecondCall() {
-        final ThrottledServiceInterface throttled = throttledWith(100, 10, 1, 5);
+    @DisplayName("A call over the node-wide ceiling is answered RESOURCE_EXHAUSTED and never reaches the delegate")
+    void callOverCeilingIsRejectedWithResourceExhausted() {
+        final ThrottledServiceInterface throttled = throttledWith(1);
         final CapturingPipeline firstCallReplies = new CapturingPipeline();
         final CapturingPipeline secondCallReplies = new CapturingPipeline();
 
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), firstCallReplies); // holds the one permit
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), secondCallReplies); // should be rejected
+        throttled.open(ONLY_METHOD, OPTIONS, firstCallReplies); // holds the one permit
+        throttled.open(ONLY_METHOD, OPTIONS, secondCallReplies); // should be rejected
 
         assertEquals(1, recordingService.openCalls, "the rejected call must never reach the delegate");
         assertTrue(firstCallReplies.errors.isEmpty());
@@ -84,83 +82,56 @@ class ThrottledServiceInterfaceTest {
     }
 
     @Test
-    @DisplayName("A different client is not affected by another client's concurrency ceiling")
-    void differentClientsHaveIndependentCeilings() {
-        final ThrottledServiceInterface throttled = throttledWith(100, 10, 1, 5);
-        final CapturingPipeline clientAReplies = new CapturingPipeline();
-        final CapturingPipeline clientBReplies = new CapturingPipeline();
-
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), clientAReplies);
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.2"), clientBReplies);
-
-        assertEquals(2, recordingService.openCalls);
-        assertTrue(clientAReplies.errors.isEmpty());
-        assertTrue(clientBReplies.errors.isEmpty());
-    }
-
-    @Test
     @DisplayName("Completing the outgoing responses pipeline releases the permit; completing the delegate's "
             + "unrelated returned pipeline does not")
     void permitReleaseAttachesToOutgoingPipelineNotTheReturnValue() {
-        final ThrottledServiceInterface throttled = throttledWith(100, 10, 1, 5);
+        final ThrottledServiceInterface throttled = throttledWith(1);
         final CapturingPipeline firstCallReplies = new CapturingPipeline();
 
-        final Pipeline<? super Bytes> returnedFromOpen =
-                throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), firstCallReplies);
+        final Pipeline<? super Bytes> returnedFromOpen = throttled.open(ONLY_METHOD, OPTIONS, firstCallReplies);
 
         // Simulates a server-streaming call where the returned pipeline completes while the call is
         // still in flight (e.g. the client half-closing). Must NOT release the permit.
         returnedFromOpen.onComplete();
         final CapturingPipeline stillBlockedReplies = new CapturingPipeline();
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), stillBlockedReplies);
+        throttled.open(ONLY_METHOD, OPTIONS, stillBlockedReplies);
         assertEquals(
                 1, stillBlockedReplies.errors.size(), "the returned pipeline completing must not release the permit");
 
         // The outgoing responses pipeline is the correct completion signal and must release the permit.
         recordingService.capturedReplies.onComplete();
         final CapturingPipeline nowAdmittedReplies = new CapturingPipeline();
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), nowAdmittedReplies);
+        throttled.open(ONLY_METHOD, OPTIONS, nowAdmittedReplies);
         assertTrue(nowAdmittedReplies.errors.isEmpty(), "completing the outgoing pipeline must release the permit");
         assertEquals(2, recordingService.openCalls, "only the two admitted calls should reach the delegate");
     }
 
     @Test
-    @DisplayName("An error on the outgoing responses pipeline also releases the permit exactly once")
+    @DisplayName("An error on the outgoing responses pipeline releases the permit exactly once")
     void errorOnOutgoingPipelineReleasesPermitOnce() {
-        final ThrottledServiceInterface throttled = throttledWith(100, 10, 1, 5);
-        final CapturingPipeline firstCallReplies = new CapturingPipeline();
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), firstCallReplies);
+        final ThrottledServiceInterface throttled = throttledWith(2);
+        throttled.open(ONLY_METHOD, OPTIONS, new CapturingPipeline());
+        final Pipeline<? super Bytes> firstCallReplies = recordingService.capturedReplies;
+        throttled.open(ONLY_METHOD, OPTIONS, new CapturingPipeline()); // both permits now held
 
-        // A duplicate completion signal follows to prove the release is idempotent.
-        recordingService.capturedReplies.onError(new RuntimeException("simulated cancellation"));
-        recordingService.capturedReplies.onComplete(); // must be a no-op the second time
+        // A duplicate completion signal follows to prove the release is idempotent: releasing twice
+        // would free the second call's permit too and admit two more calls instead of one.
+        firstCallReplies.onError(new RuntimeException("simulated cancellation"));
+        firstCallReplies.onComplete();
 
-        final CapturingPipeline secondCallReplies = new CapturingPipeline();
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), secondCallReplies);
-        assertTrue(secondCallReplies.errors.isEmpty(), "the permit must be released after the error");
+        final CapturingPipeline admittedReplies = new CapturingPipeline();
+        throttled.open(ONLY_METHOD, OPTIONS, admittedReplies);
+        final CapturingPipeline rejectedReplies = new CapturingPipeline();
+        throttled.open(ONLY_METHOD, OPTIONS, rejectedReplies);
+        assertTrue(admittedReplies.errors.isEmpty(), "the permit must be released after the error");
+        assertEquals(1, rejectedReplies.errors.size(), "the duplicate signal must not release a second permit");
     }
 
     @Test
-    @DisplayName("The node-wide concurrency ceiling rejects calls once reached, regardless of client")
-    void globalConcurrencyCeilingRejectsAcrossClients() {
-        final ThrottledServiceInterface throttled = throttledWith(100, 10, 5, 1);
-        final CapturingPipeline clientAReplies = new CapturingPipeline();
-        final CapturingPipeline clientBReplies = new CapturingPipeline();
-
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), clientAReplies); // consumes the one global permit
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.2"), clientBReplies); // different client, still rejected
-
-        assertTrue(clientAReplies.errors.isEmpty());
-        assertEquals(1, clientBReplies.errors.size());
-    }
-
-    @Test
-    @DisplayName("Concurrent admissions never collectively overshoot the global concurrency ceiling")
-    void concurrentAdmissionsNeverExceedGlobalCeiling() throws InterruptedException, BrokenBarrierException {
-        // Regression test for a non-atomic check-then-increment race on the global ceiling. Rate and
-        // per-client limits are set far above callerCount so only the global ceiling can reject, and
-        // every caller is a distinct client making one call, so GCRA never fires either. Repeated
-        // over several rounds, each with its own fresh gate; a CyclicBarrier releases every worker
+    @DisplayName("Concurrent admissions never collectively overshoot the node-wide ceiling")
+    void concurrentAdmissionsNeverExceedCeiling() throws InterruptedException, BrokenBarrierException {
+        // Regression test for a non-atomic check-then-increment race on the ceiling. Repeated over
+        // several rounds, each with its own fresh gate; a CyclicBarrier releases every worker
         // simultaneously right before its one racy call to maximize real contention.
         final int ceiling = 5;
         final int callerCount = 200;
@@ -173,25 +144,19 @@ class ThrottledServiceInterfaceTest {
                     .build();
             final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
                     recordingService,
-                    Map.of(ONLY_METHOD.name(), new PerClientThrottleSettings(1_000_000, 1_000_000, callerCount)),
-                    Optional.empty(),
-                    Map.of(ONLY_METHOD.name(), ceiling),
-                    new RemoteAddressKeyExtractor(roundMetricRegistry),
-                    new ThrottleMetrics(roundMetricRegistry),
-                    Duration.ofDays(1));
+                    Map.of(ONLY_METHOD.name(), new ConcurrencyLimit(ceiling, 0)),
+                    new ThrottleMetrics(roundMetricRegistry));
             final CyclicBarrier barrier = new CyclicBarrier(callerCount);
             final CountDownLatch doneLatch = new CountDownLatch(callerCount);
             final AtomicInteger admittedCount = new AtomicInteger();
             final ExecutorService executor = Executors.newFixedThreadPool(callerCount);
             try {
                 for (int i = 0; i < callerCount; i++) {
-                    final String clientIp = "10.0." + (i / 256) + "." + (i % 256);
                     executor.submit(() -> {
                         final CapturingPipeline replies = new CapturingPipeline();
-                        final ServiceInterface.RequestOptions options = optionsFor(clientIp);
                         try {
                             barrier.await(10, TimeUnit.SECONDS);
-                            throttled.open(ONLY_METHOD, options, replies);
+                            throttled.open(ONLY_METHOD, OPTIONS, replies);
                             if (replies.errors.isEmpty()) {
                                 admittedCount.incrementAndGet();
                             }
@@ -221,110 +186,35 @@ class ThrottledServiceInterfaceTest {
     }
 
     @Test
-    @DisplayName("A client calling faster than its rate limit is rejected without reaching the delegate")
-    void rateLimitRejectsFastCalls() {
-        // Rate of 1/s with no burst tolerance and a generous concurrency ceiling isolates the rate check.
-        final ThrottledServiceInterface throttled = throttledWith(1, 0, 100, 100);
-        final CapturingPipeline firstCallReplies = new CapturingPipeline();
-        final CapturingPipeline secondCallReplies = new CapturingPipeline();
+    @DisplayName("A delegate open() that throws releases the permit and rethrows the delegate's exception")
+    void throwingDelegateOpenReleasesPermit() {
+        // A ceiling of 1, so a leaked permit would reject the follow-up call.
+        final ThrottledServiceInterface throttled = throttledWith(1);
+        final GrpcException failure = new GrpcException(GrpcStatus.INVALID_ARGUMENT, "simulated");
+        recordingService.failNextOpen = failure;
 
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), firstCallReplies);
-        recordingService.capturedReplies.onComplete(); // free up the concurrency slot immediately
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), secondCallReplies); // arrives well within 1s
+        final GrpcException thrown =
+                assertThrows(GrpcException.class, () -> throttled.open(ONLY_METHOD, OPTIONS, new CapturingPipeline()));
+        final CapturingPipeline nextCallReplies = new CapturingPipeline();
+        throttled.open(ONLY_METHOD, OPTIONS, nextCallReplies);
 
-        assertTrue(firstCallReplies.errors.isEmpty());
-        assertEquals(1, secondCallReplies.errors.size());
-    }
-
-    @Test
-    @DisplayName("A delegate open() that throws releases the permits on both the per-client and global-only paths")
-    void throwingDelegateOpenReleasesPermits() {
-        // ONLY_METHOD has per-client settings; OTHER_METHOD has only a node-wide ceiling. Every
-        // ceiling is 1, so a leaked permit would reject the follow-up call.
-        final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
-                recordingService,
-                Map.of(ONLY_METHOD.name(), new PerClientThrottleSettings(100, 10, 1)),
-                Optional.empty(),
-                Map.of(ONLY_METHOD.name(), 1, OTHER_METHOD.name(), 1),
-                new RemoteAddressKeyExtractor(metricRegistry),
-                throttleMetrics,
-                Duration.ofDays(1));
-
-        for (final ServiceInterface.Method method : List.of(ONLY_METHOD, OTHER_METHOD)) {
-            final GrpcException failure = new GrpcException(GrpcStatus.INVALID_ARGUMENT, "simulated");
-            recordingService.failNextOpen = failure;
-            final GrpcException thrown = assertThrows(
-                    GrpcException.class, () -> throttled.open(method, optionsFor("10.0.0.1"), new CapturingPipeline()));
-            assertEquals(failure, thrown, "the delegate's exception must be rethrown unchanged");
-
-            final CapturingPipeline nextCallReplies = new CapturingPipeline();
-            throttled.open(method, optionsFor("10.0.0.1"), nextCallReplies);
-            assertTrue(
-                    nextCallReplies.errors.isEmpty(),
-                    method.name() + ": the permit taken by the failed open() must have been released");
-        }
-    }
-
-    @Test
-    @DisplayName("sweepStaleClients evicts idle entries but never one with a call still in flight")
-    void sweepStaleClientsRespectsInFlightCalls() {
-        final ThrottledServiceInterface throttled = throttledWith(100, 10, 5, 5, Duration.ofMillis(10));
-
-        // Client A: opens and completes immediately, so it is idle with nothing in flight.
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), new CapturingPipeline());
-        recordingService.capturedReplies.onComplete();
-
-        // Client B: opens and is deliberately left in flight (never completed).
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.2"), new CapturingPipeline());
-
-        final long farFuture = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        final int evicted = throttled.sweepStaleClients(farFuture);
-
-        assertEquals(1, evicted, "only the idle client should be evicted; the in-flight client must be kept");
-    }
-
-    @Test
-    @DisplayName("A method with no configured settings falls back to the shared global ceiling only")
-    void unconfiguredMethodFallsBackToGlobalCeilingOnly() {
-        // OTHER_METHOD has no entry, so it must be ungated per-client and only subject to the global ceiling.
-        final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
-                recordingService,
-                Map.of(ONLY_METHOD.name(), new PerClientThrottleSettings(100, 10, 1)),
-                Optional.empty(),
-                Map.of(ONLY_METHOD.name(), 5, OTHER_METHOD.name(), 5),
-                new RemoteAddressKeyExtractor(metricRegistry),
-                throttleMetrics,
-                Duration.ofDays(1));
-
-        throttled.open(
-                ONLY_METHOD, optionsFor("10.0.0.1"), new CapturingPipeline()); // consumes the one per-client permit
-        final CapturingPipeline sameClientOtherMethod = new CapturingPipeline();
-        throttled.open(OTHER_METHOD, optionsFor("10.0.0.1"), sameClientOtherMethod);
-
-        assertTrue(
-                sameClientOtherMethod.errors.isEmpty(),
-                "an unconfigured method must not be gated by another method's per-client ceiling");
+        assertEquals(failure, thrown, "the delegate's exception must be rethrown unchanged");
+        assertTrue(nextCallReplies.errors.isEmpty(), "the permit taken by the failed open() must have been released");
     }
 
     @Test
     @DisplayName("Each method has its own node-wide ceiling, not one shared across the service")
-    void eachMethodHasItsOwnGlobalCeiling() {
+    void eachMethodHasItsOwnCeiling() {
         final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
                 recordingService,
-                Map.of(
-                        ONLY_METHOD.name(), new PerClientThrottleSettings(100, 10, 5),
-                        OTHER_METHOD.name(), new PerClientThrottleSettings(100, 10, 5)),
-                Optional.empty(),
-                Map.of(ONLY_METHOD.name(), 1, OTHER_METHOD.name(), 1),
-                new RemoteAddressKeyExtractor(metricRegistry),
-                throttleMetrics,
-                Duration.ofDays(1));
+                Map.of(ONLY_METHOD.name(), new ConcurrencyLimit(1, 0), OTHER_METHOD.name(), new ConcurrencyLimit(1, 0)),
+                throttleMetrics);
 
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), new CapturingPipeline()); // fills ONLY_METHOD's ceiling
+        throttled.open(ONLY_METHOD, OPTIONS, new CapturingPipeline()); // fills ONLY_METHOD's ceiling
         final CapturingPipeline otherMethodReplies = new CapturingPipeline();
-        throttled.open(OTHER_METHOD, optionsFor("10.0.0.2"), otherMethodReplies);
+        throttled.open(OTHER_METHOD, OPTIONS, otherMethodReplies);
         final CapturingPipeline sameMethodReplies = new CapturingPipeline();
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.3"), sameMethodReplies);
+        throttled.open(ONLY_METHOD, OPTIONS, sameMethodReplies);
 
         assertTrue(
                 otherMethodReplies.errors.isEmpty(),
@@ -333,175 +223,78 @@ class ThrottledServiceInterfaceTest {
     }
 
     @Test
-    @DisplayName("A per-client gate with no node-wide ceiling for its method fails fast at construction")
-    void perClientGateWithoutCeilingFailsFast() {
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> new ThrottledServiceInterface(
-                        recordingService,
-                        Map.of(ONLY_METHOD.name(), new PerClientThrottleSettings(100, 10, 1)),
-                        Optional.empty(),
-                        Map.of(),
-                        new RemoteAddressKeyExtractor(metricRegistry),
-                        throttleMetrics,
-                        Duration.ofDays(1)));
-    }
-
-    @Test
-    @DisplayName("A method with neither per-client settings nor a ceiling is not throttled")
-    void methodWithNoConfigurationIsPassedThrough() {
+    @DisplayName("A method with no limit is passed through unthrottled")
+    void methodWithNoLimitIsPassedThrough() {
         final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
-                recordingService,
-                Map.of(),
-                Optional.empty(),
-                Map.of(),
-                new RemoteAddressKeyExtractor(metricRegistry),
-                throttleMetrics,
-                Duration.ofDays(1));
+                recordingService, Map.of(ONLY_METHOD.name(), new ConcurrencyLimit(1, 0)), throttleMetrics);
+        throttled.open(OTHER_METHOD, OPTIONS, new CapturingPipeline());
         final CapturingPipeline replies = new CapturingPipeline();
 
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), replies);
+        throttled.open(OTHER_METHOD, OPTIONS, replies);
 
-        assertEquals(1, recordingService.openCalls);
+        assertEquals(2, recordingService.openCalls);
         assertTrue(replies.errors.isEmpty());
     }
 
     @Test
-    @DisplayName("Configured methods maintain independent per-client state for the same client")
-    void configuredMethodsHaveIndependentPerClientStateForSameClient() {
+    @DisplayName("Reaping across methods releases only the permits past their own method's hold limit")
+    void reapsOnlyExpiredPermitsAcrossMethods() {
         final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
-                recordingService,
-                Map.of(
-                        ONLY_METHOD.name(), new PerClientThrottleSettings(100, 10, 1),
-                        OTHER_METHOD.name(), new PerClientThrottleSettings(100, 10, 1)),
-                Optional.empty(),
-                Map.of(ONLY_METHOD.name(), 5, OTHER_METHOD.name(), 5), // generous, so only per-client is under test
-                new RemoteAddressKeyExtractor(metricRegistry),
-                throttleMetrics,
-                Duration.ofDays(1));
-
-        // If the two methods incorrectly shared one client-state table, ONLY_METHOD's permit would
-        // also exhaust OTHER_METHOD's for this same client.
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), new CapturingPipeline());
-        final CapturingPipeline otherMethodReplies = new CapturingPipeline();
-        throttled.open(OTHER_METHOD, optionsFor("10.0.0.1"), otherMethodReplies);
-
-        assertTrue(
-                otherMethodReplies.errors.isEmpty(),
-                "a sibling method's per-client state must be independent, even for the same client");
-    }
-
-    @Test
-    @DisplayName("defaultPerClientSettings gates an otherwise-unconfigured method instead of leaving it ungated")
-    void defaultPerClientSettingsGatesUnconfiguredMethod() {
-        final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
-                recordingService,
-                Map.of(),
-                Optional.of(new PerClientThrottleSettings(100, 10, 1)),
-                Map.of(ONLY_METHOD.name(), 5, OTHER_METHOD.name(), 5),
-                new RemoteAddressKeyExtractor(metricRegistry),
-                throttleMetrics,
-                Duration.ofDays(1));
-
-        throttled.open(
-                ONLY_METHOD, optionsFor("10.0.0.1"), new CapturingPipeline()); // consumes the default's one permit
-        final CapturingPipeline secondCallReplies = new CapturingPipeline();
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), secondCallReplies);
-
-        assertEquals(
-                1, secondCallReplies.errors.size(), "the default settings must gate this method's per-client calls");
-    }
-
-    @Test
-    @DisplayName("Reaping across methods releases only expired permits, and reports the smallest non-zero hold limit")
-    void reapsExpiredPermitsAndReportsSmallestHoldLimit() {
-        final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
-                recordingService,
-                Map.of(
-                        ONLY_METHOD.name(), new PerClientThrottleSettings(100, 10, 1, 60),
-                        OTHER_METHOD.name(), new PerClientThrottleSettings(100, 10, 1, 10)),
-                Optional.empty(),
-                Map.of(ONLY_METHOD.name(), 5, OTHER_METHOD.name(), 5),
-                new RemoteAddressKeyExtractor(metricRegistry),
-                throttleMetrics,
-                Duration.ofDays(1));
-        throttled.open(ONLY_METHOD, optionsFor("10.0.0.1"), new CapturingPipeline());
-        throttled.open(OTHER_METHOD, optionsFor("10.0.0.1"), new CapturingPipeline());
-
-        assertEquals(10, throttled.smallestPermitHoldSeconds());
-        final MetricRegistry otherRegistry = MetricRegistry.builder().build();
-        final long later = System.nanoTime() + Duration.ofSeconds(11).toNanos();
-
-        assertEquals(1, throttled.reapExpiredPermits(later), "only the method with the 10 s limit has expired");
-        assertEquals(
-                0,
-                new ThrottledServiceInterface(
-                                recordingService,
-                                Map.of(ONLY_METHOD.name(), new PerClientThrottleSettings(100, 10, 1)),
-                                Optional.empty(),
-                                Map.of(ONLY_METHOD.name(), 5),
-                                new RemoteAddressKeyExtractor(otherRegistry),
-                                new ThrottleMetrics(otherRegistry),
-                                Duration.ofDays(1))
-                        .smallestPermitHoldSeconds(),
-                "a service whose methods never reap reports 0");
-    }
-
-    private ThrottledServiceInterface throttledWith(
-            final int ratePerSecond,
-            final int burstTolerance,
-            final int maxConcurrentPerClient,
-            final int maxConcurrentGlobal) {
-        // A TTL far longer than any test run keeps eviction out of the way of tests not exercising it.
-        return throttledWith(
-                ratePerSecond, burstTolerance, maxConcurrentPerClient, maxConcurrentGlobal, Duration.ofDays(1));
-    }
-
-    private ThrottledServiceInterface throttledWith(
-            final int ratePerSecond,
-            final int burstTolerance,
-            final int maxConcurrentPerClient,
-            final int maxConcurrentGlobal,
-            final Duration clientStateTtl) {
-        return new ThrottledServiceInterface(
                 recordingService,
                 Map.of(
                         ONLY_METHOD.name(),
-                        new PerClientThrottleSettings(ratePerSecond, burstTolerance, maxConcurrentPerClient)),
-                Optional.empty(),
-                Map.of(ONLY_METHOD.name(), maxConcurrentGlobal),
-                new RemoteAddressKeyExtractor(metricRegistry),
-                throttleMetrics,
-                clientStateTtl);
+                        new ConcurrencyLimit(5, 60),
+                        OTHER_METHOD.name(),
+                        new ConcurrencyLimit(5, 10)),
+                throttleMetrics);
+        throttled.open(ONLY_METHOD, OPTIONS, new CapturingPipeline());
+        throttled.open(OTHER_METHOD, OPTIONS, new CapturingPipeline());
+        final long later = System.nanoTime() + Duration.ofSeconds(11).toNanos();
+
+        assertEquals(1, throttled.reapExpiredPermits(later), "only the method with the 10 s limit has expired");
     }
 
-    private static ServiceInterface.RequestOptions optionsFor(final String ipAddress) {
-        final InetSocketAddress address = new InetSocketAddress(loopbackLike(ipAddress), 40840);
-        return new ServiceInterface.RequestOptions() {
-            @Override
-            public Optional<String> authority() {
-                return Optional.empty();
-            }
+    @Test
+    @DisplayName("smallestPermitHoldSeconds reports the smallest non-zero hold limit across methods")
+    void reportsSmallestNonZeroHoldLimit() {
+        final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
+                recordingService,
+                Map.of(
+                        ONLY_METHOD.name(),
+                        new ConcurrencyLimit(5, 60),
+                        OTHER_METHOD.name(),
+                        new ConcurrencyLimit(5, 10)),
+                throttleMetrics);
 
-            @Override
-            public String contentType() {
-                return ServiceInterface.RequestOptions.APPLICATION_GRPC_PROTO;
-            }
-
-            @Override
-            public java.net.SocketAddress remoteAddress() {
-                return address;
-            }
-        };
+        assertEquals(10, throttled.smallestPermitHoldSeconds());
     }
 
-    private static InetAddress loopbackLike(final String ipAddress) {
-        try {
-            return InetAddress.getByName(ipAddress);
-        } catch (final java.net.UnknownHostException e) {
-            throw new IllegalStateException(e);
+    @Test
+    @DisplayName("smallestPermitHoldSeconds is 0 for a service whose methods never reap")
+    void reportsZeroHoldLimitWhenNoMethodReaps() {
+        final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
+                recordingService, Map.of(ONLY_METHOD.name(), new ConcurrencyLimit(5, 0)), throttleMetrics);
+
+        assertEquals(0, throttled.smallestPermitHoldSeconds());
+    }
+
+    private ThrottledServiceInterface throttledWith(final int maxConcurrent) {
+        return new ThrottledServiceInterface(
+                recordingService, Map.of(ONLY_METHOD.name(), new ConcurrencyLimit(maxConcurrent, 0)), throttleMetrics);
+    }
+
+    /// The decorator ignores request options; any value satisfies `open()`'s signature.
+    private static final ServiceInterface.RequestOptions OPTIONS = new ServiceInterface.RequestOptions() {
+        @Override
+        public Optional<String> authority() {
+            return Optional.empty();
         }
-    }
+
+        @Override
+        public String contentType() {
+            return ServiceInterface.RequestOptions.APPLICATION_GRPC_PROTO;
+        }
+    };
 
     /// A fake delegate that records every `open()` call and returns a fresh pipeline never wired to
     /// anything else, mirroring a real server-streaming call (see [ThrottledServiceInterface]).

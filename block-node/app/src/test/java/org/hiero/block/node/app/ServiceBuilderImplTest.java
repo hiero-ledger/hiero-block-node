@@ -30,13 +30,15 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import org.hiero.block.node.app.config.BlockReadBulkheadConfig;
-import org.hiero.block.node.app.config.GlobalThrottleConfig;
 import org.hiero.block.node.app.config.ServerConfig;
 import org.hiero.block.node.app.config.WebServerHttp2Config;
+import org.hiero.block.node.app.fixtures.logging.TestLogHandler;
 import org.hiero.block.node.spi.threading.ThreadPoolManager;
-import org.hiero.block.node.spi.throttle.PerClientThrottleSettings;
-import org.hiero.block.node.spi.throttle.StaleClientSweepable;
+import org.hiero.block.node.spi.throttle.ConcurrencyLimit;
+import org.hiero.block.node.spi.throttle.PermitReapable;
 import org.hiero.block.node.spi.throttle.ThrottleExempt;
 import org.hiero.block.node.spi.throttle.ThrottleSpec;
 import org.hiero.block.node.spi.throttle.ThrottledServiceInterface;
@@ -63,24 +65,17 @@ class ServiceBuilderImplTest {
         final Http2Config http2Config = Http2Config.builder().build();
         final SocketOptions socketOptions = SocketOptions.builder().build();
         ServerConfig testConfig = new ServerConfig(0, 0, 0, PUBLISHER_PORT, 0, 0, 0, 0, false, 0, 0);
-        final GlobalThrottleConfig globalThrottleConfig = new GlobalThrottleConfig(1000, 1000, 500, 500, 30, 5);
         final BlockReadBulkheadConfig blockReadBulkheadConfig = new BlockReadBulkheadConfig(50);
         final MetricRegistry metricRegistry = MetricRegistry.builder().build();
         final ThreadPoolManager threadPoolManager = mock(ThreadPoolManager.class);
-        // Mock executor; only throttled-registration tests trigger the lazy sweep start, and none assert on it.
+        // Mock executor; only registrations with a permit hold limit start the lazy reaper, and none assert on it.
         when(threadPoolManager.createVirtualThreadScheduledExecutor(
                         org.mockito.ArgumentMatchers.anyInt(),
                         org.mockito.ArgumentMatchers.any(),
                         org.mockito.ArgumentMatchers.any()))
                 .thenReturn(mock(java.util.concurrent.ScheduledExecutorService.class));
         serviceBuilder = new ServiceBuilderImpl(
-                testConfig,
-                http2Config,
-                socketOptions,
-                globalThrottleConfig,
-                blockReadBulkheadConfig,
-                metricRegistry,
-                threadPoolManager);
+                testConfig, http2Config, socketOptions, blockReadBulkheadConfig, metricRegistry, threadPoolManager);
     }
 
     @Test
@@ -99,8 +94,8 @@ class ServiceBuilderImplTest {
     @Test
     @DisplayName("registerGrpcService wraps a ThrottleSpec service using its own reported settings")
     void registerGrpcService_throttleSpec_wrapsService() {
-        final ServiceInterface testService = new TestThrottledService(
-                "TestService", Map.of("method", new PerClientThrottleSettings(10, 5, 3)), Map.of("method", 100));
+        final ServiceInterface testService =
+                new TestThrottledService("TestService", Map.of("method", new ConcurrencyLimit(100, 0)));
         final PbjRouting.Builder spyBuilder = injectGrpcBuilderSpy(CONSUMER_PORT);
 
         serviceBuilder.registerGrpcService(CONSUMER_PORT, testService);
@@ -120,6 +115,22 @@ class ServiceBuilderImplTest {
         serviceBuilder.registerGrpcService(CONSUMER_PORT, testService);
 
         verify(spyBuilder).service(eq(testService));
+    }
+
+    @Test
+    @DisplayName("registerGrpcService warns about a service that is neither throttled nor exempt")
+    void registerGrpcService_unthrottledService_logsWarning() {
+        final TestLogHandler logHandler = logRegistration(mock(ServiceInterface.class));
+
+        assertEquals(1, logHandler.countContaining(Level.WARNING, "NOT throttled"));
+    }
+
+    @Test
+    @DisplayName("registerGrpcService logs a ThrottleSpec service that configures no limit as not throttled")
+    void registerGrpcService_throttleSpecWithoutLimits_logsThrottlingOff() {
+        final TestLogHandler logHandler = logRegistration(new TestThrottledService("OffService", Map.of()));
+
+        assertEquals(1, logHandler.countContaining(Level.INFO, "its throttling is turned off by configuration"));
     }
 
     @Test
@@ -145,17 +156,13 @@ class ServiceBuilderImplTest {
                 new ServerConfig(0, 0, 0, PUBLISHER_PORT, 0, 0, 0, 0, false, 0, 0),
                 Http2Config.builder().build(),
                 SocketOptions.builder().build(),
-                new GlobalThrottleConfig(1000, 1000, 500, 500, 30, 5),
                 new BlockReadBulkheadConfig(50),
                 MetricRegistry.builder().build(),
                 threadPoolManager);
 
         builder.registerGrpcService(
                 CONSUMER_PORT,
-                new TestThrottledService(
-                        "TenSecondService",
-                        Map.of("method", new PerClientThrottleSettings(10, 5, 3, 10)),
-                        Map.of("method", 100)));
+                new TestThrottledService("TenSecondService", Map.of("method", new ConcurrencyLimit(100, 10))));
         verify(executor)
                 .scheduleAtFixedRate(
                         org.mockito.ArgumentMatchers.any(),
@@ -166,20 +173,14 @@ class ServiceBuilderImplTest {
         // A non-reaping service must not touch the reaper schedule.
         builder.registerGrpcService(
                 CONSUMER_PORT,
-                new TestThrottledService(
-                        "NeverReapsService",
-                        Map.of("method", new PerClientThrottleSettings(10, 5, 3)),
-                        Map.of("method", 100)));
+                new TestThrottledService("NeverReapsService", Map.of("method", new ConcurrencyLimit(100, 0))));
         org.mockito.Mockito.verify(firstReaper, org.mockito.Mockito.never())
                 .cancel(org.mockito.ArgumentMatchers.anyBoolean());
 
         // A service with a smaller hold limit tightens the period: the old schedule is cancelled.
         builder.registerGrpcService(
                 CONSUMER_PORT,
-                new TestThrottledService(
-                        "TwoSecondService",
-                        Map.of("method", new PerClientThrottleSettings(10, 5, 3, 2)),
-                        Map.of("method", 100)));
+                new TestThrottledService("TwoSecondService", Map.of("method", new ConcurrencyLimit(100, 2))));
         verify(firstReaper).cancel(false);
         verify(executor)
                 .scheduleAtFixedRate(
@@ -193,30 +194,39 @@ class ServiceBuilderImplTest {
     @DisplayName("A periodic pass skips a throwing service, still visits the rest, and keeps working on the next run")
     void runOnEachServiceSurvivesAThrowingService() {
         final java.util.concurrent.atomic.AtomicInteger healthyVisits = new java.util.concurrent.atomic.AtomicInteger();
-        final StaleClientSweepable failing = new FixedSweepable(() -> {
-            throw new IllegalStateException("simulated sweep failure");
+        final PermitReapable failing = new FixedReapable(() -> {
+            throw new IllegalStateException("simulated reaper failure");
         });
-        final StaleClientSweepable healthy = new FixedSweepable(() -> {
+        final PermitReapable healthy = new FixedReapable(() -> {
             healthyVisits.incrementAndGet();
             return 3;
         });
-        final List<StaleClientSweepable> services = List.of(failing, healthy, healthy);
+        final List<PermitReapable> services = List.of(failing, healthy, healthy);
 
         // Two runs stand in for two scheduler ticks: neither may throw, and both must reach every healthy service.
         for (int run = 1; run <= 2; run++) {
             assertEquals(
-                    6, ServiceBuilderImpl.runOnEachService(services, service -> service.sweepStaleClients(0L), "Test"));
+                    6,
+                    ServiceBuilderImpl.runOnEachService(services, service -> service.reapExpiredPermits(0L), "Test"));
         }
         assertEquals(4, healthyVisits.get());
     }
 
-    /// A [StaleClientSweepable] whose every pass returns, or throws from, the same supplier.
-    private record FixedSweepable(java.util.function.IntSupplier result) implements StaleClientSweepable {
-        @Override
-        public int sweepStaleClients(final long nowNanos) {
-            return result.getAsInt();
+    /// Registers `service` and returns what [ServiceBuilderImpl] logged while doing it.
+    private TestLogHandler logRegistration(final ServiceInterface service) {
+        final TestLogHandler logHandler = new TestLogHandler();
+        final Logger logger = Logger.getLogger(ServiceBuilderImpl.class.getName());
+        logger.addHandler(logHandler);
+        try {
+            serviceBuilder.registerGrpcService(CONSUMER_PORT, service);
+        } finally {
+            logger.removeHandler(logHandler);
         }
+        return logHandler;
+    }
 
+    /// A [PermitReapable] whose every pass returns, or throws from, the same supplier.
+    private record FixedReapable(java.util.function.IntSupplier result) implements PermitReapable {
         @Override
         public int reapExpiredPermits(final long nowNanos) {
             return result.getAsInt();
@@ -234,16 +244,11 @@ class ServiceBuilderImplTest {
     /// implement `ThrottleSpec` across that module boundary.
     private static final class TestThrottledService implements ServiceInterface, ThrottleSpec {
         private final String serviceName;
-        private final Map<String, PerClientThrottleSettings> perClientSettings;
-        private final Map<String, Integer> globalConcurrencyCeilings;
+        private final Map<String, ConcurrencyLimit> concurrencyLimits;
 
-        TestThrottledService(
-                final String serviceName,
-                final Map<String, PerClientThrottleSettings> perClientSettings,
-                final Map<String, Integer> globalConcurrencyCeilings) {
+        TestThrottledService(final String serviceName, final Map<String, ConcurrencyLimit> concurrencyLimits) {
             this.serviceName = serviceName;
-            this.perClientSettings = perClientSettings;
-            this.globalConcurrencyCeilings = globalConcurrencyCeilings;
+            this.concurrencyLimits = concurrencyLimits;
         }
 
         @Override
@@ -270,13 +275,8 @@ class ServiceBuilderImplTest {
         }
 
         @Override
-        public Map<String, PerClientThrottleSettings> perClientSettings() {
-            return perClientSettings;
-        }
-
-        @Override
-        public Map<String, Integer> globalConcurrencyCeilings() {
-            return globalConcurrencyCeilings;
+        public Map<String, ConcurrencyLimit> concurrencyLimits() {
+            return concurrencyLimits;
         }
     }
 
@@ -661,14 +661,12 @@ class ServiceBuilderImplTest {
                 .build();
         final ServerConfig serverConfig =
                 new ServerConfig(1_048_576, 32_768, 32_768, PUBLISHER_PORT, 0, 1_000, 1, 1, true, 1_024, 32);
-        final GlobalThrottleConfig globalThrottleConfig = new GlobalThrottleConfig(1000, 1000, 500, 500, 30, 5);
         final BlockReadBulkheadConfig blockReadBulkheadConfig = new BlockReadBulkheadConfig(50);
         final MetricRegistry metricRegistry = MetricRegistry.builder().build();
         return new ServiceBuilderImpl(
                 serverConfig,
                 http2Config,
                 SocketOptions.builder().build(),
-                globalThrottleConfig,
                 blockReadBulkheadConfig,
                 metricRegistry,
                 mock(ThreadPoolManager.class));

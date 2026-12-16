@@ -11,8 +11,8 @@ import org.hiero.metrics.ObservableGauge;
 import org.hiero.metrics.core.MetricKey;
 import org.hiero.metrics.core.MetricRegistry;
 
-/// Registers the throttle mechanism's call-outcome, in-flight, client-state and reaper metrics exactly once,
-/// shared by every [ClientThrottle] and [GlobalConcurrencyGate] instance the node creates. See
+/// Registers the throttle mechanism's call-outcome, in-flight and reaper metrics exactly once,
+/// shared by every [GlobalConcurrencyGate] instance the node creates. See
 /// `docs/design/apis/api-throttling.md`'s Metrics section.
 ///
 /// Every call outcome is recorded against one counter, `throttle_calls`, labeled by
@@ -27,9 +27,7 @@ public final class ThrottleMetrics {
 
     private final LongCounter callsCounter;
     private final LongCounter permitsReapedCounter;
-    private final ObservableGauge clientStateCountGauge;
     private final ObservableGauge inFlightGauge;
-    private final ObservableGauge clientsInFlightGauge;
 
     /// @param metricRegistry the registry to register this mechanism's shared metrics with
     public ThrottleMetrics(@NonNull final MetricRegistry metricRegistry) {
@@ -46,16 +44,6 @@ public final class ThrottleMetrics {
                 ObservableGauge.builder(MetricKey.of("throttle_in_flight", ObservableGauge.class)
                                 .addCategory(BlockNodePlugin.METRICS_CATEGORY))
                         .setDescription("Node-wide in-flight calls holding a concurrency permit, per method")
-                        .addDynamicLabelNames(LABEL_SERVICE, LABEL_METHOD));
-        clientsInFlightGauge = metricRegistry.register(
-                ObservableGauge.builder(MetricKey.of("throttle_clients_in_flight", ObservableGauge.class)
-                                .addCategory(BlockNodePlugin.METRICS_CATEGORY))
-                        .setDescription("Distinct clients currently holding at least one in-flight call, per method")
-                        .addDynamicLabelNames(LABEL_SERVICE, LABEL_METHOD));
-        clientStateCountGauge = metricRegistry.register(
-                ObservableGauge.builder(MetricKey.of("throttle_client_state_count", ObservableGauge.class)
-                                .addCategory(BlockNodePlugin.METRICS_CATEGORY))
-                        .setDescription("Number of distinct clients currently tracked by the throttle")
                         .addDynamicLabelNames(LABEL_SERVICE, LABEL_METHOD));
     }
 
@@ -79,20 +67,8 @@ public final class ThrottleMetrics {
         return measurement;
     }
 
-    /// Registers one [ClientThrottle] instance's client-state-table-size supplier against the
-    /// shared gauge for its `(service, method)` combination. Called exactly once, at that
-    /// instance's construction.
-    ///
-    /// @param service the throttled service's name
-    /// @param method the one method the owning instance enforces a policy for
-    /// @return a consumer the caller invokes exactly once, with its client-state-table-size
-    ///     supplier
-    @NonNull
-    Consumer<LongSupplier> gaugeFor(@NonNull final String service, @NonNull final String method) {
-        return supplier -> clientStateCountGauge.observe(supplier, LABEL_SERVICE, service, LABEL_METHOD, method);
-    }
-
-    /// Registers the node-wide in-flight supplier for one `(service, method)`; see [#gaugeFor].
+    /// Registers the node-wide in-flight supplier for one `(service, method)`. Called exactly once,
+    /// at that method's gate construction.
     ///
     /// @param service the throttled service's name
     /// @param method the method the gate enforces a ceiling for
@@ -100,17 +76,6 @@ public final class ThrottleMetrics {
     @NonNull
     Consumer<LongSupplier> inFlightGaugeFor(@NonNull final String service, @NonNull final String method) {
         return supplier -> inFlightGauge.observe(supplier, LABEL_SERVICE, service, LABEL_METHOD, method);
-    }
-
-    /// Registers the distinct-clients-in-flight supplier for one `(service, method)`; see
-    /// [#gaugeFor].
-    ///
-    /// @param service the throttled service's name
-    /// @param method the method the owning instance enforces a policy for
-    /// @return a consumer the caller invokes exactly once, with its supplier
-    @NonNull
-    Consumer<LongSupplier> clientsInFlightGaugeFor(@NonNull final String service, @NonNull final String method) {
-        return supplier -> clientsInFlightGauge.observe(supplier, LABEL_SERVICE, service, LABEL_METHOD, method);
     }
 
     /// Records permits force-released by the reaper for one `(service, method)`.
@@ -126,13 +91,9 @@ public final class ThrottleMetrics {
 
     /// What happened to one call, for [#recordCall]'s `outcome` label.
     enum Outcome {
-        /// The call passed every admission check.
+        /// The call was admitted under its method's node-wide ceiling.
         ADMITTED,
         /// Rejected because the node-wide concurrency ceiling was already reached.
-        REJECTED_GLOBAL_CONCURRENCY,
-        /// Rejected because this client had already reached its own concurrency ceiling.
-        REJECTED_CLIENT_CONCURRENCY,
-        /// Rejected because this client was calling faster than its allowed rate.
-        REJECTED_RATE
+        REJECTED_GLOBAL_CONCURRENCY
     }
 }

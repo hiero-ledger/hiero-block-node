@@ -3,7 +3,6 @@ package org.hiero.block.node.app;
 
 import static java.lang.System.Logger.Level.DEBUG;
 import static java.lang.System.Logger.Level.INFO;
-import static java.lang.System.Logger.Level.TRACE;
 import static java.lang.System.Logger.Level.WARNING;
 
 import com.hedera.pbj.grpc.helidon.PbjRouting;
@@ -34,13 +33,11 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.ToIntFunction;
 import org.hiero.block.node.app.config.BlockReadBulkheadConfig;
-import org.hiero.block.node.app.config.GlobalThrottleConfig;
 import org.hiero.block.node.app.config.ServerConfig;
 import org.hiero.block.node.spi.ServiceBuilder;
 import org.hiero.block.node.spi.bulkhead.BlockReadBulkhead;
 import org.hiero.block.node.spi.threading.ThreadPoolManager;
-import org.hiero.block.node.spi.throttle.RemoteAddressKeyExtractor;
-import org.hiero.block.node.spi.throttle.StaleClientSweepable;
+import org.hiero.block.node.spi.throttle.PermitReapable;
 import org.hiero.block.node.spi.throttle.ThrottleExempt;
 import org.hiero.block.node.spi.throttle.ThrottleMetrics;
 import org.hiero.block.node.spi.throttle.ThrottleSpec;
@@ -66,7 +63,6 @@ public class ServiceBuilderImpl implements ServiceBuilder {
     private final ServerConfig serverConfig;
     private final Http2Config http2Config;
     private final SocketOptions socketOptions;
-    private final GlobalThrottleConfig globalThrottleConfig;
     private final MetricRegistry metricRegistry;
     private final ThreadPoolManager threadPoolManager;
     private WebServerResult generalWebserver;
@@ -75,37 +71,32 @@ public class ServiceBuilderImpl implements ServiceBuilder {
     private final BlockReadBulkhead blockReadBulkhead;
 
     /**
-     * Every throttled service this instance has created, for the periodic stale-client sweep and permit
-     * reaper. Copy-on-write because registration adds on the startup thread while the executor iterates.
+     * Every throttled service this instance has created, for the periodic permit reaper. Copy-on-write
+     * because registration adds on the startup thread while the executor iterates.
      */
-    private final List<StaleClientSweepable> throttledServices = new CopyOnWriteArrayList<>();
-    /** Lazily created on the first throttled registration; runs the stale-client-state sweep and permit reaper. */
-    private ScheduledExecutorService clientStateSweepExecutor;
+    private final List<PermitReapable> throttledServices = new CopyOnWriteArrayList<>();
+    /** Lazily created on the first registration with a permit hold limit; runs the permit reaper. */
+    private ScheduledExecutorService permitReaperExecutor;
     /** The permit reaper's schedule, or null while no registered service reaps. */
     private ScheduledFuture<?> permitReaperFuture;
     /** The permit reaper's current period, 0 while it is not scheduled. */
     private long permitReaperPeriodMillis;
     /** The throttle mechanism's shared, once-registered metrics; see {@link ThrottleMetrics}. */
     private final ThrottleMetrics throttleMetrics;
-    /** Shared across every throttled registration; see its own constructor for why. */
-    private final RemoteAddressKeyExtractor keyExtractor;
 
     public ServiceBuilderImpl(
             final ServerConfig serverConfig,
             final Http2Config http2Config,
             final SocketOptions socketOptions,
-            final GlobalThrottleConfig globalThrottleConfig,
             final BlockReadBulkheadConfig blockReadBulkheadConfig,
             final MetricRegistry metricRegistry,
             final ThreadPoolManager threadPoolManager) {
         this.serverConfig = serverConfig;
         this.http2Config = http2Config;
         this.socketOptions = socketOptions;
-        this.globalThrottleConfig = globalThrottleConfig;
         this.metricRegistry = metricRegistry;
         this.threadPoolManager = threadPoolManager;
         this.throttleMetrics = new ThrottleMetrics(metricRegistry);
-        this.keyExtractor = new RemoteAddressKeyExtractor(metricRegistry);
         this.blockReadBulkhead = new BlockReadBulkhead(blockReadBulkheadConfig.permits(), metricRegistry);
         additionalWebservers = new LinkedHashSet<>();
     }
@@ -127,14 +118,22 @@ public class ServiceBuilderImpl implements ServiceBuilder {
     ///
     /// Every registration is logged once, at startup, as throttled ([ThrottleSpec]), exempt
     /// ([ThrottleExempt]), or neither; the last case logs a warning since an admission-control gap
-    /// is more likely an oversight than a deliberate choice.
+    /// is more likely an oversight than a deliberate choice. A [ThrottleSpec] that configures no
+    /// limit at all, because the plugin's own configuration turned throttling off, is logged as such.
     ///
     /// If `service` also implements [ThrottleSpec], registers the resulting
     /// [ThrottledServiceInterface] in place of the raw service.
     @Override
     public void registerGrpcService(@Nullable Integer port, @NonNull ServiceInterface service) {
         if (service instanceof ThrottleSpec spec) {
-            LOGGER.log(INFO, "Registered gRPC service {0}: throttled", service.serviceName());
+            if (spec.concurrencyLimits().isEmpty()) {
+                LOGGER.log(
+                        INFO,
+                        "Registered gRPC service {0}: not throttled, its throttling is turned off by configuration",
+                        service.serviceName());
+            } else {
+                LOGGER.log(INFO, "Registered gRPC service {0}: throttled", service.serviceName());
+            }
             registerThrottledGrpcService(port, service, spec);
         } else {
             if (service instanceof ThrottleExempt) {
@@ -144,7 +143,7 @@ public class ServiceBuilderImpl implements ServiceBuilder {
                         service.serviceName());
             } else {
                 LOGGER.log(
-                        INFO,
+                        WARNING,
                         "Registered gRPC service {0}: NOT throttled, and not marked exempt via ThrottleExempt; "
                                 + "confirm this is intentional",
                         service.serviceName());
@@ -157,31 +156,11 @@ public class ServiceBuilderImpl implements ServiceBuilder {
 
     private void registerThrottledGrpcService(
             @Nullable final Integer port, @NonNull final ServiceInterface service, @NonNull final ThrottleSpec spec) {
-        final ThrottledServiceInterface throttled = new ThrottledServiceInterface(
-                service,
-                spec.perClientSettings(),
-                spec.defaultPerClientSettings(),
-                spec.globalConcurrencyCeilings(),
-                keyExtractor,
-                throttleMetrics,
-                Duration.ofMinutes(globalThrottleConfig.clientStateTtlMinutes()));
+        final ThrottledServiceInterface throttled =
+                new ThrottledServiceInterface(service, spec.concurrencyLimits(), throttleMetrics);
         throttledServices.add(throttled);
-        ensureClientStateSweepStarted();
         ensurePermitReaperScheduled(throttled.smallestPermitHoldSeconds());
         grpcBuilders.computeIfAbsent(resolve(port), k -> PbjRouting.builder()).service(throttled);
-    }
-
-    /// Starts the periodic stale-client-state sweep on first throttled registration, not
-    /// unconditionally in the constructor, so a node with no throttled services spawns no sweep thread.
-    private void ensureClientStateSweepStarted() {
-        if (clientStateSweepExecutor != null) {
-            return;
-        }
-        clientStateSweepExecutor = threadPoolManager.createVirtualThreadScheduledExecutor(
-                1, "throttle-client-state-sweep", (thread, throwable) -> {});
-        final long intervalMinutes = globalThrottleConfig.clientStateSweepIntervalMinutes();
-        clientStateSweepExecutor.scheduleAtFixedRate(
-                this::sweepAllThrottledServices, intervalMinutes, intervalMinutes, TimeUnit.MINUTES);
     }
 
     /// Schedules, or tightens, the permit reaper so it runs about twice per smallest permit hold
@@ -198,11 +177,15 @@ public class ServiceBuilderImpl implements ServiceBuilder {
         if (permitReaperFuture != null && periodMillis >= permitReaperPeriodMillis) {
             return;
         }
+        if (permitReaperExecutor == null) {
+            permitReaperExecutor = threadPoolManager.createVirtualThreadScheduledExecutor(
+                    1, "throttle-permit-reaper", (thread, throwable) -> {});
+        }
         if (permitReaperFuture != null) {
             permitReaperFuture.cancel(false);
         }
         permitReaperPeriodMillis = periodMillis;
-        permitReaperFuture = clientStateSweepExecutor.scheduleAtFixedRate(
+        permitReaperFuture = permitReaperExecutor.scheduleAtFixedRate(
                 this::reapAllExpiredPermits, periodMillis, periodMillis, TimeUnit.MILLISECONDS);
     }
 
@@ -216,14 +199,6 @@ public class ServiceBuilderImpl implements ServiceBuilder {
         }
     }
 
-    /// Runs one stale-client-state sweep across every throttled service registered so far.
-    private void sweepAllThrottledServices() {
-        final long now = System.nanoTime();
-        final int totalEvicted = runOnEachService(
-                throttledServices, throttled -> throttled.sweepStaleClients(now), "Stale-client sweep");
-        LOGGER.log(TRACE, "Stale-client sweep evicted {0} client-state entries", totalEvicted);
-    }
-
     /// Runs one periodic pass over each throttled service and sums the results. A failure in one
     /// service is logged and skipped, never thrown: an exception escaping a `scheduleAtFixedRate`
     /// task cancels every later run, and stays hidden in the task's `ScheduledFuture`.
@@ -233,11 +208,11 @@ public class ServiceBuilderImpl implements ServiceBuilder {
     /// @param passName names the pass in the failure log
     /// @return the sum of `pass` over every service that did not throw
     static int runOnEachService(
-            @NonNull final List<? extends StaleClientSweepable> services,
-            @NonNull final ToIntFunction<StaleClientSweepable> pass,
+            @NonNull final List<? extends PermitReapable> services,
+            @NonNull final ToIntFunction<PermitReapable> pass,
             @NonNull final String passName) {
         int total = 0;
-        for (final StaleClientSweepable throttled : services) {
+        for (final PermitReapable throttled : services) {
             try {
                 total += pass.applyAsInt(throttled);
             } catch (final RuntimeException e) {
@@ -310,8 +285,8 @@ public class ServiceBuilderImpl implements ServiceBuilder {
         additionalWebservers.parallelStream()
                 .forEach(server -> server.serverCreated().stop());
         generalWebserver.serverCreated().stop();
-        if (clientStateSweepExecutor != null) {
-            clientStateSweepExecutor.shutdownNow();
+        if (permitReaperExecutor != null) {
+            permitReaperExecutor.shutdownNow();
         }
     }
 
