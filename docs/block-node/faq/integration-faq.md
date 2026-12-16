@@ -288,7 +288,7 @@ to a long-lived gRPC stream from a Block Node**:
 | Encoding         | `.rcd` + sidecar + signature files             | `BlockItem` messages in a single stream                                                                                                         |
 | Verification     | Per-node RSA signatures, majority verification | Single `BlockProof` per block                                                                                                                   |
 | Source discovery | Operator-configured bucket URL                 | On-chain registry ([HIP-1137](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1137.md)) or operator-supplied list |
-| Switch trigger   | Manual reconfiguration                         | Automatic on HAPI version ≥ 0.76.0 (Mirror Node v0.155+)                                                                                        |
+| Switch trigger   | Manual reconfiguration                         | Automatic on HAPI version, on a supported Mirror Node version (see the migration doc below)                                                     |
 
 > See [Record Stream to Block Stream Migration](../record-stream-to-block-stream-migration.md) for more details.
 
@@ -329,7 +329,8 @@ The current BN release is built and tested against the CN version pinned in
 ```bash
 # Find the CN version the current BN was built and tested against
 grep "hederaVersion" hiero-dependency-versions/build.gradle.kts
-# → val hederaVersion = "0.76.0-rc.1"
+# Example output (the pinned version changes between releases):
+# → val hederaVersion = "0.80.0-alpha.4"
 ```
 
 The E2E test suite (`solo-e2e-test.yml`) runs against the latest available version of

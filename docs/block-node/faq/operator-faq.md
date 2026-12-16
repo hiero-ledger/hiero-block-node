@@ -367,7 +367,6 @@ hiero:
   mirror:
     importer:
       block:
-        enabled: true
         nodes:
           - endpoints:
               - host: <block-node-host>
@@ -380,6 +379,10 @@ which matches the base chart, where every Block Node API listens on `40840`. If 
 uses per-service ports (for example the LFH profile: `40982` for server status, `40980` for
 subscribe), list one endpoint per port with its `apis`. The `endpoints[]` format requires Mirror
 Node v0.157.0 or later.
+
+Leave `hiero.mirror.importer.block.enabled` at its default `false` until the network has cut over to
+block streams. The Mirror Node reads record files and does not subscribe to the Block Node until
+the network reaches the cutover HAPI version (`cutover.hapiVersion`). See [Block stream source](../operations/connecting-a-mirror-node-to-a-block-node.md#block-stream-source).
 
 Then restart the Mirror Node importer. Verify by checking that `lastAvailableBlock`
 advances in the Block Node `serverStatus` response and that the Mirror Node logs show

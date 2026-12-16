@@ -256,7 +256,7 @@ Use the runbooks below during incidents. Each follows a consistent pattern:
    - Match the returned `status` code against the [Troubleshooting table in Connecting a Mirror Node to a Block Node](./operations/connecting-a-mirror-node-to-a-block-node.md#troubleshooting) to identify the specific cause and resolution.
 5. **Mirror Node configuration**
    - Verify:
-     - `hiero.mirror.importer.block.enabled` is `true`.
+     - If the network has cut over to block streams, `hiero.mirror.importer.block.enabled` is `true` and `hiero.mirror.importer.downloader.record.enabled` is `false`. Before the cutover, `block.enabled` stays `false`, and the Mirror Node does not subscribe to Block Nodes until the network reaches the cutover HAPI version (`cutover.hapiVersion`).
      - `hiero.mirror.importer.block.nodes[].endpoints[].host` and `.port` match the actual Block Node endpoints, and each node's endpoints together provide both `STATUS` and `SUBSCRIBE_STREAM` (`.apis`). With per-service ports that means two endpoints, for example `40982` for `STATUS` and `40980` for `SUBSCRIBE_STREAM`.
      - `hiero.mirror.importer.block.nodes[].endpoints[].requiresTls` matches whether each endpoint uses TLS (`false` for plain gRPC, `true` if TLS is terminated in front of the Block Node, for example at a load balancer).
      - `hiero.mirror.importer.block.sourceType` is `BLOCK_NODE` (or `AUTO` to try Block Node first and fall back to block files from cloud storage if the Block Node becomes unavailable).
