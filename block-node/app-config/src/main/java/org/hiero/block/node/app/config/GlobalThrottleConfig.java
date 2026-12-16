@@ -19,6 +19,9 @@ import org.hiero.block.node.base.Loggable;
 /// @param getAddressBookMaxConcurrent maximum concurrent in-flight `getAddressBook` calls across all
 ///     clients
 /// @param getTssDataMaxConcurrent maximum concurrent in-flight `getTssData` calls across all clients
+/// @param getBlockMaxConcurrent maximum concurrent in-flight `getBlock` calls across all clients.
+///     Kept below `blockReadBulkhead.permits` so `getBlock` alone can never take every read permit
+///     away from subscriber catch-up.
 /// @param unaryMaxPermitHoldSeconds age after which a unary call's still-held permit is
 ///     force-released by the permit reaper; `0` never reaps. Only corrects the throttle's
 ///     accounting for calls whose completion signal never arrived, it does not terminate any call.
@@ -35,6 +38,9 @@ public record GlobalThrottleConfig(
 
         @Loggable @ConfigProperty(defaultValue = "500") @Min(1)
         int getTssDataMaxConcurrent,
+
+        @Loggable @ConfigProperty(defaultValue = "40") @Min(1)
+        int getBlockMaxConcurrent,
 
         @Loggable @ConfigProperty(defaultValue = "60") @Min(0)
         int unaryMaxPermitHoldSeconds) {}

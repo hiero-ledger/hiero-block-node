@@ -19,6 +19,7 @@ import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Flow;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -38,6 +39,7 @@ import org.hiero.block.node.app.fixtures.plugintest.SimpleInMemoryHistoricalBloc
 import org.hiero.block.node.spi.blockmessaging.BlockItems;
 import org.hiero.block.node.spi.bulkhead.BlockReadBulkhead;
 import org.hiero.block.node.spi.historicalblocks.BlockAccessor;
+import org.hiero.block.node.spi.throttle.ConcurrencyLimit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -206,6 +208,44 @@ public class BlockAccessServicePluginTest
     @Test
     @DisplayName("getBlock is rejected with RESOURCE_EXHAUSTED once the shared block-read bulkhead is exhausted")
     void getBlockRejectedWhenBulkheadExhausted() {
+        final List<Throwable> errors = getBlockWithBulkheadExhausted();
+
+        assertEquals(1, errors.size());
+        assertInstanceOf(GrpcException.class, errors.getFirst());
+        assertEquals(GrpcStatus.RESOURCE_EXHAUSTED, ((GrpcException) errors.getFirst()).status());
+        assertEquals(1, bulkheadRequests(BlockReadBulkhead.Method.GET_BLOCK, "rejected"));
+        assertEquals(0, bulkheadRequests(BlockReadBulkhead.Method.GET_BLOCK, "acquired"));
+    }
+
+    @Test
+    @DisplayName("A bulkhead rejection is counted in get_block_requests_rejected")
+    void bulkheadRejectionCountsAsRejectedResponse() {
+        getBlockWithBulkheadExhausted();
+
+        assertEquals(
+                1,
+                getMetric(BlockAccessServicePlugin.METRIC_GET_BLOCK_REQUESTS_REJECTED)
+                        .getOrCreateNotLabeled()
+                        .get());
+    }
+
+    @Test
+    @DisplayName("ThrottleSpec reports the default getBlock ceiling and unary permit hold limit")
+    void concurrencyLimitsReportGetBlockDefaults() {
+        assertEquals(Map.of("getBlock", new ConcurrencyLimit(40, 60)), plugin.concurrencyLimits());
+    }
+
+    @Test
+    @DisplayName("The default getBlock ceiling is below the block-read bulkhead size")
+    void defaultGetBlockCeilingIsBelowBulkheadSize() {
+        assertTrue(plugin.concurrencyLimits().get("getBlock").maxConcurrent()
+                < webserviceBuilder.blockReadBulkhead().totalPermits());
+    }
+
+    /// Sends one getBlock request while every bulkhead permit is held, then frees the permits.
+    ///
+    /// @return the errors the reply pipeline received
+    private List<Throwable> getBlockWithBulkheadExhausted() {
         final BlockReadBulkhead bulkhead = webserviceBuilder.blockReadBulkhead();
         for (int i = 0; i < bulkhead.totalPermits(); i++) {
             assertTrue(
@@ -233,14 +273,9 @@ public class BlockAccessServicePluginTest
             final Bytes requestBytes = BlockRequest.PROTOBUF.toBytes(
                     BlockRequest.newBuilder().blockNumber(1L).build());
             // Pipelines.unary() both forwards the exception to onError() and rethrows it to the
-            // onNext() caller, so we assert the rethrow and still check onError() below.
+            // onNext() caller, so we assert the rethrow and still check onError() in the callers.
             assertThrows(GrpcException.class, () -> inbound.onNext(requestBytes));
-
-            assertEquals(1, errors.size());
-            assertInstanceOf(GrpcException.class, errors.getFirst());
-            assertEquals(GrpcStatus.RESOURCE_EXHAUSTED, ((GrpcException) errors.getFirst()).status());
-            assertEquals(1, bulkheadRequests(BlockReadBulkhead.Method.GET_BLOCK, "rejected"));
-            assertEquals(0, bulkheadRequests(BlockReadBulkhead.Method.GET_BLOCK, "acquired"));
+            return errors;
         } finally {
             for (int i = 0; i < bulkhead.totalPermits(); i++) {
                 bulkhead.release();
