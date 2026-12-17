@@ -8,7 +8,7 @@ import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-/** Pins the plugin's config-extension contract so the discovery mechanism keeps working. */
+/// Pins the plugin's config-extension contract so the discovery mechanism keeps working.
 @DisplayName("RealTimeBlockSubscribeConfigExtension")
 class RealTimeBlockSubscribeConfigExtensionTest {
 

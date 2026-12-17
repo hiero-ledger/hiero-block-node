@@ -138,7 +138,7 @@ dependencies {
 
     // Extended functionality
     blockNodePlugins(project(":backfill"))
-    blockNodePlugins(project(":real-time-block-subscribe-plugin"))
+    blockNodePlugins(project(":real-time-block-subscribe"))
 }
 
 val catalogPluginPaths: List<String> =

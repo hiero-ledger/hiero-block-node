@@ -8,16 +8,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.swirlds.config.api.Configuration;
 import com.swirlds.config.api.ConfigurationBuilder;
 import java.util.Map;
-import org.hiero.block.node.realtimeblocksubscribe.RealTimeBlockSubscribeConfiguration.DeliveryMode;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
-/**
- * Regression tests for {@link RealTimeBlockSubscribeConfiguration}. Covers the config record's defaults,
- * override parsing, and validation boundaries called out in the design doc (section:
- * Configuration).
- */
+/// Regression tests for [RealTimeBlockSubscribeConfiguration]. Covers the config record's defaults,
+/// override parsing, and validation boundaries called out in the design doc (section:
+/// Configuration).
 @DisplayName("RealTimeBlockSubscribeConfiguration")
 class RealTimeBlockSubscribeConfigurationTest {
 
@@ -40,14 +37,13 @@ class RealTimeBlockSubscribeConfigurationTest {
         @DisplayName("match the design-doc Configuration table")
         void defaultsMatchDesign() {
             final RealTimeBlockSubscribeConfiguration c = load(Map.of());
-            assertEquals(DeliveryMode.FULL_BLOCK, c.deliveryMode());
             assertEquals("", c.blockNodeSourcesPath());
             assertEquals(3000L, c.staleThresholdMs());
             assertEquals(500L, c.initialRetryDelayMs());
             assertEquals(60_000L, c.maxBackoffMs());
             assertEquals(250L, c.reconnectMinDelayMs());
             assertEquals(30_000, c.grpcOverallTimeout());
-            assertEquals(30_000L, c.peerTipPollInterval());
+            assertEquals(30_000L, c.peerTipPollIntervalMs());
             assertEquals(50L, c.peerTipLagThresholdBlocks());
             assertFalse(c.enableTLS());
             assertEquals(4_194_304, c.maxIncomingBufferSize());
@@ -57,14 +53,6 @@ class RealTimeBlockSubscribeConfigurationTest {
     @Nested
     @DisplayName("override parsing")
     class Overrides {
-
-        @Test
-        @DisplayName("delivery mode flips to IMMEDIATE when configured")
-        void deliveryModeOverride() {
-            final RealTimeBlockSubscribeConfiguration c =
-                    load(Map.of("realTimeBlockSubscribe.deliveryMode", "IMMEDIATE"));
-            assertEquals(DeliveryMode.IMMEDIATE, c.deliveryMode());
-        }
 
         @Test
         @DisplayName("numeric fields parse operator overrides")
@@ -88,12 +76,6 @@ class RealTimeBlockSubscribeConfigurationTest {
     @Nested
     @DisplayName("validation")
     class Validation {
-
-        @Test
-        @DisplayName("deliveryMode must be a known enum value")
-        void unknownDeliveryModeRejected() {
-            assertThrows(RuntimeException.class, () -> load(Map.of("realTimeBlockSubscribe.deliveryMode", "BOGUS")));
-        }
 
         @Test
         @DisplayName("staleThresholdMs below @Min(100) is rejected")

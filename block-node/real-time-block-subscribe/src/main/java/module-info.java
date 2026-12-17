@@ -10,10 +10,9 @@ module org.hiero.block.node.realtimeblocksubscribe {
             org.hiero.block.node.app;
 
     requires transitive com.swirlds.config.api;
-    requires transitive org.hiero.block.node.base;
     requires transitive org.hiero.block.node.spi;
     requires transitive org.hiero.metrics;
-    requires org.hiero.block.node.app.config;
+    requires org.hiero.block.node.base;
     requires java.logging;
     requires static transitive com.github.spotbugs.annotations;
 
