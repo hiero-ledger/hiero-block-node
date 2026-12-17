@@ -25,7 +25,7 @@ public final class NetworkRetry {
     /** A step that may fail. */
     @FunctionalInterface
     public interface Step<T> {
-        T run() throws Exception;
+        T run() throws IOException, InterruptedException;
     }
 
     /** Pauses the thread; replaced in tests. */
@@ -78,16 +78,17 @@ public final class NetworkRetry {
      * @param step the step
      * @param <T> the result type
      * @return the result of the step
-     * @throws Exception the failure of the step when it is not transient, when the outage lasted longer than
-     *     the maximum, or when the thread is interrupted
+     * @throws IOException the failure of the step when it is not transient or when the outage lasted longer
+     *     than the maximum
+     * @throws InterruptedException when the thread is interrupted
      */
-    public <T> T call(final String description, final Step<T> step) throws Exception {
+    public <T> T call(final String description, final Step<T> step) throws IOException, InterruptedException {
         long outageStartMs = -1L;
         long backoffMs = initialBackoffMs;
         while (true) {
             try {
                 return step.run();
-            } catch (final Exception e) {
+            } catch (final IOException | RuntimeException e) {
                 if (!isTransient(e)) {
                     throw e;
                 }
@@ -97,12 +98,14 @@ public final class NetworkRetry {
                 }
                 final long outageMs = now - outageStartMs;
                 if (maxOutage.toMillis() > 0 && outageMs >= maxOutage.toMillis()) {
-                    System.err.println("[network] " + description + " still failing after " + outageMs / 1000
-                            + " s, giving up: " + rootMessage(e));
+                    System.err.printf(
+                            "[network] %s still failing after %d s, giving up: %s%n",
+                            description, outageMs / 1000, rootMessage(e));
                     throw e;
                 }
-                System.err.println("[network] " + description + " failed (" + rootMessage(e) + "), retrying in "
-                        + backoffMs / 1000.0 + " s, outage so far " + outageMs / 1000 + " s");
+                System.err.printf(
+                        "[network] %s failed (%s), retrying in %.1f s, outage so far %d s%n",
+                        description, rootMessage(e), backoffMs / 1000.0, outageMs / 1000);
                 sleeper.sleep(backoffMs);
                 backoffMs = Math.min(backoffMs * 2, maxBackoffMs);
             }
@@ -114,9 +117,10 @@ public final class NetworkRetry {
      *
      * @param description what the step does, for the log
      * @param step the step
-     * @throws Exception as for {@link #call(String, Step)}
+     * @throws IOException as for {@link #call(String, Step)}
+     * @throws InterruptedException as for {@link #call(String, Step)}
      */
-    public void run(final String description, final VoidStep step) throws Exception {
+    public void run(final String description, final VoidStep step) throws IOException, InterruptedException {
         call(description, () -> {
             step.run();
             return null;
@@ -126,7 +130,7 @@ public final class NetworkRetry {
     /** A step with no result. */
     @FunctionalInterface
     public interface VoidStep {
-        void run() throws Exception;
+        void run() throws IOException, InterruptedException;
     }
 
     /**

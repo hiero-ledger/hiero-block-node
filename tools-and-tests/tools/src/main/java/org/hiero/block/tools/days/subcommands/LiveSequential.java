@@ -1414,7 +1414,7 @@ public class LiveSequential implements Runnable {
      */
     private void loadOrRefreshListings(
             LocalDate blockDay, LocalDateTime blockTime, NetworkConfig netConfig, DownloadLoopState state)
-            throws Exception {
+            throws IOException, InterruptedException {
         if (blockDay.equals(state.cachedListingDay)) {
             return;
         }
@@ -1509,7 +1509,7 @@ public class LiveSequential implements Runnable {
             NetworkConfig netConfig,
             ConcurrentDownloadManagerVirtualThreadsV3 downloadManager,
             DownloadLoopState state)
-            throws Exception {
+            throws IOException, InterruptedException {
         PrefetchedBlock head = state.prefetchWindow.peekFirst();
         if (head != null && head.blockNumber == nextBlockNumber) {
             state.prefetchWindow.pollFirst();
