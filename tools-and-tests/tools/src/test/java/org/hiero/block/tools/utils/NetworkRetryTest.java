@@ -46,7 +46,7 @@ class NetworkRetryTest {
 
     @Test
     @DisplayName("A step that succeeds runs once without waiting")
-    void successRunsOnce() throws Exception {
+    void successRunsOnce() throws IOException, InterruptedException {
         final AtomicInteger calls = new AtomicInteger();
         final String result = retry(Duration.ofMinutes(1)).call("step", () -> {
             calls.incrementAndGet();
@@ -59,7 +59,7 @@ class NetworkRetryTest {
 
     @Test
     @DisplayName("A DNS failure is retried with doubling backoff until the step succeeds")
-    void transientFailureIsRetried() throws Exception {
+    void transientFailureIsRetried() throws IOException, InterruptedException {
         final AtomicInteger calls = new AtomicInteger();
         final String result = retry(Duration.ofMinutes(10)).call("step", () -> {
             if (calls.incrementAndGet() < 5) {
@@ -74,7 +74,7 @@ class NetworkRetryTest {
 
     @Test
     @DisplayName("The backoff stops growing at the maximum")
-    void backoffIsCapped() throws Exception {
+    void backoffIsCapped() throws IOException, InterruptedException {
         final AtomicInteger calls = new AtomicInteger();
         retry(Duration.ofHours(1)).call("step", () -> {
             if (calls.incrementAndGet() < 8) {
@@ -117,7 +117,7 @@ class NetworkRetryTest {
 
     @Test
     @DisplayName("A zero maximum retries for ever")
-    void zeroMaximumRetriesForEver() throws Exception {
+    void zeroMaximumRetriesForEver() throws IOException, InterruptedException {
         final AtomicInteger calls = new AtomicInteger();
         retry(Duration.ZERO).call("step", () -> {
             if (calls.incrementAndGet() < 50) {
@@ -130,7 +130,7 @@ class NetworkRetryTest {
 
     @Test
     @DisplayName("Each call starts a new outage clock")
-    void outageClockRestartsPerCall() throws Exception {
+    void outageClockRestartsPerCall() throws IOException, InterruptedException {
         final NetworkRetry retry = retry(Duration.ofSeconds(30));
         for (int round = 0; round < 3; round++) {
             final AtomicInteger calls = new AtomicInteger();
