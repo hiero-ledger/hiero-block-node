@@ -120,7 +120,7 @@ COPY --from=catalog --chown=2000:2000 . app-${VERSION}/plugin-catalog/
 # no "|| sleep 30d" so a bad BN_PLUGINS crash-loops
 ENTRYPOINT ["/bin/bash", "-c", "${BN_WORKDIR}/app-${VERSION}/bin/app"]
 
-FROM busybox:1.37 AS plugins
+FROM busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 AS plugins
 ARG VERSION
 ARG PLUGINS
 ENV PLUGIN_CATALOG_DIR=/plugin-catalog

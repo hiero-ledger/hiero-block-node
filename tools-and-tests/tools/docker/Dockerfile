@@ -1,5 +1,5 @@
 # Use Eclipse Temurin with Java 25 as the base image
-FROM eclipse-temurin:25@sha256:e787e08ef76f4c16866108cd7f9fcd96a68eef3ac6cc76866897d4d02d5a2262
+FROM eclipse-temurin:25@sha256:a3004be8af9de358fb952d3535a3c3475d16d32430b9dff29f91a6fb8f9c8677
 
 # Define version
 ARG VERSION
