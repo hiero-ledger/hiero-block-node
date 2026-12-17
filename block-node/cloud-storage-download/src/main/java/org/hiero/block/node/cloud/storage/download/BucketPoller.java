@@ -198,16 +198,18 @@ class BucketPoller implements Runnable {
     /// Records a submitted copy that failed verification. Only a failure caused by the content of
     /// the copy counts against the folder it came from, and the next download of the block skips
     /// that folder. Any failure queues the block to be submitted again on its own by the next
-    /// poll; the blocks submitted after it stay in verification until it passes.
+    /// poll; the blocks submitted after it stay in verification until it passes. An informational
+    /// failure, reported after the block verified, is ignored.
     ///
     /// @param notification the verification notification
     void handleFailedVerification(final VerificationNotification notification) {
-        if (notification.source() == BlockSource.CLOUD_STORAGE) {
+        final FailureInfo failure = notification.failureInfo();
+        // an informational failure came after the block verified, so persistence still answers for it
+        if (notification.source() == BlockSource.CLOUD_STORAGE && (failure == null || !failure.isInformational())) {
             final long blockNumber = notification.blockNumber();
             final Submitted copy = submitted.remove(blockNumber);
             if (copy != null) {
-                final FailureInfo failure = notification.failureInfo();
-                if (failure != null && !failure.isInformational() && COPY_FAULTS.contains(failure.failureType())) {
+                if (failure != null && COPY_FAULTS.contains(failure.failureType())) {
                     metrics.copiesRejected().increment();
                     if (rejectedFolders.size() >= MAX_REJECTED_BLOCKS) {
                         rejectedFolders.clear();
@@ -338,7 +340,7 @@ class BucketPoller implements Runnable {
             final long idleMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastProgressNanos);
             if (idleMs > STALL_POLL_INTERVALS * config.pollIntervalMs()) {
                 LOGGER.log(
-                        DEBUG,
+                        INFO,
                         "Blocks {0} to {1} are not stored after {2} ms, submitting them again",
                         stored + 1,
                         submittedTo,

@@ -635,12 +635,6 @@ class BucketPollerTest {
         assertNotRejected(FailureInfo.standard(failureType));
     }
 
-    @Test
-    @DisplayName("An informational verification failure of our copy does not reject its folder")
-    void informationalVerificationFailureDoesNotReject() throws Exception {
-        assertNotRejected(FailureInfo.informational(FailureType.BAD_BLOCK_PROOF));
-    }
-
     /// Block 6 of a pull from node 3 fails verification with the given failure: the next poll
     /// submits only it again, from any folder since none is rejected.
     private void assertNotRejected(final FailureInfo failure) throws Exception {
@@ -951,11 +945,22 @@ class BucketPollerTest {
         }
 
         @Test
+        @DisplayName("An informational verification failure does not resubmit the block")
+        void informationalFailureDoesNotResubmit() throws Exception {
+            final BucketPoller poller = pulledFiveToFourteen(10, 50);
+            verifyFailed(poller, 6L, FailureInfo.informational(FailureType.BAD_BLOCK_PROOF));
+            blockPresent(4L, 6L, 6L);
+            poller.poll();
+            assertThat(persistence.submitted).containsExactlyElementsOf(blocks(5, 4 + THRESHOLD));
+            assertThat(metrics.copiesRejected().get()).isZero();
+        }
+
+        @Test
         @DisplayName("A retry does not count against the blocks in flight bound")
         void retryIsNotBoundedByInFlight() throws Exception {
             final BucketPoller poller = pulledFiveToFourteen(10, 3);
             assertThat(persistence.submitted).containsExactly(5L, 6L, 7L);
-            verifyFailed(poller, 6L, FailureInfo.informational(FailureType.CANCELLED));
+            verifyFailed(poller, 6L, FailureInfo.standard(FailureType.CANCELLED));
             blockPresent(3L, 6L, 6L);
             poller.poll();
             // the bound is still reached, so nothing new goes out, but the failed block does
