@@ -24,10 +24,10 @@ import org.hiero.block.node.stream.subscriber.SubscriberServicePlugin.SubscribeB
 final class SubscribeCall implements ServerStreamingMethod<SubscribeStreamRequest, SubscribeStreamResponseUnparsed> {
     /** The handler that starts a session for this call's request. */
     private final SubscribeBlockStreamHandler handler;
-    /** The session serving this call, or null until the handler attaches it. Guarded by this. */
-    private BlockStreamSubscriberSession session;
-    /** Whether this call ended from the client side. Guarded by this. */
-    private boolean ended;
+    /** The session serving this call, or null until the handler attaches it. */
+    private volatile BlockStreamSubscriberSession session;
+    /** Whether this call ended from the client side. */
+    private volatile boolean ended;
 
     SubscribeCall(@NonNull final SubscribeBlockStreamHandler handler) {
         this.handler = requireNonNull(handler);
@@ -55,10 +55,13 @@ final class SubscribeCall implements ServerStreamingMethod<SubscribeStreamReques
     /**
      * Attach the session serving this call. If the call has already ended, the session is cancelled
      * right away.
+     * <p>
+     * {@code attach} and {@link #end()} each write their own field before reading the other's, so at
+     * least one of them sees both and cancels the session. Both may; {@code cancel()} is idempotent.
      *
      * @param session the session serving this call
      */
-    synchronized void attach(@NonNull final BlockStreamSubscriberSession session) {
+    void attach(@NonNull final BlockStreamSubscriberSession session) {
         this.session = requireNonNull(session);
         // PBJ 0.16.5 holds a call's end until its request is handled, so this cannot happen on it. PBJ 0.15.x
         // (release/0.44) delivers the end at once, which can be while the handler is still starting the session.
@@ -68,10 +71,11 @@ final class SubscribeCall implements ServerStreamingMethod<SubscribeStreamReques
     }
 
     /** Mark this call ended from the client side and cancel its session, if one is attached. */
-    synchronized void end() {
+    void end() {
         ended = true;
-        if (session != null) {
-            session.cancel();
+        final BlockStreamSubscriberSession attached = session;
+        if (attached != null) {
+            attached.cancel();
         }
     }
 

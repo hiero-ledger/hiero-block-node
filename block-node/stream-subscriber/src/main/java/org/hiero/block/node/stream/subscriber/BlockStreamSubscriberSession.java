@@ -957,6 +957,7 @@ public class BlockStreamSubscriberSession implements Callable<BlockStreamSubscri
         }
     }
 
+    /** Complete the response pipeline, unless it is already completed, and log and suppress any failure. */
     private void completeResponseQuietly() {
         try {
             completeResponse();
