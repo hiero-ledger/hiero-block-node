@@ -14,7 +14,7 @@
 
 A Block Node is a server that collects, verifies, and distributes the on-chain record of everything that happens on a Hiero network. Hiero is the open-source project under the Linux Foundation Decentralised Trust that powers the Hedera public network.
 
-This repository is the implementation of [HIP-1081](https://hips.hedera.com/hip/hip-1081). The Block Node receives the block stream produced by Consensus Nodes (defined in [HIP-1056](https://hips.hedera.com/hip/hip-1056)), verifies each block's cryptographic integrity, stores the verified blockchain, and distributes blocks to Mirror Nodes, other Block Nodes, and applications via gRPC streaming APIs. Block Nodes are the new decentralized data layer replacing centralized cloud storage - and are deployed in production on Hedera mainnet and testnet.
+This repository is the implementation of [HIP-1081](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1081.md). The Block Node receives the block stream produced by Consensus Nodes (defined in [HIP-1056](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1056.md)), verifies each block's cryptographic integrity, stores the verified blockchain, and distributes blocks to Mirror Nodes, other Block Nodes, and applications via gRPC streaming APIs. Block Nodes are the new decentralized data layer replacing centralized cloud storage - and are deployed in production on Hedera mainnet and testnet.
 
 ![Block Node Network Architecture](docs/assets/block-node-network-architecture.svg)
 
