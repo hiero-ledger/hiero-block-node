@@ -49,8 +49,8 @@ concurrent-read overload regardless of which API triggered the read.
 - **Fully adaptive, self-tuning limits.** A closed-loop controller that discovers sustainable throughput is a possible
   future evolution if static limits prove insufficient, but it is materially more complex to build and operate. Load
   testing ([#3534](https://github.com/hiero-ledger/hiero-block-node/issues/3534)) sets the static defaults first.
-- **Priority-aware throttling.** Giving some clients precedence over others needs a trustworthy client identity, so it
-  is gated on authentication ([#295](https://github.com/hiero-ledger/hiero-block-node/issues/295)).
+- **Priority-aware throttling.** Giving some clients precedence over others needs a trustworthy client identity, which
+  the node does not have.
 
 ## Terms
 
@@ -254,9 +254,6 @@ from it (`publishBlockStream`):
 
 ### Extensibility
 
-- **Identity-keyed limits.** Once clients authenticate ([#295](https://github.com/hiero-ledger/hiero-block-node/issues/295)),
-  a per-identity limit could sit in front of the node-wide gate in the same decorator, keyed by a trustworthy
-  identity instead of a network address. The node-wide ceilings stay as the backstop.
 - **Additional bulkheads for other shared resources.** `BlockReadBulkhead` is one instance of a general pattern: a
   bounded permit pool guarding a specific resource against combined load from every call path that uses it. Another
   constrained backend resource could get its own, independently sized bulkhead without changing Component A.
@@ -282,8 +279,7 @@ other clients of that method are then refused until it releases permits. Mitigat
 deployment does not reach them, the "Throttle near its node-wide ceiling" and "Subscriptions refused" alerts in
 [metrics](../../block-node/metrics.md#alerting-recommendations) show it happening, and an operator who needs per-client
 fairness can front the node with a rate-limiting proxy (see the
-[configuration reference](../../block-node/configuration.md#fronting-the-node-with-a-rate-limiting-proxy)). A
-per-identity limit can return once clients authenticate (see [Extensibility](#extensibility)).
+[configuration reference](../../block-node/configuration.md#fronting-the-node-with-a-rate-limiting-proxy)).
 
 ### Alternatives considered
 
