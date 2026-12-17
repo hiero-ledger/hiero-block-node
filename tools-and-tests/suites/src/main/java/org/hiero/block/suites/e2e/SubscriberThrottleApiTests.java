@@ -54,7 +54,6 @@ import org.hiero.block.suites.utils.BlockItemBuilderUtils;
 import org.hiero.block.suites.utils.ResponsePipelineUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -63,8 +62,8 @@ import org.junit.jupiter.api.Test;
 /// subscriptions are refused, and that every way a subscription ends releases its permit.
 ///
 /// Blocks 0 to 2 are published. A held live subscription starts at block 2 with no end: it streams
-/// that block, then stays open. The idle session limit is off, so it is never what releases a
-/// session.
+/// that block, then stays open. The idle session limit is off except in the test that measures it,
+/// so elsewhere it is never what releases a session.
 @Tag("api")
 public class SubscriberThrottleApiTests {
     private static final String BLOCKS_DATA_DIR_PATH = "build/tmp/data";
@@ -73,12 +72,25 @@ public class SubscriberThrottleApiTests {
     private static final String OPEN_CONNECTIONS_METRIC = "subscriber_open_connections";
     private static final String IN_FLIGHT_METRIC_LINE = "blocknode_throttle_in_flight{";
     private static final String SUBSCRIBE_SERVICE_LABEL = "service=\"BlockStreamSubscribeService\"";
+    private static final String IDLE_LIMIT = "subscriber.idleSessionTimeoutSeconds";
+    private static final long IDLE_LIMIT_SECONDS = 2L;
+    private static final long REAP_INTERVAL_SECONDS = 1L;
     private static final Map<String, String> BASE_SETTINGS = Map.of(
-            "metrics.exporter.openmetrics.http.enabled", "true",
-            "metrics.exporter.openmetrics.http.port", METRICS_PORT,
-            "subscriber.completedSessionReapIntervalSeconds", "1",
-            "subscriber.idleSessionTimeoutSeconds", "0");
+            "metrics.exporter.openmetrics.http.enabled",
+            "true",
+            "metrics.exporter.openmetrics.http.port",
+            METRICS_PORT,
+            "subscriber.completedSessionReapIntervalSeconds",
+            String.valueOf(REAP_INTERVAL_SECONDS),
+            IDLE_LIMIT,
+            "0");
     private static final String CEILING = "throttle.global.subscribeBlockStreamMaxConcurrent";
+    /// The idle limit, its jitter of up to 10% and one reap interval, plus 2 s for the session's
+    /// live-block poll, the metrics poll and scheduling.
+    private static final Duration IDLE_RELEASE_BOUND = Duration.ofSeconds(IDLE_LIMIT_SECONDS)
+            .plusMillis(TimeUnit.SECONDS.toMillis(IDLE_LIMIT_SECONDS) / 10)
+            .plusSeconds(REAP_INTERVAL_SECONDS)
+            .plusSeconds(2);
     private static final String ONE = "1";
     private static final long PUBLISHED_BLOCKS = 3L;
     private static final long LATEST_BLOCK = PUBLISHED_BLOCKS - 1;
@@ -205,15 +217,16 @@ public class SubscriberThrottleApiTests {
         assertThat(awaitReleased()).containsExactly(0L, 0L);
     }
 
+    /// A cancel of an idle, half-closed call never reaches the node (pbj#977), so without a further
+    /// block only the idle session limit releases the subscription. This pins how long that takes.
     @Test
-    @Disabled("pbj#977: a cancel of an idle, half-closed call never reaches the node; enable with pbj#1064")
-    @DisplayName("A cancelled idle subscription is released without any further block")
-    void cancelOnlyReleases() throws Exception {
-        startWithBlocks(Map.of(CEILING, ONE));
+    @DisplayName("A cancelled idle subscription is released within the idle limit, its jitter and the reap interval")
+    void cancelledIdleSubscriptionReleasedWithinIdleLimit() throws Exception {
+        startWithBlocks(Map.of(CEILING, ONE, IDLE_LIMIT, String.valueOf(IDLE_LIMIT_SECONDS)));
         final Subscription live = holdLive();
         live.cancel();
 
-        assertThat(awaitReleased()).containsExactly(0L, 0L);
+        assertThat(awaitReleased(IDLE_RELEASE_BOUND)).containsExactly(0L, 0L);
     }
 
     /// Starts the app with the base settings plus `overrides`, then publishes blocks 0 to 2.
@@ -263,11 +276,15 @@ public class SubscriberThrottleApiTests {
         return subscription;
     }
 
-    /// Waits until the subscribe service holds no permit and no session is open.
+    private List<Long> awaitReleased() throws IOException, InterruptedException {
+        return awaitReleased(WAIT);
+    }
+
+    /// Waits up to `timeout` until the subscribe service holds no permit and no session is open.
     ///
     /// @return the last in-flight count and open connections count read
-    private List<Long> awaitReleased() throws IOException, InterruptedException {
-        final long deadline = System.nanoTime() + WAIT.toNanos();
+    private List<Long> awaitReleased(final Duration timeout) throws IOException, InterruptedException {
+        final long deadline = System.nanoTime() + timeout.toNanos();
         long inFlight = subscribeInFlight();
         long openConnections = metricsAccessor.getMetricValue(OPEN_CONNECTIONS_METRIC, MetricType.GAUGE);
         while ((inFlight != 0 || openConnections != 0) && System.nanoTime() < deadline) {

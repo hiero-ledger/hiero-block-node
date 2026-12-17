@@ -4,6 +4,7 @@ package org.hiero.block.node.stream.subscriber;
 import static java.util.concurrent.locks.LockSupport.parkNanos;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hedera.pbj.runtime.ParseException;
 import com.hedera.pbj.runtime.grpc.GrpcException;
 import com.hedera.pbj.runtime.grpc.GrpcStatus;
 import com.hedera.pbj.runtime.grpc.Pipeline;
@@ -24,15 +25,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.hiero.block.api.SubscribeStreamRequest;
+import org.hiero.block.api.SubscribeStreamResponse;
 import org.hiero.block.node.app.fixtures.async.ScheduledBlockingExecutor;
 import org.hiero.block.node.app.fixtures.blocks.TestBlockBuilder;
 import org.hiero.block.node.app.fixtures.logging.TestLogHandler;
 import org.hiero.block.node.app.fixtures.plugintest.GrpcPluginTestBase;
+import org.hiero.block.node.app.fixtures.plugintest.RecordingServiceBuilder;
 import org.hiero.block.node.app.fixtures.plugintest.SimpleInMemoryHistoricalBlockFacility;
+import org.hiero.block.node.spi.bulkhead.BlockReadBulkhead;
 import org.hiero.block.node.spi.throttle.ConcurrencyLimit;
 import org.hiero.block.node.spi.throttle.ThrottleMetrics;
 import org.hiero.block.node.spi.throttle.ThrottledServiceInterface;
 import org.hiero.metrics.core.MetricRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -184,6 +189,89 @@ class SubscriberServicePluginThrottleTest
             awaitNoOpenSessions();
 
             assertThat(List.of(rejected, subscriber.getOpenSessions().size())).containsExactly(0, 0);
+        }
+    }
+
+    /// A catch-up session denied a block-read bulkhead permit counts the denial as progress, so the
+    /// idle session limit does not close it, and it keeps its subscribe permit while it waits.
+    @Nested
+    @DisplayName("Catch-up starved of bulkhead permits")
+    class StarvedCatchUpTests {
+        /// Each denial takes about 0.6 s (a 0.1 s permit wait plus up to 0.5 s waiting for live
+        /// blocks), so 4 denials outlast the 1 s idle limit and its 10% jitter.
+        private static final long DENIALS_PAST_IDLE_LIMIT = 4L;
+
+        private int drainedPermits;
+
+        @AfterEach
+        void freeBulkhead() {
+            final BlockReadBulkhead bulkhead = webserviceBuilder.blockReadBulkhead();
+            for (; drainedPermits > 0; drainedPermits--) {
+                bulkhead.release();
+            }
+        }
+
+        @Test
+        @DisplayName("A starved catch-up session is not closed by the idle session limit")
+        void starvedSessionStaysOpen() {
+            final Call starved = starveCatchUp();
+
+            assertThat(starved.replies().ended).isFalse();
+        }
+
+        @Test
+        @DisplayName("A starved catch-up session keeps its subscribe permit")
+        void starvedSessionKeepsPermit() {
+            starveCatchUp();
+
+            assertThat(openLive().rejected()).isTrue();
+        }
+
+        @Test
+        @DisplayName("A starved catch-up session ends with SUCCESS once permits are free")
+        void starvedSessionFinishesOncePermitsAreFree() throws ParseException {
+            final Call starved = starveCatchUp();
+            freeBulkhead();
+            awaitEnded(starved);
+
+            assertThat(starved.replies().endStatus()).isEqualTo(SubscribeStreamResponse.Code.SUCCESS);
+        }
+
+        @Test
+        @DisplayName("A starved catch-up session releases its subscribe permit once it ends")
+        void starvedSessionReleasesPermitOnceEnded() {
+            final Call starved = starveCatchUp();
+            freeBulkhead();
+            awaitEnded(starved);
+
+            assertThat(openLive().rejected()).isFalse();
+        }
+
+        /// Takes every bulkhead permit, opens a catch-up subscription for blocks 0 to 19 under a
+        /// ceiling of 1 and a 1 s idle limit, and waits until it has been denied a permit for longer
+        /// than that limit, or has ended.
+        private Call starveCatchUp() {
+            startThrottled(Map.of(CEILING, ONE, "subscriber.idleSessionTimeoutSeconds", ONE));
+            final BlockReadBulkhead bulkhead = webserviceBuilder.blockReadBulkhead();
+            while (bulkhead.tryAcquire(BlockReadBulkhead.Method.GET_BLOCK)) {
+                drainedPermits++;
+            }
+            final Call starved = holdAdmitted(HISTORICAL_START, STORED_BLOCKS - 1);
+            final long deadline = System.nanoTime() + WAIT_NANOS;
+            while (catchUpDenials() < DENIALS_PAST_IDLE_LIMIT
+                    && !starved.replies().ended.get()
+                    && System.nanoTime() < deadline) {
+                parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            }
+            assertThat(catchUpDenials())
+                    .as("precondition: the session must be denied bulkhead permits")
+                    .isPositive();
+            return starved;
+        }
+
+        private long catchUpDenials() {
+            return ((RecordingServiceBuilder) webserviceBuilder)
+                    .blockReadBulkheadRequests(BlockReadBulkhead.Method.SUBSCRIBER_CATCH_UP, "rejected");
         }
     }
 
@@ -350,6 +438,11 @@ class SubscriberServicePluginThrottleTest
         @Override
         public void onComplete() {
             ended.set(true);
+        }
+
+        /// @return the status of the last response, the one a session ends with
+        private SubscribeStreamResponse.Code endStatus() throws ParseException {
+            return SubscribeStreamResponse.PROTOBUF.parse(received.getLast()).status();
         }
     }
 

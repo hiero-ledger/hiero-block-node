@@ -36,7 +36,8 @@ import org.junit.jupiter.api.Test;
 /// E2E tests validating the node-wide admission control (see `docs/design/apis/api-throttling.md`)
 /// against a real, fully-wired [BlockNodeApp], not mocks. Each test overrides throttle config to
 /// small values via system properties before starting the app. Rejection at a held ceiling is
-/// covered end to end by `SubscriberThrottleApiTests`, since a unary call cannot be held open.
+/// covered end to end by `SubscriberThrottleApiTests` and, for a unary call held in its block read,
+/// by `BlockAccessThrottleApiTests`.
 @Tag("api")
 public class BlockNodeThrottleTests {
     private static final String BLOCKS_DATA_DIR_PATH = "build/tmp/data";
