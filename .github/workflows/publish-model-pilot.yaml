@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+name: "Publish Model Pilot"
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "block-node/stream-publisher/**"
+      - "protobuf-sources/src/main/proto/block-node/api/block_stream_publish_service.proto"
+      - "docs/design/communication-protocol/publish-block-stream.md"
+      - ".github/workflows/publish-model-pilot.yaml"
+  pull_request:
+    paths:
+      - "block-node/stream-publisher/**"
+      - "protobuf-sources/src/main/proto/block-node/api/block_stream_publish_service.proto"
+      - "docs/design/communication-protocol/publish-block-stream.md"
+      - ".github/workflows/publish-model-pilot.yaml"
+  workflow_dispatch:
+    inputs:
+      fuzz:
+        description: "Use a new seed to sample passing publish scenarios"
+        required: false
+        default: false
+        type: boolean
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  quint-model-and-replay:
+    timeout-minutes: 15
+    name: "Quint Model & Java Replay"
+    runs-on: hl-bn-lin-md
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+
+      - name: Setup Node, Java, and checkout code
+        uses: PandasWhoCode/initialize-github-job@74303607c68fe88ff9b7bfc05c40ca948fa04b13 # v1.5.0
+        with:
+          checkout: "true"
+          checkout-token: "${{ secrets.GITHUB_TOKEN }}"
+          checkout-fetch-depth: "1"
+          setup-node: "true"
+          node-version: "20.19.4"
+          setup-java: "true"
+          java-version: "25.0.2"
+          java-distribution: "temurin"
+
+      - name: Install pinned Quint CLI
+        run: |
+          PINNED_VERSION="$(tr -d '[:space:]' < block-node/stream-publisher/formal-model/quint-version.txt)"
+          npm install --global "@informalsystems/quint@${PINNED_VERSION}"
+          quint --version
+
+      - name: Run Quint model checks and Java replay suite
+        env:
+          FUZZ: ${{ inputs.fuzz }}
+        run: |
+          if [[ "${FUZZ}" == "true" ]]; then
+            ./block-node/stream-publisher/formal-model/run-pilot.sh --fuzz
+          else
+            ./block-node/stream-publisher/formal-model/run-pilot.sh
+          fi
