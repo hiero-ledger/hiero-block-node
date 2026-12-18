@@ -11,12 +11,14 @@ import com.hedera.pbj.runtime.grpc.Pipeline;
 import com.hedera.pbj.runtime.grpc.Pipelines;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.util.Map;
 import org.hiero.block.api.BlockAccessServiceInterface;
 import org.hiero.block.api.BlockRequest;
 import org.hiero.block.api.BlockResponse;
 import org.hiero.block.api.BlockResponse.Code;
 import org.hiero.block.internal.BlockResponseUnparsed;
 import org.hiero.block.internal.BlockUnparsed;
+import org.hiero.block.node.app.config.GlobalThrottleConfig;
 import org.hiero.block.node.spi.ApplicationStateFacility;
 import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.BlockNodePlugin;
@@ -25,14 +27,19 @@ import org.hiero.block.node.spi.bulkhead.BlockReadBulkhead;
 import org.hiero.block.node.spi.historicalblocks.BlockAccessor;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
 import org.hiero.block.node.spi.historicalblocks.HistoricalBlockFacility;
+import org.hiero.block.node.spi.throttle.ConcurrencyLimit;
+import org.hiero.block.node.spi.throttle.ThrottleSpec;
 import org.hiero.metrics.LongCounter;
 import org.hiero.metrics.core.MetricKey;
 import org.hiero.metrics.core.MetricRegistry;
 
 /**
  * Plugin that implements the BlockAccessService and provides the 'block' RPC.
+ * <p>
+ * {@code getBlock} has a node-wide concurrency ceiling ({@link ThrottleSpec}), set below the block-read bulkhead size so
+ * {@code getBlock} alone can never take every read permit away from subscriber catch-up.
  */
-public class BlockAccessServicePlugin implements BlockNodePlugin, BlockAccessServiceInterface {
+public class BlockAccessServicePlugin implements BlockNodePlugin, BlockAccessServiceInterface, ThrottleSpec {
     /** Metric key for the number of get block requests */
     public static final MetricKey<LongCounter> METRIC_GET_BLOCK_REQUESTS =
             MetricKey.of("get_block_requests", LongCounter.class).addCategory(METRICS_CATEGORY);
@@ -45,6 +52,9 @@ public class BlockAccessServicePlugin implements BlockNodePlugin, BlockAccessSer
     /** Metric key for the number of get block requests where the block was not found */
     public static final MetricKey<LongCounter> METRIC_GET_BLOCK_REQUESTS_NOT_FOUND =
             MetricKey.of("get_block_requests_not_found", LongCounter.class).addCategory(METRICS_CATEGORY);
+    /** Metric key for the number of get block requests rejected because the block-read bulkhead was exhausted */
+    public static final MetricKey<LongCounter> METRIC_GET_BLOCK_REQUESTS_REJECTED =
+            MetricKey.of("get_block_requests_rejected", LongCounter.class).addCategory(METRICS_CATEGORY);
 
     /** The logger for this class. */
     private final System.Logger LOGGER = System.getLogger(getClass().getName());
@@ -62,6 +72,10 @@ public class BlockAccessServicePlugin implements BlockNodePlugin, BlockAccessSer
     private LongCounter.Measurement responseCounterNotAvailable;
     /** Counter for the number of responses not found */
     private LongCounter.Measurement responseCounterNotFound;
+    /** Counter for the number of requests rejected with RESOURCE_EXHAUSTED by the block-read bulkhead */
+    private LongCounter.Measurement responseCounterRejected;
+    /** This service's node-wide admission limits, computed once in {@link #init}; see {@link ThrottleSpec}. */
+    private volatile Map<String, ConcurrencyLimit> concurrencyLimits;
 
     // ==== BlockAccessServiceInterface Methods ========================================================================
 
@@ -132,6 +146,7 @@ public class BlockAccessServicePlugin implements BlockNodePlugin, BlockAccessSer
             }
             // A single request/response exchange: reject immediately if exhausted, rather than queuing.
             if (!blockReadBulkhead.tryAcquire(BlockReadBulkhead.Method.GET_BLOCK)) {
+                responseCounterRejected.increment();
                 throw new GrpcException(GrpcStatus.RESOURCE_EXHAUSTED, "block storage read capacity exhausted");
             }
             try {
@@ -203,13 +218,36 @@ public class BlockAccessServicePlugin implements BlockNodePlugin, BlockAccessSer
                 .register(LongCounter.builder(METRIC_GET_BLOCK_REQUESTS_NOT_FOUND)
                         .setDescription("Requests for blocks that were not found"))
                 .getOrCreateNotLabeled();
+        responseCounterRejected = metricRegistry
+                .register(LongCounter.builder(METRIC_GET_BLOCK_REQUESTS_REJECTED)
+                        .setDescription("Requests rejected with RESOURCE_EXHAUSTED because block-read capacity"
+                                + " was exhausted"))
+                .getOrCreateNotLabeled();
         // Get the block provider
         this.blockProvider = context.historicalBlockProvider();
         this.blockReadBulkhead = serviceBuilder.blockReadBulkhead();
         this.applicationState = context.applicationStateFacility();
+        final GlobalThrottleConfig globalThrottleConfig =
+                context.configuration().getConfigData(GlobalThrottleConfig.class);
+        this.concurrencyLimits = Map.of(
+                BlockAccessServiceMethod.getBlock.name(),
+                new ConcurrencyLimit(
+                        globalThrottleConfig.getBlockMaxConcurrent(),
+                        globalThrottleConfig.unaryMaxPermitHoldSeconds()));
         // Register this service; a null port (the default) shares server.port
         final Integer port =
                 context.configuration().getConfigData(BlockAccessConfig.class).port();
         serviceBuilder.registerGrpcService(port, this);
+    }
+
+    // ==== ThrottleSpec Methods =======================================================================================
+
+    /**
+     * {@inheritDoc}
+     */
+    @NonNull
+    @Override
+    public Map<String, ConcurrencyLimit> concurrencyLimits() {
+        return concurrencyLimits;
     }
 }

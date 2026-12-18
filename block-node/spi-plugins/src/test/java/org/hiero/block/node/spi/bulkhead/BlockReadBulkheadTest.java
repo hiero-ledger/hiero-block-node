@@ -152,6 +152,15 @@ class BlockReadBulkheadTest {
         assertEquals(1, inUse());
     }
 
+    @Test
+    @DisplayName("bulkhead_read_permits reports the pool size under the block resource label")
+    void permitsGaugeReportsPoolSize() {
+        final BlockReadBulkhead bulkhead = new BlockReadBulkhead(3, metricRegistry);
+        assertTrue(bulkhead.tryAcquire(GET_BLOCK));
+
+        assertEquals(3, blockResourceGauge(BlockReadBulkhead.METRIC_PERMITS.name()));
+    }
+
     private long requestCount(final BlockReadBulkhead.Method method, final String status) {
         final LongCounter counter = metricRegistry.getMetric(BlockReadBulkhead.METRIC_REQUESTS);
         return counter.getOrCreateLabeled(
@@ -165,8 +174,12 @@ class BlockReadBulkheadTest {
     }
 
     private long inUse() {
+        return blockResourceGauge(BlockReadBulkhead.METRIC_IN_USE.name());
+    }
+
+    private long blockResourceGauge(final String gaugeName) {
         for (final MetricSnapshot metric : exporter.snapshotSupplier.get()) {
-            if (metric.name().endsWith(BlockReadBulkhead.METRIC_IN_USE.name())) {
+            if (metric.name().endsWith(gaugeName)) {
                 for (final MeasurementSnapshot measurement : metric) {
                     assertTrue(
                             measurement.getDynamicLabelValues().toString().contains(BlockReadBulkhead.RESOURCE_BLOCK));
@@ -174,7 +187,7 @@ class BlockReadBulkheadTest {
                 }
             }
         }
-        throw new AssertionError("bulkhead_read_in_use not found");
+        throw new AssertionError(gaugeName + " not found");
     }
 
     /// An exporter that exports nothing but keeps the snapshot supplier so tests can read gauge values.

@@ -16,6 +16,10 @@ blockNode:
         # "https://<previewnet|testnet|mainnet>.mirrornode.hedera.com"
         ROSTER_BOOTSTRAP_RSA_MIRROR_NODE_BASE_URL: "https://mainnet.mirrornode.hedera.com"
         SERVER_PORT: "40840"
+        # Admission control sized for Tier 1 LFH (24 cores), see
+        # docs/block-node/operations/tuning-admission-control.md
+        THROTTLE_GLOBAL_GET_BLOCK_MAX_CONCURRENT: "16"
+        BLOCKREADBULKHEAD_PERMITS: "20"
     logs:
         level: "INFO"
         loggingProperties:

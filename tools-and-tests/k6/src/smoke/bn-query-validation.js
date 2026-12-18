@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Client, StatusOK } from "k6/net/grpc";
-import { check, sleep } from "k6";
+import { check, fail, sleep } from "k6";
 import { SharedArray } from "k6/data";
 import { GetBlockRequest, ServerStatusRequest } from "../lib/grpc.js";
 import { Counter } from "k6/metrics";
@@ -59,11 +59,13 @@ export default async () => {
     if (firstAvailableBlock === "18446744073709551615") {
         console.log(`No blocks to fetch, exiting test.`);
     } else {
-        for (
-            let i = parseInt(firstAvailableBlock, 2);
-            i <= parseInt(lastAvailableBlock, 2);
-            i++
-        ) {
+        // Query the newest blocks only, so the run time does not grow with the chain.
+        const lastBlock = parseInt(lastAvailableBlock, 10);
+        const firstBlock = Math.max(
+            parseInt(firstAvailableBlock, 10),
+            lastBlock - data.smokeTestConfigs.numOfBlocksToQuery + 1
+        );
+        for (let i = firstBlock; i <= lastBlock; i++) {
             const getBlockRequestParams = {
                 tags: { name: "get_block" },
             };
@@ -79,7 +81,7 @@ export default async () => {
                         r &&
                         parseInt(
                             r.message.block.items[0].blockHeader.number,
-                            2
+                            10
                         ) === i,
                 });
             } catch (e) {

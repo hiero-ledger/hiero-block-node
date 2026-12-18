@@ -3,8 +3,8 @@ package org.hiero.block.node.spi.throttle;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
 
-/// The outcome of one [ClientThrottle#tryAdmit] call: either admitted, with the action to run
-/// exactly once to release the concurrency permit it acquired, or rejected, with the reason.
+/// The outcome of one [GlobalConcurrencyGate#tryAdmit] call: either admitted, with the action to
+/// run to release the concurrency permit it acquired, or rejected, with the reason.
 record AdmissionResult(
         boolean admitted,
         @Nullable String rejectionReason,

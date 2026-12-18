@@ -50,6 +50,9 @@ public final class BlockReadBulkhead {
     /// Metric key for permits currently held, labelled by `resource`.
     static final MetricKey<ObservableGauge> METRIC_IN_USE =
             MetricKey.of("bulkhead_read_in_use", ObservableGauge.class).addCategory(BlockNodePlugin.METRICS_CATEGORY);
+    /// Metric key for the permit pool size, labelled by `resource`; the limit for [#METRIC_IN_USE].
+    static final MetricKey<ObservableGauge> METRIC_PERMITS =
+            MetricKey.of("bulkhead_read_permits", ObservableGauge.class).addCategory(BlockNodePlugin.METRICS_CATEGORY);
     /// Metric key for acquire attempts, labelled by `resource`, `method` and `status`.
     static final MetricKey<LongCounter> METRIC_REQUESTS =
             MetricKey.of("bulkhead_read_requests", LongCounter.class).addCategory(BlockNodePlugin.METRICS_CATEGORY);
@@ -82,6 +85,11 @@ public final class BlockReadBulkhead {
                         .setDescription("Permits currently held from a shared read bulkhead, by resource")
                         .addDynamicLabelNames(LABEL_RESOURCE))
                 .observe(() -> (long) (totalPermits - permits.availablePermits()), LABEL_RESOURCE, RESOURCE_BLOCK);
+        metricRegistry
+                .register(ObservableGauge.builder(METRIC_PERMITS)
+                        .setDescription("Size of a shared read bulkhead's permit pool, by resource")
+                        .addDynamicLabelNames(LABEL_RESOURCE))
+                .observe(() -> (long) totalPermits, LABEL_RESOURCE, RESOURCE_BLOCK);
         final LongCounter requests = metricRegistry.register(LongCounter.builder(METRIC_REQUESTS)
                 .setDescription("Read bulkhead acquire attempts by resource, method (get_block|subscriber_catch_up)"
                         + " and status (acquired|rejected)")

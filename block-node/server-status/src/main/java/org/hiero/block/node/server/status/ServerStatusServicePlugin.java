@@ -38,7 +38,7 @@ import org.hiero.block.node.spi.blockmessaging.AvailableBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
-import org.hiero.block.node.spi.throttle.PerClientThrottleSettings;
+import org.hiero.block.node.spi.throttle.ConcurrencyLimit;
 import org.hiero.block.node.spi.throttle.ThrottleSpec;
 import org.hiero.metrics.LongCounter;
 import org.hiero.metrics.core.MetricKey;
@@ -75,13 +75,8 @@ public class ServerStatusServicePlugin
     private volatile List<BlockRange> availableBlocks = List.of();
     private volatile TssData tssData = null;
     private volatile RangedAddressBookHistory rangedAddressBookHistory = null;
-    /**
-     * This service's per-client throttle settings, computed once in {@link #init}; see {@link ThrottleSpec}.
-     * {@code serverStatus} and {@code serverStatusDetail} each have their own settings and client-state table.
-     */
-    private volatile Map<String, PerClientThrottleSettings> throttleSettings;
-    /** This service's node-wide concurrency ceilings per method, computed once in {@link #init}; see {@link ThrottleSpec}. */
-    private volatile Map<String, Integer> globalConcurrencyCeilings;
+    /** This service's node-wide admission limits per method, computed once in {@link #init}; see {@link ThrottleSpec}. */
+    private volatile Map<String, ConcurrencyLimit> concurrencyLimits;
 
     /**
      * Handle a request for server status
@@ -242,31 +237,17 @@ public class ServerStatusServicePlugin
                 .getOrCreateNotLabeled();
 
         final Configuration configuration = context.configuration();
-        this.throttleSettings = Map.of(
-                BlockNodeServiceInterface.BlockNodeServiceMethod.serverStatus.name(),
-                configuration.getConfigData(ServerStatusThrottleConfig.class).toSettings(),
-                BlockNodeServiceInterface.BlockNodeServiceMethod.serverStatusDetail.name(),
-                configuration
-                        .getConfigData(ServerStatusDetailThrottleConfig.class)
-                        .toSettings(),
-                BlockNodeServiceInterface.BlockNodeServiceMethod.getAddressBook.name(),
-                configuration
-                        .getConfigData(ServerStatusAddressBookThrottleConfig.class)
-                        .toSettings(),
-                BlockNodeServiceInterface.BlockNodeServiceMethod.getTssData.name(),
-                configuration
-                        .getConfigData(ServerStatusTssDataThrottleConfig.class)
-                        .toSettings());
         final GlobalThrottleConfig globalThrottleConfig = configuration.getConfigData(GlobalThrottleConfig.class);
-        this.globalConcurrencyCeilings = Map.of(
+        final int holdSeconds = globalThrottleConfig.unaryMaxPermitHoldSeconds();
+        this.concurrencyLimits = Map.of(
                 BlockNodeServiceInterface.BlockNodeServiceMethod.serverStatus.name(),
-                globalThrottleConfig.serverStatusMaxConcurrent(),
+                new ConcurrencyLimit(globalThrottleConfig.serverStatusMaxConcurrent(), holdSeconds),
                 BlockNodeServiceInterface.BlockNodeServiceMethod.serverStatusDetail.name(),
-                globalThrottleConfig.serverStatusDetailMaxConcurrent(),
+                new ConcurrencyLimit(globalThrottleConfig.serverStatusDetailMaxConcurrent(), holdSeconds),
                 BlockNodeServiceInterface.BlockNodeServiceMethod.getAddressBook.name(),
-                globalThrottleConfig.getAddressBookMaxConcurrent(),
+                new ConcurrencyLimit(globalThrottleConfig.getAddressBookMaxConcurrent(), holdSeconds),
                 BlockNodeServiceInterface.BlockNodeServiceMethod.getTssData.name(),
-                globalThrottleConfig.getTssDataMaxConcurrent());
+                new ConcurrencyLimit(globalThrottleConfig.getTssDataMaxConcurrent(), holdSeconds));
 
         // Register this service; a null port (the default) shares server.port
         final Integer port =
@@ -278,15 +259,8 @@ public class ServerStatusServicePlugin
     /// {@inheritDoc}
     @NonNull
     @Override
-    public Map<String, PerClientThrottleSettings> perClientSettings() {
-        return throttleSettings;
-    }
-
-    /// {@inheritDoc}
-    @NonNull
-    @Override
-    public Map<String, Integer> globalConcurrencyCeilings() {
-        return globalConcurrencyCeilings;
+    public Map<String, ConcurrencyLimit> concurrencyLimits() {
+        return concurrencyLimits;
     }
 
     @Override

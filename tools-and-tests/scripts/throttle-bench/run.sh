@@ -1,0 +1,451 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#
+# Admission control benchmark: acceptance tests 8, 9, 10 and 11 of docs/design/apis/api-throttling.md.
+#
+# For each configuration it publishes blocks of about 10,000 transactions, one per second, runs the k6
+# read storm (tools-and-tests/k6/src/throttle/bn-read-storm.js: baseline, storm, recovery) and scrapes the
+# node's /metrics. summarize.py then writes summary.md with one verdict per acceptance test.
+#
+#   local     Starts the node and a simulator publisher with Gradle, once with the default ceilings ("on"),
+#             once with every ceiling out of reach ("off"), once with a read bulkhead small enough for the
+#             storm to fill ("bulkhead") and, if SIZED_OVERRIDES is set, once with ceilings sized for this
+#             machine ("sized"); then checks the removed-setting WARNING.
+#   remote    Runs one storm against a node someone else runs (e.g. BNCE), labelled CONFIG_LABEL. Run it
+#             once per configuration into the same OUT_DIR, then run summarize.py on that directory.
+#   capacity  Calibration for the tuning guide: starts the node with every ceiling out of reach and the
+#             largest read bulkhead, then measures getBlock on recent and on historic blocks with
+#             tools-and-tests/k6/src/throttle/bn-capacity.js, and live subscribers with simulator consumers.
+#             The consumers use grpc-java, which accepts gzip like the Mirror Node importer; k6's grpc-go
+#             streams end with INTERNAL on blocks this large (#4193), so k6 cannot measure subscribers.
+#
+# The local and capacity modes also sample the node process's CPU, memory and traffic with ps and nettop,
+# which needs macOS; elsewhere those columns of the summary are n/a.
+#
+# Usage: tools-and-tests/scripts/throttle-bench/run.sh [local|remote|capacity]
+#
+# Settings (environment variables):
+#   OUT_DIR                  results directory (default build/throttle-bench/<timestamp>)
+#   BLOCK_NODE_URL           gRPC host:port of the node (default localhost:40840)
+#   BN_METRICS_URL           the node's metrics endpoint (default http://localhost:16007/metrics)
+#   SCRAPE_INTERVAL_SECONDS  metrics scrape interval (default 5)
+#   EVENTS_PER_BLOCK         simulator events per block (default 100)
+#   TRANSACTIONS_PER_EVENT   simulator transactions per event (default 100)
+#   TRANSACTION_BODY_BYTES   simulator transaction body size (default 820: with the crafted items around it, a
+#                            10,000-transaction block is about the 8.86 MB of a real 10K TPS block)
+#   MILLIS_PER_BLOCK         simulator block interval (default 1000)
+#   WARMUP_BLOCKS            blocks published before the storm starts, so there is a range to read (default 120)
+#   CONFIG_LABEL             remote mode: name of the configuration under test (default remote)
+#   SIZED_OVERRIDES          local mode: NAME=value settings for the "sized" configuration, separated by spaces,
+#                            e.g. ceilings computed for this machine with the tuning guide
+#   CONFIGS                  local mode: the configurations to run (default "on off bulkhead sized removed-setting";
+#                            "sized" runs only if SIZED_OVERRIDES is set), e.g. to repeat one into an existing OUT_DIR
+#   STORM_*                  read storm settings, e.g. STORM_SUBSCRIBERS=80, see bn-read-storm.js
+#   CAPACITY_WARMUP_BLOCKS   capacity mode: blocks published before the sweeps (default 300)
+#   CAPACITY_RECENT_RETENTION capacity mode: blocks kept in recent storage, older ones only in historic zips
+#                            (default 100)
+#   CAPACITY_SWEEPS          capacity mode: the sweeps to run (default "get_block:recent get_block:historic
+#                            subscribers")
+#   CAPACITY_STEP_SECONDS    capacity mode: how long each load level is measured (default 30)
+#   CAPACITY_SUBSCRIBER_LEVELS capacity mode: live subscriber counts to measure (default "0 2 4 8 16"); 0 is the
+#                            node's cost without subscribers
+#   CAPACITY_*               other getBlock sweep settings, e.g. CAPACITY_LEVELS=1,8,64, see bn-capacity.js
+set -euo pipefail
+
+readonly MODE="${1:-local}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+readonly REPO_ROOT
+readonly K6_DIR="${REPO_ROOT}/tools-and-tests/k6"
+
+readonly OUT_DIR="${OUT_DIR:-${REPO_ROOT}/build/throttle-bench/$(date +%Y%m%d-%H%M%S)}"
+export BLOCK_NODE_URL="${BLOCK_NODE_URL:-localhost:40840}"
+readonly BN_METRICS_URL="${BN_METRICS_URL:-http://localhost:16007/metrics}"
+readonly SCRAPE_INTERVAL_SECONDS="${SCRAPE_INTERVAL_SECONDS:-5}"
+readonly EVENTS_PER_BLOCK="${EVENTS_PER_BLOCK:-100}"
+readonly TRANSACTIONS_PER_EVENT="${TRANSACTIONS_PER_EVENT:-100}"
+readonly TRANSACTION_BODY_BYTES="${TRANSACTION_BODY_BYTES:-820}"
+readonly MILLIS_PER_BLOCK="${MILLIS_PER_BLOCK:-1000}"
+readonly WARMUP_BLOCKS="${WARMUP_BLOCKS:-120}"
+readonly CAPACITY_WARMUP_BLOCKS="${CAPACITY_WARMUP_BLOCKS:-300}"
+readonly CAPACITY_RECENT_RETENTION="${CAPACITY_RECENT_RETENTION:-100}"
+readonly CAPACITY_SWEEPS="${CAPACITY_SWEEPS:-get_block:recent get_block:historic subscribers}"
+# Exported so bn-capacity.js measures each getBlock level for as long as each subscriber level.
+export CAPACITY_STEP_SECONDS="${CAPACITY_STEP_SECONDS:-30}"
+readonly CAPACITY_SUBSCRIBER_LEVELS="${CAPACITY_SUBSCRIBER_LEVELS:-0 2 4 8 16}"
+# Time for every consumer of a level to start its JVM and subscribe before the level is measured.
+readonly CONSUMER_CONNECT_SECONDS=10
+# Time for the consumers of a level to exit, and the node to close their sessions, before the next level.
+readonly CONSUMER_SETTLE_SECONDS=10
+readonly SIMULATOR="${REPO_ROOT}/tools-and-tests/simulator/build/install/simulator/bin/simulator"
+readonly NODE_PORT="${BLOCK_NODE_URL##*:}"
+readonly STARTUP_TIMEOUT_SECONDS=300
+# Where :app:runWithCleanStorage keeps the newest blocks.
+readonly LIVE_BLOCKS_DIR="${REPO_ROOT}/block-node/app/build/block-node-storage/files-live"
+
+# Metrics the summary reads; everything else the node exports is dropped to keep the scrape small.
+readonly SCRAPED_METRICS='^blocknode_(throttle_|bulkhead_read_|get_block_|subscriber_|publisher_(blocks_|receive_latency)|verification_block|files_recent_(blocks_written|persistence)|hashing_block_time|app_)|^(process_|jvm_)'
+
+# Every node-wide ceiling out of reach and the subscriber ceiling off: admission control as close to
+# off as configuration allows.
+readonly CEILINGS_OFF=(
+    THROTTLE_GLOBAL_SERVER_STATUS_MAX_CONCURRENT=1000000
+    THROTTLE_GLOBAL_SERVER_STATUS_DETAIL_MAX_CONCURRENT=1000000
+    THROTTLE_GLOBAL_GET_ADDRESS_BOOK_MAX_CONCURRENT=1000000
+    THROTTLE_GLOBAL_GET_TSS_DATA_MAX_CONCURRENT=1000000
+    THROTTLE_GLOBAL_GET_BLOCK_MAX_CONCURRENT=1000000
+    THROTTLE_GLOBAL_SUBSCRIBE_BLOCK_STREAM_MAX_CONCURRENT=1000000
+    SUBSCRIBER_THROTTLE_ENABLED=false
+)
+
+# A read bulkhead the storm fills (acceptance test 8). A read holds its permit only for the storage read,
+# a few milliseconds, so only a pool this small is full often enough to refuse calls. The getBlock
+# ceiling stays at its default, above the pool, so both call paths compete for the same permits.
+readonly SMALL_BULKHEAD=(
+    BLOCKREADBULKHEAD_PERMITS=2
+)
+
+node_gradle_pid=""
+publisher_gradle_pid=""
+scraper_pid=""
+consumer_pids=()
+
+log() {
+    printf '%s %s\n' "$(date +%H:%M:%S)" "$*"
+}
+
+die() {
+    log "ERROR: $*" >&2
+    exit 1
+}
+
+# macOS date has no millisecond format.
+now_millis() {
+    python3 -c 'import time; print(int(time.time() * 1000))'
+}
+
+# The pid of the process listening on a local TCP port, empty if none.
+listener_pid() {
+    lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -1 || true
+}
+
+wait_for_listener() {
+    local port="$1" deadline=$((SECONDS + STARTUP_TIMEOUT_SECONDS))
+    until [[ -n "$(listener_pid "${port}")" ]]; do
+        ((SECONDS < deadline)) || die "nothing listening on port ${port} after ${STARTUP_TIMEOUT_SECONDS}s"
+        sleep 1
+    done
+}
+
+# Sends SIGTERM to whatever listens on the port, then waits for the Gradle client that started it.
+stop_listener() {
+    local port="$1" gradle_pid="$2" pid
+    pid="$(listener_pid "${port}")"
+    if [[ -n "${pid}" ]]; then
+        kill -TERM "${pid}" 2>/dev/null || true
+    fi
+    if [[ -n "${gradle_pid}" ]]; then
+        wait "${gradle_pid}" 2>/dev/null || true
+    fi
+}
+
+# The newest block the node has persisted, from its metrics; -1 before the first block.
+newest_block() {
+    curl -fsS "${BN_METRICS_URL}" 2>/dev/null |
+        awk '/^blocknode_files_recent_blocks_written_total[ {]/ {sum += $NF; seen = 1} END {print (seen ? sum - 1 : -1)}'
+}
+
+wait_for_blocks() {
+    local wanted="$1"
+    local deadline=$((SECONDS + STARTUP_TIMEOUT_SECONDS + wanted * 2)) newest
+    log "waiting for ${wanted} blocks"
+    while :; do
+        newest="$(newest_block)"
+        ((newest + 1 >= wanted)) && break
+        ((SECONDS < deadline)) || die "only $((newest + 1)) of ${wanted} blocks after waiting"
+        sleep 2
+    done
+}
+
+# Appends every scraped metric line as "epochMillis line", plus, when local, the node's CPU%, RSS in KB
+# and total bytes received and sent.
+start_scraper() {
+    local run_dir="$1" node_pid="${2:-}"
+    (
+        while :; do
+            local now
+            now="$(now_millis)"
+            curl -fsS --max-time 4 "${BN_METRICS_URL}" 2>/dev/null |
+                grep -E "${SCRAPED_METRICS}" | sed "s/^/${now} /" >>"${run_dir}/metrics.log" || true
+            if [[ -n "${node_pid}" ]]; then
+                local usage traffic
+                usage="$(ps -o %cpu=,rss= -p "${node_pid}" 2>/dev/null || true)"
+                traffic="$(nettop -P -L 1 -p "${node_pid}" -x -J bytes_in,bytes_out 2>/dev/null |
+                    awk -F, 'NR == 2 {print $2, $3}' || true)"
+                if [[ -n "${usage}" && -n "${traffic}" ]]; then
+                    echo "${now} ${usage} ${traffic}" | tr -s ' ' >>"${run_dir}/process.log"
+                fi
+            fi
+            sleep "${SCRAPE_INTERVAL_SECONDS}"
+        done
+    ) &
+    scraper_pid=$!
+}
+
+stop_scraper() {
+    if [[ -n "${scraper_pid}" ]]; then
+        kill "${scraper_pid}" 2>/dev/null || true
+        wait "${scraper_pid}" 2>/dev/null || true
+        scraper_pid=""
+    fi
+}
+
+# Starts the node with clean storage; extra arguments are NAME=value environment overrides.
+start_node() {
+    local run_dir="$1"
+    shift
+    local state_dir="${run_dir}/node-state"
+    mkdir -p "${state_dir}"
+    [[ -z "$(listener_pid "${NODE_PORT}")" ]] || die "port ${NODE_PORT} is already in use"
+    log "starting the node ($*)"
+    (
+        cd "${REPO_ROOT}"
+        # The defaults live under /opt, which a developer machine usually cannot write.
+        export APP_STATE_TSS_BOOTSTRAP_FILE_PATH="${state_dir}/tss-bootstrap-roster.json"
+        export APP_STATE_TSS_HISTORY_FILE_PATH="${state_dir}/tss-history.json"
+        export APP_STATE_RSA_BOOTSTRAP_FILE_PATH="${state_dir}/rsa-bootstrap-roster.json"
+        export APP_STATE_BLOCK_RANGES_FILE_PATH="${state_dir}/block-ranges.json"
+        export APP_STATE_KNOWN_PUBLISHERS_FILE_PATH="${state_dir}/known-publishers.json"
+        export APP_STATE_INBOUND_PARTNERS_FILE_PATH="${state_dir}/inbound-partners.json"
+        export APP_STATE_OUTBOUND_PARTNERS_FILE_PATH="${state_dir}/outbound-partners.json"
+        export VERIFICATION_DUMP_DIRECTORY_PATH="${state_dir}/verification-dumps"
+        export STATE_MANAGEMENT_SNAPSHOT_RECENT_PATH="${state_dir}/state-snapshot"
+        for override in "$@"; do
+            export "${override?}"
+        done
+        exec ./gradlew :app:runWithCleanStorage --console=plain
+    ) >"${run_dir}/node.log" 2>&1 &
+    node_gradle_pid=$!
+    wait_for_listener "${NODE_PORT}"
+}
+
+stop_node() {
+    log "stopping the node"
+    stop_listener "${NODE_PORT}" "${node_gradle_pid}"
+    node_gradle_pid=""
+}
+
+start_publisher() {
+    local run_dir="$1"
+    log "starting the publisher: ${EVENTS_PER_BLOCK} events x ${TRANSACTIONS_PER_EVENT} transactions per block"
+    (
+        cd "${REPO_ROOT}"
+        export GRPC_PORT="${NODE_PORT}"
+        export GENERATOR_MIN_EVENTS_PER_BLOCK="${EVENTS_PER_BLOCK}"
+        export GENERATOR_MAX_EVENTS_PER_BLOCK="${EVENTS_PER_BLOCK}"
+        export GENERATOR_MIN_TRANSACTIONS_PER_EVENT="${TRANSACTIONS_PER_EVENT}"
+        export GENERATOR_MAX_TRANSACTIONS_PER_EVENT="${TRANSACTIONS_PER_EVENT}"
+        export GENERATOR_TRANSACTION_BODY_BYTES="${TRANSACTION_BODY_BYTES}"
+        export BLOCK_STREAM_STREAMING_MODE=MILLIS_PER_BLOCK
+        export BLOCK_STREAM_MILLISECONDS_PER_BLOCK="${MILLIS_PER_BLOCK}"
+        # The default stops the stream after 100,000 items, a few blocks at this size.
+        export BLOCK_STREAM_MAX_BLOCK_ITEMS_TO_STREAM=2000000000
+        exec ./gradlew :simulator:runPublisherClient --console=plain
+    ) >"${run_dir}/publisher.log" 2>&1 &
+    publisher_gradle_pid=$!
+}
+
+stop_publisher() {
+    log "stopping the publisher"
+    # The simulator's own metrics port identifies its JVM.
+    stop_listener 16008 "${publisher_gradle_pid}"
+    publisher_gradle_pid=""
+}
+
+run_storm() {
+    local run_dir="$1"
+    log "running the read storm"
+    now_millis >"${run_dir}/storm-start-millis"
+    (
+        cd "${K6_DIR}/src/throttle"
+        # Lower priority, so the load generator sharing this machine takes CPU from the node as little as
+        # possible, closer to clients on other hosts.
+        K6_CSV_TIME_FORMAT=unix_milli nice -n 10 k6 run --quiet \
+            --out "csv=${run_dir}/k6-samples.csv" \
+            --summary-export "${run_dir}/k6-summary.json" \
+            bn-read-storm.js
+    ) >"${run_dir}/k6.log" 2>&1 || log "k6 reported failed thresholds, see ${run_dir}/k6.log"
+}
+
+# Mean size of the ten newest stored blocks, on disk (zstd) and on the wire (uncompressed).
+measure_block_size() {
+    local run_dir="$1" files
+    files="$(find "${LIVE_BLOCKS_DIR}" -name '*.blk.zstd' 2>/dev/null | sort | tail -10)"
+    if [[ -z "${files}" ]]; then
+        log "no stored blocks found under ${LIVE_BLOCKS_DIR}"
+        return
+    fi
+    # shellcheck disable=SC2086 # one path per word
+    {
+        cat ${files} | wc -c
+        zstd -dc ${files} | wc -c
+        wc -l <<<"${files}"
+    } | tr -s ' \n' ' ' | awk '{printf "%.2f MB on disk, %.2f MB uncompressed (mean of %d blocks)\n", $1 / $3 / 1e6, $2 / $3 / 1e6, $3}' \
+        >"${run_dir}/block-size.txt"
+    log "block size: $(cat "${run_dir}/block-size.txt")"
+}
+
+# One full configuration locally: fresh node, publisher, warm-up, scraped storm, shutdown.
+run_local_config() {
+    local label="$1"
+    shift
+    local run_dir="${OUT_DIR}/${label}"
+    mkdir -p "${run_dir}"
+    log "=== configuration ${label}"
+    start_node "${run_dir}" "$@"
+    start_publisher "${run_dir}"
+    wait_for_blocks "${WARMUP_BLOCKS}"
+    start_scraper "${run_dir}" "$(listener_pid "${NODE_PORT}")"
+    run_storm "${run_dir}"
+    stop_scraper
+    stop_publisher
+    measure_block_size "${run_dir}"
+    stop_node
+}
+
+# Starts `count` simulator consumers, each a live subscription from the newest block.
+start_consumers() {
+    local run_dir="$1" count="$2" consumer
+    for ((consumer = 1; consumer <= count; consumer++)); do
+        BLOCK_STREAM_SIMULATOR_MODE=CONSUMER PROMETHEUS_ENDPOINT_ENABLED=false GRPC_PORT="${NODE_PORT}" \
+            JAVA_OPTS="-Xmx512m" nice -n 10 "${SIMULATOR}" >"${run_dir}/consumer-${count}-${consumer}.log" 2>&1 &
+        consumer_pids+=("$!")
+    done
+}
+
+stop_consumers() {
+    local pid
+    # The expansion guards an empty array, which bash 3 treats as unset under set -u.
+    for pid in ${consumer_pids[@]+"${consumer_pids[@]}"}; do
+        kill -TERM "${pid}" 2>/dev/null || true
+        wait "${pid}" 2>/dev/null || true
+    done
+    consumer_pids=()
+}
+
+# Live subscriber cost: each level of CAPACITY_SUBSCRIBER_LEVELS consumers is measured for
+# CAPACITY_STEP_SECONDS, and its time window is appended to subscriber-levels.log as "level startMillis
+# endMillis" for summarize.py to line up with the node's CPU, egress and open subscriptions.
+run_subscriber_sweep() {
+    local run_dir="$1" level start
+    log "building the simulator for the consumers"
+    (cd "${REPO_ROOT}" && ./gradlew :simulator:installDist --console=plain) >"${run_dir}/simulator-build.log" 2>&1 ||
+        die "simulator build failed, see ${run_dir}/simulator-build.log"
+    : >"${run_dir}/subscriber-levels.log"
+    for level in ${CAPACITY_SUBSCRIBER_LEVELS}; do
+        log "capacity sweep subscribers: ${level}"
+        start_consumers "${run_dir}" "${level}"
+        sleep "${CONSUMER_CONNECT_SECONDS}"
+        start="$(now_millis)"
+        sleep "${CAPACITY_STEP_SECONDS}"
+        echo "${level} ${start} $(now_millis)" >>"${run_dir}/subscriber-levels.log"
+        stop_consumers
+        sleep "${CONSUMER_SETTLE_SECONDS}"
+    done
+}
+
+# Capacity calibration: the node's own limits, with admission control out of the way.
+run_capacity() {
+    local run_dir="${OUT_DIR}/capacity"
+    mkdir -p "${run_dir}"
+    log "=== capacity"
+    start_node "${run_dir}" "${CEILINGS_OFF[@]}" BLOCKREADBULKHEAD_PERMITS=1000 \
+        FILES_RECENT_BLOCK_RETENTION_THRESHOLD="${CAPACITY_RECENT_RETENTION}" \
+        FILES_HISTORIC_POWERS_OF_TEN_PER_ZIP_FILE_CONTENTS=1
+    start_publisher "${run_dir}"
+    wait_for_blocks "${CAPACITY_WARMUP_BLOCKS}"
+    start_scraper "${run_dir}" "$(listener_pid "${NODE_PORT}")"
+    local sweep
+    for sweep in ${CAPACITY_SWEEPS}; do
+        case "${sweep}" in
+            get_block:recent | get_block:historic)
+                log "capacity sweep ${sweep}"
+                (
+                    cd "${K6_DIR}/src/throttle"
+                    CAPACITY_RANGE="${sweep##*:}" K6_CSV_TIME_FORMAT=unix_milli \
+                        nice -n 10 k6 run --quiet --out "csv=${run_dir}/k6-get_block-${sweep##*:}.csv" bn-capacity.js
+                ) >"${run_dir}/k6-get_block-${sweep##*:}.log" 2>&1 ||
+                    log "k6 failed, see ${run_dir}/k6-get_block-${sweep##*:}.log"
+                ;;
+            subscribers) run_subscriber_sweep "${run_dir}" ;;
+            *) die "unknown capacity sweep ${sweep}" ;;
+        esac
+    done
+    stop_scraper
+    stop_publisher
+    measure_block_size "${run_dir}"
+    stop_node
+}
+
+# Acceptance test 11: a removed per-client setting is reported in one WARNING at startup.
+check_removed_setting_warning() {
+    local run_dir="${OUT_DIR}/removed-setting"
+    mkdir -p "${run_dir}"
+    log "=== removed per-client setting"
+    start_node "${run_dir}" THROTTLE_SERVERSTATUS_RATE_PER_SECOND=50
+    stop_node
+}
+
+cleanup() {
+    stop_consumers
+    stop_scraper
+    [[ -z "${publisher_gradle_pid}" ]] || stop_publisher
+    [[ -z "${node_gradle_pid}" ]] || stop_node
+}
+
+main() {
+    command -v k6 >/dev/null || die "k6 is not installed"
+    mkdir -p "${OUT_DIR}"
+    trap cleanup EXIT
+    # Exiting on a signal runs the EXIT trap, so an interrupted run never leaves the node running.
+    trap 'exit 130' INT TERM
+    case "${MODE}" in
+        local)
+            local config
+            for config in ${CONFIGS:-on off bulkhead sized removed-setting}; do
+                case "${config}" in
+                    on) run_local_config on ;;
+                    off) run_local_config off "${CEILINGS_OFF[@]}" ;;
+                    bulkhead) run_local_config bulkhead "${SMALL_BULKHEAD[@]}" ;;
+                    sized)
+                        if [[ -n "${SIZED_OVERRIDES:-}" ]]; then
+                            local -a sized
+                            read -r -a sized <<<"${SIZED_OVERRIDES}"
+                            run_local_config sized "${sized[@]}"
+                        fi
+                        ;;
+                    removed-setting) check_removed_setting_warning ;;
+                    *) die "unknown configuration ${config}" ;;
+                esac
+            done
+            ;;
+        capacity)
+            run_capacity
+            ;;
+        remote)
+            local run_dir="${OUT_DIR}/${CONFIG_LABEL:-remote}"
+            mkdir -p "${run_dir}"
+            start_scraper "${run_dir}"
+            run_storm "${run_dir}"
+            stop_scraper
+            ;;
+        *)
+            die "unknown mode ${MODE}; use local, remote or capacity"
+            ;;
+    esac
+    python3 "${SCRIPT_DIR}/summarize.py" "${OUT_DIR}"
+    log "results in ${OUT_DIR}/summary.md"
+}
+
+main
