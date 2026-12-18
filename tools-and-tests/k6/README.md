@@ -50,7 +50,15 @@ The `./tools-and-tests/k6/src/throttle` directory checks the API throttle (see
 [Throttle Configuration](../../docs/block-node/configuration.md#throttle-configuration)).
 `bn-read-storm.js` runs heavy subscribe and `getBlock` traffic and checks that the newest block does not stall while a
 consensus node publishes. Its settings are in `configs.readStormConfigs` in `data.json`. Run it with `k6 run` against a
-node that a consensus node is publishing to.
+node that a consensus node is publishing to. `BLOCK_NODE_URL` overrides `configs.blockNodeUrl`, and `STORM_<SETTING>`
+overrides one setting, e.g. `STORM_GET_BLOCK_RATE=200` or `STORM_SUBSCRIBERS=80`.
+
+`bn-capacity.js` measures how much `getBlock` and live subscriber load a node serves, one load level at a time, for the
+[admission control tuning guide](../../docs/block-node/operations/tuning-admission-control.md). Its settings are
+`CAPACITY_*` environment variables, described at the top of the script.
+
+[`tools-and-tests/scripts/throttle-bench/run.sh`](../scripts/throttle-bench/run.sh) runs both against a local node and
+simulator publisher, or a remote node, scrapes the node's metrics and writes a summary.
 
 ### Smoke Tests
 

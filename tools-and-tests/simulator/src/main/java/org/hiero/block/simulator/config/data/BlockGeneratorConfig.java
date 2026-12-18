@@ -24,6 +24,10 @@ import org.hiero.block.simulator.config.types.GenerationMode;
  * @param startBlockNumber the optional start block number for the BlockAsFileLargeDataSets manager
  * @param endBlockNumber the optional end block number for the BlockAsFileLargeDataSets manager
  * @param invalidBlockHash if set to true, will send invalid block root hash
+ * @param shardNum the shard number of the crafted blocks
+ * @param realmNum the realm number of the crafted blocks
+ * @param transactionBodyBytes the size of each crafted transaction's body, so crafted blocks can match the
+ *     size of real blocks; {@code 0} leaves the body empty
  */
 // spotless:off
 @ConfigData("generator")
@@ -41,7 +45,8 @@ public record BlockGeneratorConfig(
         @Loggable @ConfigProperty(defaultValue = "-1") int endBlockNumber,
         @Loggable @ConfigProperty(defaultValue = "false") boolean invalidBlockHash,
         @Loggable @ConfigProperty(defaultValue = "0") int shardNum,
-        @Loggable @ConfigProperty(defaultValue = "0") int realmNum) {
+        @Loggable @ConfigProperty(defaultValue = "0") int realmNum,
+        @Loggable @ConfigProperty(defaultValue = "0") @Min(0) int transactionBodyBytes) {
 // spotless:on
 
     /**
@@ -103,6 +108,7 @@ public record BlockGeneratorConfig(
         private boolean invalidBlockHash = false;
         private int shardNum = 0;
         private int realmNum = 0;
+        private int transactionBodyBytes = 0;
 
         /**
          * Creates a new instance of the {@code Builder} class with default configuration values.
@@ -245,6 +251,17 @@ public record BlockGeneratorConfig(
         }
 
         /**
+         * Sets the size of each crafted transaction's body.
+         *
+         * @param transactionBodyBytes the body size in bytes, {@code 0} for an empty body
+         * @return this {@code Builder} instance
+         */
+        public Builder transactionBodyBytes(int transactionBodyBytes) {
+            this.transactionBodyBytes = transactionBodyBytes;
+            return this;
+        }
+
+        /**
          * Builds a new {@link BlockGeneratorConfig} instance with the configured values.
          *
          * @return a new {@code BlockGeneratorConfig}
@@ -263,7 +280,8 @@ public record BlockGeneratorConfig(
                     endBlockNumber,
                     invalidBlockHash,
                     shardNum,
-                    realmNum);
+                    realmNum,
+                    transactionBodyBytes);
         }
     }
 }

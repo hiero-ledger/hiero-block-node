@@ -51,24 +51,24 @@ public final class ThrottleMetrics {
                         .addDynamicLabelNames(LABEL_SERVICE, LABEL_METHOD));
     }
 
-    /// Records one call's outcome against the shared counter.
+    /// Returns the shared counter's measurement for one method and outcome. A gate looks this up once
+    /// at construction and increments it per call, so the call path never builds label values or
+    /// searches the counter's measurements.
     ///
     /// @param service the throttled service's name, e.g. `delegate.serviceName()`
-    /// @param method the specific method this call hit
-    /// @param outcome what happened to this call
-    /// @return the measurement just incremented; most callers can ignore this
+    /// @param method the specific method the calls hit
+    /// @param outcome what happened to the calls
+    /// @return the measurement to increment once per call with that outcome
     @NonNull
-    LongCounter.Measurement recordCall(
+    LongCounter.Measurement callsMeasurement(
             @NonNull final String service, @NonNull final String method, @NonNull final Outcome outcome) {
-        final LongCounter.Measurement measurement = callsCounter.getOrCreateLabeled(
+        return callsCounter.getOrCreateLabeled(
                 LABEL_SERVICE,
                 service,
                 LABEL_METHOD,
                 method,
                 LABEL_OUTCOME,
                 outcome.name().toLowerCase(Locale.ROOT));
-        measurement.increment();
-        return measurement;
     }
 
     /// Registers one [GlobalConcurrencyGate]'s in-flight count and its ceiling under the same
@@ -95,7 +95,7 @@ public final class ThrottleMetrics {
                 .increment(count);
     }
 
-    /// What happened to one call, for [#recordCall]'s `outcome` label.
+    /// What happened to one call, for [#callsMeasurement]'s `outcome` label.
     enum Outcome {
         /// The call was admitted under its method's node-wide ceiling.
         ADMITTED,

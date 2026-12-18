@@ -90,10 +90,48 @@ function classifyUnary(response) {
     return "unexpected";
 }
 
+/**
+ * Returns the Block Node to test: the BLOCK_NODE_URL environment variable if set, else data.json's.
+ *
+ * @param data the data.json config
+ * @return host:port of the Block Node
+ */
+function blockNodeUrl(data) {
+    return __ENV.BLOCK_NODE_URL || data.blockNodeUrl;
+}
+
+/**
+ * Returns a copy of a numeric data.json config section with each key overridable from the
+ * environment, so a harness can change load and durations without editing data.json. The variable
+ * name is the prefix plus the key in upper snake case: with prefix "STORM_", "getBlockRate" is
+ * read from STORM_GET_BLOCK_RATE.
+ *
+ * @param section the data.json config section, every value a number
+ * @param prefix the environment variable prefix
+ * @return the section with any overridden values
+ */
+function withEnvOverrides(section, prefix) {
+    const resolved = {};
+    for (const [key, value] of Object.entries(section)) {
+        const name = prefix + key.replace(/([A-Z])/g, "_$1").toUpperCase();
+        const override = __ENV[name];
+        if (override === undefined || override === "") {
+            resolved[key] = value;
+        } else if (Number.isNaN(Number(override))) {
+            fail(`${name} must be a number, was "${override}"`);
+        } else {
+            resolved[key] = Number(override);
+        }
+    }
+    return resolved;
+}
+
 export {
     UINT64_MAX,
     isNodeRejection,
     connectOrFail,
     availableBlocks,
     classifyUnary,
+    blockNodeUrl,
+    withEnvOverrides,
 };

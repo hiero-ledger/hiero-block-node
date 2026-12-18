@@ -7,6 +7,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.hiero.metrics.LongCounter;
 
 /// The node-wide concurrency ceiling for one throttled method, shared by every client of that
 /// method. Each method has its own gate, since each represents its own allocation of the node's
@@ -21,6 +22,8 @@ final class GlobalConcurrencyGate {
     private final String service;
     private final String method;
     private final long maxPermitHoldNanos;
+    private final LongCounter.Measurement admittedCalls;
+    private final LongCounter.Measurement rejectedCalls;
     private final AtomicInteger inFlight = new AtomicInteger();
     /// Permits admitted and not yet released. Membership ends on release, so the set is bounded by
     /// in-flight calls, never by traffic; [#reapExpiredPermits] scans it for permits held too long.
@@ -41,6 +44,9 @@ final class GlobalConcurrencyGate {
         this.method = method;
         this.maxPermitHoldNanos =
                 Duration.ofSeconds(limit.maxPermitHoldSeconds()).toNanos();
+        this.admittedCalls = throttleMetrics.callsMeasurement(service, method, ThrottleMetrics.Outcome.ADMITTED);
+        this.rejectedCalls =
+                throttleMetrics.callsMeasurement(service, method, ThrottleMetrics.Outcome.REJECTED_GLOBAL_CONCURRENCY);
     }
 
     /// Admits a call if the ceiling has not been reached.
@@ -56,10 +62,10 @@ final class GlobalConcurrencyGate {
     @NonNull
     AdmissionResult tryAdmit(final long nowNanos) {
         if (!tryReserve()) {
-            throttleMetrics.recordCall(service, method, ThrottleMetrics.Outcome.REJECTED_GLOBAL_CONCURRENCY);
+            rejectedCalls.increment();
             return AdmissionResult.rejected("node-wide concurrency limit reached for " + service + "." + method);
         }
-        throttleMetrics.recordCall(service, method, ThrottleMetrics.Outcome.ADMITTED);
+        admittedCalls.increment();
         final Permit permit = new Permit(nowNanos);
         livePermits.add(permit);
         return AdmissionResult.admitted(permit::release);

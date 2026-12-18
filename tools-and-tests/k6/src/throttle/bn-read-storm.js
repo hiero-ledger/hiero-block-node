@@ -7,6 +7,7 @@
 // only resumes later or never does.
 //
 // Run it while a consensus node publishes; it loads the node-wide ceilings and the read bulkhead.
+// BLOCK_NODE_URL and STORM_<SETTING> environment variables override data.json, see withEnvOverrides.
 // Compare publisher latency and acknowledgements across the phases with the node's publisher
 // metrics; this script only fails if the newest block stalls during the storm.
 
@@ -21,15 +22,19 @@ import {
 } from "../lib/grpc.js";
 import {
     availableBlocks,
+    blockNodeUrl,
     classifyUnary,
     connectOrFail,
     isNodeRejection,
+    withEnvOverrides,
 } from "../lib/throttle.js";
 
 const data = new SharedArray("BN Test Configs", function () {
     return JSON.parse(open("../../data.json")).configs;
 })[0];
-const storm = data.readStormConfigs;
+// Every setting can be overridden with STORM_<SETTING>, e.g. STORM_GET_BLOCK_RATE=200.
+const storm = withEnvOverrides(data.readStormConfigs, "STORM_");
+const nodeUrl = blockNodeUrl(data);
 const stormStartSeconds = storm.baselineSeconds;
 const stormEndSeconds = storm.baselineSeconds + storm.stormSeconds;
 const totalSeconds = stormEndSeconds + storm.recoverySeconds;
@@ -111,7 +116,7 @@ function sleepMillis(millis) {
  * @return the first and last available block, as strings
  */
 export function setup() {
-    connectOrFail(client, data.blockNodeUrl);
+    connectOrFail(client, nodeUrl);
     const blocks = availableBlocks(client);
     client.close();
     return { first: blocks.first.toString(), last: blocks.last.toString() };
@@ -127,7 +132,7 @@ let lastAdvanceAt = 0;
  */
 export async function monitor() {
     if (vu.iterationInScenario === 0) {
-        connectOrFail(client, data.blockNodeUrl);
+        connectOrFail(client, nodeUrl);
     }
     const response = new ServerStatusRequest(client).invoke({
         tags: { name: "monitor_server_status" },
@@ -152,13 +157,15 @@ export async function monitor() {
 /** Streams a bounded range of the oldest blocks, so every session reads through the bulkhead. */
 export async function catchUpSubscriber(blockRange) {
     if (vu.iterationInScenario === 0) {
-        connectOrFail(client, data.blockNodeUrl);
+        connectOrFail(client, nodeUrl);
     }
     const first = BigInt(blockRange.first);
     const last = BigInt(blockRange.last);
     const endBlock = first + BigInt(storm.blocksPerSubscription - 1);
     const stream = new SubscribeBlockStreamRequest(client).invoke({
         tags: { name: "storm_subscribe" },
+        // Only how the stream ends is used; decoding every block would load k6, not the node.
+        discardResponseMessage: true,
     });
     const finished = new Promise((resolve) => {
         stream.on("error", (error) =>
@@ -186,7 +193,7 @@ export async function catchUpSubscriber(blockRange) {
 /** Reads one random block from the range available at setup. */
 export function getBlockReader(blockRange) {
     if (vu.iterationInScenario === 0) {
-        connectOrFail(client, data.blockNodeUrl);
+        connectOrFail(client, nodeUrl);
     }
     const first = BigInt(blockRange.first);
     const span = Number(BigInt(blockRange.last) - first) + 1;
@@ -195,6 +202,8 @@ export function getBlockReader(blockRange) {
         blockNumber.toString(),
         {
             tags: { name: "storm_get_block" },
+            // Only the status is used; decoding a large block would load k6, not the node.
+            discardResponseMessage: true,
         }
     );
     getBlockOutcomes[classifyUnary(response)].add(1);

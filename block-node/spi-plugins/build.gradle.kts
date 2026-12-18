@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-plugins { id("org.hiero.gradle.module.library") }
+plugins {
+    id("org.hiero.gradle.module.library")
+    id("org.hiero.gradle.feature.benchmark")
+}
 
 description = "Hiero Block Node Plugin SPI"
 
@@ -18,4 +21,9 @@ testModuleInfo {
     requires("com.github.luben.zstd_jni")
     requires("org.junit.jupiter.api")
     requires("org.junit.jupiter.params")
+}
+
+jmhModuleInfo {
+    requires("org.hiero.block.node.spi")
+    requires("jmh.core")
 }

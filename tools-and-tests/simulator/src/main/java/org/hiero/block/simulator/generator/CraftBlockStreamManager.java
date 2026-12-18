@@ -286,7 +286,8 @@ public class CraftBlockStreamManager implements BlockStreamManager {
             blockItemsUnparsed.add(eventHeaderHandler.unparseBlockItem());
             final int transactionsNumber = minTransactionsPerEvent; // for deterministic testing
             for (int j = 0; j < transactionsNumber; j++) {
-                final ItemHandler eventTransactionHandler = new SignedTransactionHandler();
+                final ItemHandler eventTransactionHandler =
+                        new SignedTransactionHandler(blockGeneratorConfig.transactionBodyBytes());
                 items.add(eventTransactionHandler);
                 blockItemsUnparsed.add(eventTransactionHandler.unparseBlockItem());
 
