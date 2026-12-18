@@ -25,6 +25,9 @@ class ThrottleMetricsTest {
     private static final long SECOND = 1_000_000_000L;
     /// The registry prefixes every metric name with the node's metrics namespace.
     private static final String PREFIX = "blocknode_";
+    private static final int CEILING = 10;
+    private static final String ADMITTED = "admitted";
+    private static final String REJECTED = "rejected_global_concurrency";
 
     private SumReadingExporter exporter;
     private GlobalConcurrencyGate gate;
@@ -35,7 +38,7 @@ class ThrottleMetricsTest {
         final MetricRegistry registry =
                 MetricRegistry.builder().setMetricsExporter(exporter).build();
         final ThrottleMetrics metrics = new ThrottleMetrics(registry);
-        gate = new GlobalConcurrencyGate(new ConcurrencyLimit(10, 10), metrics, "svc", "method");
+        gate = new GlobalConcurrencyGate(new ConcurrencyLimit(CEILING, 10), metrics, "svc", "method");
         metrics.observeGate("svc", "method", gate);
     }
 
@@ -79,13 +82,55 @@ class ThrottleMetricsTest {
         assertEquals(10, exporter.sums().get(PREFIX + "throttle_in_flight_limit"));
     }
 
-    /// A test [MetricsExporter] that sums each metric's long measurements across its label sets.
+    @Test
+    @DisplayName("Both throttle_calls outcome series exist at 0 before any call, so alerts see them from startup")
+    void callOutcomeSeriesExistBeforeAnyCall() {
+        assertEquals(Map.of(ADMITTED, 0L, REJECTED, 0L), exporter.callsByOutcome());
+    }
+
+    @Test
+    @DisplayName("An admitted call is counted under outcome admitted only")
+    void admittedCallCountedAsAdmitted() {
+        gate.tryAdmit(NOW);
+
+        assertEquals(Map.of(ADMITTED, 1L, REJECTED, 0L), exporter.callsByOutcome());
+    }
+
+    @Test
+    @DisplayName("A call over the ceiling is counted under outcome rejected_global_concurrency only")
+    void rejectedCallCountedAsRejected() {
+        for (int admitted = 0; admitted < CEILING; admitted++) {
+            gate.tryAdmit(NOW);
+        }
+        gate.tryAdmit(NOW);
+
+        assertEquals(Map.of(ADMITTED, (long) CEILING, REJECTED, 1L), exporter.callsByOutcome());
+    }
+
+    /// A test [MetricsExporter] that sums each metric's long measurements across its label sets, or
+    /// reads `throttle_calls` per outcome.
     private static final class SumReadingExporter implements MetricsExporter {
         private Supplier<MetricRegistrySnapshot> snapshotSupplier;
 
         @Override
         public void setSnapshotSupplier(final Supplier<MetricRegistrySnapshot> snapshotSupplier) {
             this.snapshotSupplier = snapshotSupplier;
+        }
+
+        /// @return each `throttle_calls` series that exists, by its `outcome` label value
+        Map<String, Long> callsByOutcome() {
+            final Map<String, Long> byOutcome = new HashMap<>();
+            for (final MetricSnapshot snapshot : snapshotSupplier.get()) {
+                if (!snapshot.name().equals(PREFIX + "throttle_calls")) {
+                    continue;
+                }
+                final int outcomeIndex = snapshot.dynamicLabelNames().indexOf("outcome");
+                for (final MeasurementSnapshot measurement : snapshot) {
+                    final String outcome = measurement.getDynamicLabelValues().get(outcomeIndex);
+                    byOutcome.merge(outcome, ((LongMeasurementSnapshot) measurement).get(), Long::sum);
+                }
+            }
+            return byOutcome;
         }
 
         Map<String, Long> sums() {

@@ -263,9 +263,11 @@ class SubscriberServicePluginThrottleTest
                     && System.nanoTime() < deadline) {
                 parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
             }
-            assertThat(catchUpDenials())
-                    .as("precondition: the session must be denied bulkhead permits")
-                    .isPositive();
+            // A session that ended early is what the tests check, so only a wait that timed out first
+            // invalidates them: then the idle limit may not have passed yet.
+            assertThat(starved.replies().ended.get() || catchUpDenials() >= DENIALS_PAST_IDLE_LIMIT)
+                    .as("precondition: the session must be denied bulkhead permits for longer than the idle limit")
+                    .isTrue();
             return starved;
         }
 
