@@ -18,11 +18,16 @@
 #             catching up with tools-and-tests/k6/src/throttle/bn-capacity.js, and live subscribers with
 #             simulator consumers. The consumers use grpc-java, which accepts gzip like the Mirror Node importer;
 #             k6's long-lived grpc-go streams end with INTERNAL on blocks this large (#4193).
+#   burst     Short ingest bursts against admitted subscribers: starts the node with its default settings, publishes
+#             EVENTS_PER_BLOCK events per block with bursts of BURST_EVENTS_PER_BLOCK, and holds BURST_SUBSCRIBERS
+#             live simulator consumers from BURST_LEAD_BLOCKS blocks before the first burst to BURST_TAIL_BLOCKS
+#             blocks after the last. summarize.py lines up each block's send and acknowledgement (publisher log)
+#             with its arrival at every consumer (consumer logs), per burst: before, during and after.
 #
-# The local and capacity modes also sample the node process's CPU, memory and traffic with ps and nettop,
+# The local, capacity and burst modes also sample the node process's CPU, memory and traffic with ps and nettop,
 # which needs macOS; elsewhere those columns of the summary are n/a.
 #
-# Usage: tools-and-tests/scripts/throttle-bench/run.sh [local|remote|capacity]
+# Usage: tools-and-tests/scripts/throttle-bench/run.sh [local|remote|capacity|burst]
 #
 # Settings (environment variables):
 #   OUT_DIR                  results directory (default build/throttle-bench/<timestamp>)
@@ -35,6 +40,16 @@
 #   TRANSACTION_BODY_BYTES   simulator transaction body size (default 820: with the crafted items around it, a
 #                            10,000-transaction block is about the 8.86 MB of a real 10K TPS block)
 #   MILLIS_PER_BLOCK         simulator block interval (default 1000)
+#   BURST_EVENTS_PER_BLOCK   simulator events per block during a burst, to step the ingest rate up and back down
+#                            (default 0, no burst; burst mode needs it); BURST_START_BLOCK, BURST_LENGTH_BLOCKS and
+#                            BURST_PERIOD_BLOCKS place the bursts (defaults 120, 30 and 0, a single burst), see
+#                            docs/simulator/configuration.md
+#   BURST_COUNT              burst mode: bursts to record (default 1; above 1 needs BURST_PERIOD_BLOCKS)
+#   BURST_SUBSCRIBERS        burst mode: live consumers held through the bursts (default 8)
+#   BURST_LEAD_BLOCKS        burst mode: blocks recorded before the first burst, with the consumers attached
+#                            (default 60; below BURST_START_BLOCK)
+#   BURST_TAIL_BLOCKS        burst mode: blocks recorded after the last burst, to see recovery (default 180)
+#   BURST_NODE_OVERRIDES     burst mode: NAME=value node settings, separated by spaces (default none)
 #   WARMUP_BLOCKS            blocks published before the storm starts, so there is a range to read (default 120)
 #   CONFIG_LABEL             remote mode: name of the configuration under test (default remote)
 #   SIZED_OVERRIDES          local mode: NAME=value settings for the "sized" configuration, separated by spaces,
@@ -69,6 +84,14 @@ readonly EVENTS_PER_BLOCK="${EVENTS_PER_BLOCK:-100}"
 readonly TRANSACTIONS_PER_EVENT="${TRANSACTIONS_PER_EVENT:-100}"
 readonly TRANSACTION_BODY_BYTES="${TRANSACTION_BODY_BYTES:-820}"
 readonly MILLIS_PER_BLOCK="${MILLIS_PER_BLOCK:-1000}"
+readonly BURST_EVENTS_PER_BLOCK="${BURST_EVENTS_PER_BLOCK:-0}"
+readonly BURST_START_BLOCK="${BURST_START_BLOCK:-120}"
+readonly BURST_LENGTH_BLOCKS="${BURST_LENGTH_BLOCKS:-30}"
+readonly BURST_PERIOD_BLOCKS="${BURST_PERIOD_BLOCKS:-0}"
+readonly BURST_COUNT="${BURST_COUNT:-1}"
+readonly BURST_SUBSCRIBERS="${BURST_SUBSCRIBERS:-8}"
+readonly BURST_LEAD_BLOCKS="${BURST_LEAD_BLOCKS:-60}"
+readonly BURST_TAIL_BLOCKS="${BURST_TAIL_BLOCKS:-180}"
 readonly WARMUP_BLOCKS="${WARMUP_BLOCKS:-120}"
 readonly CAPACITY_WARMUP_BLOCKS="${CAPACITY_WARMUP_BLOCKS:-300}"
 readonly CAPACITY_RECENT_RETENTION="${CAPACITY_RECENT_RETENTION:-100}"
@@ -90,7 +113,7 @@ readonly STARTUP_TIMEOUT_SECONDS=300
 readonly LIVE_BLOCKS_DIR="${REPO_ROOT}/block-node/app/build/block-node-storage/files-live"
 
 # Metrics the summary reads; everything else the node exports is dropped to keep the scrape small.
-readonly SCRAPED_METRICS='^blocknode_(throttle_|bulkhead_read_|get_block_|subscriber_|publisher_(blocks_|receive_latency)|verification_block|files_recent_(blocks_written|persistence)|hashing_block_time|app_)|^(process_|jvm_)'
+readonly SCRAPED_METRICS='^blocknode_(throttle_|bulkhead_read_|get_block_|subscriber_|publisher_(blocks_|receive_latency|highest_block|latest_block|flow_control|block_node_behind|stall_timeouts)|verification_block|files_recent_(blocks_written|persistence)|hashing_block_time|app_)|^(process_|jvm_)'
 
 # Every node-wide ceiling out of reach and the subscriber ceiling off: admission control as close to
 # off as configuration allows.
@@ -156,9 +179,11 @@ stop_listener() {
     fi
 }
 
-# The newest block the node has persisted, from its metrics; -1 before the first block.
+# The newest block the node has persisted, from its metrics; -1 before the first block. The metrics server serves
+# one request at a time and rejects the rest, so a fetch that collides with the scraper's also reports -1, and the
+# caller asks again.
 newest_block() {
-    curl -fsS "${BN_METRICS_URL}" 2>/dev/null |
+    { curl -fsS "${BN_METRICS_URL}" 2>/dev/null || true; } |
         awk '/^blocknode_files_recent_blocks_written_total[ {]/ {sum += $NF; seen = 1} END {print (seen ? sum - 1 : -1)}'
 }
 
@@ -250,6 +275,10 @@ stop_node() {
 start_publisher() {
     local run_dir="$1"
     log "starting the publisher: ${EVENTS_PER_BLOCK} events x ${TRANSACTIONS_PER_EVENT} transactions per block"
+    if ((BURST_EVENTS_PER_BLOCK > 0)); then
+        log "bursts of ${BURST_LENGTH_BLOCKS} blocks at ${BURST_EVENTS_PER_BLOCK} events per block from block" \
+            "${BURST_START_BLOCK}, every ${BURST_PERIOD_BLOCKS} blocks (0: once)"
+    fi
     (
         cd "${REPO_ROOT}"
         export GRPC_PORT="${NODE_PORT}"
@@ -258,6 +287,10 @@ start_publisher() {
         export GENERATOR_MIN_TRANSACTIONS_PER_EVENT="${TRANSACTIONS_PER_EVENT}"
         export GENERATOR_MAX_TRANSACTIONS_PER_EVENT="${TRANSACTIONS_PER_EVENT}"
         export GENERATOR_TRANSACTION_BODY_BYTES="${TRANSACTION_BODY_BYTES}"
+        export GENERATOR_BURST_EVENTS_PER_BLOCK="${BURST_EVENTS_PER_BLOCK}"
+        export GENERATOR_BURST_START_BLOCK="${BURST_START_BLOCK}"
+        export GENERATOR_BURST_LENGTH_BLOCKS="${BURST_LENGTH_BLOCKS}"
+        export GENERATOR_BURST_PERIOD_BLOCKS="${BURST_PERIOD_BLOCKS}"
         export BLOCK_STREAM_STREAMING_MODE=MILLIS_PER_BLOCK
         export BLOCK_STREAM_MILLISECONDS_PER_BLOCK="${MILLIS_PER_BLOCK}"
         # The default stops the stream after 100,000 items, a few blocks at this size.
@@ -291,8 +324,12 @@ run_storm() {
 
 # Mean size of the ten newest stored blocks, on disk (zstd) and on the wire (uncompressed).
 measure_block_size() {
-    local run_dir="$1" files
-    files="$(find "${LIVE_BLOCKS_DIR}" -name '*.blk.zstd' 2>/dev/null | sort | tail -10)"
+    local run_dir="$1" newest="${2:-}" files
+    # Files are named by zero-padded block number, so sorted is block order. NEWEST, when given, is the last block
+    # to include.
+    files="$(find "${LIVE_BLOCKS_DIR}" -name '*.blk.zstd' 2>/dev/null | sort |
+        awk -v newest="${newest}" '{number = $0; sub(/.*\//, "", number); sub(/\..*/, "", number)}
+            newest == "" || number + 0 <= newest + 0' | tail -10)"
     if [[ -z "${files}" ]]; then
         log "no stored blocks found under ${LIVE_BLOCKS_DIR}"
         return
@@ -325,6 +362,13 @@ run_local_config() {
     stop_node
 }
 
+build_simulator() {
+    local run_dir="$1"
+    log "building the simulator for the consumers"
+    (cd "${REPO_ROOT}" && ./gradlew :simulator:installDist --console=plain) >"${run_dir}/simulator-build.log" 2>&1 ||
+        die "simulator build failed, see ${run_dir}/simulator-build.log"
+}
+
 # Starts `count` simulator consumers, each a live subscription from the newest block.
 start_consumers() {
     local run_dir="$1" count="$2" consumer
@@ -350,9 +394,7 @@ stop_consumers() {
 # endMillis" for summarize.py to line up with the node's CPU, egress and open subscriptions.
 run_subscriber_sweep() {
     local run_dir="$1" level start
-    log "building the simulator for the consumers"
-    (cd "${REPO_ROOT}" && ./gradlew :simulator:installDist --console=plain) >"${run_dir}/simulator-build.log" 2>&1 ||
-        die "simulator build failed, see ${run_dir}/simulator-build.log"
+    build_simulator "${run_dir}"
     : >"${run_dir}/subscriber-levels.log"
     for level in ${CAPACITY_SUBSCRIBER_LEVELS}; do
         log "capacity sweep subscribers: ${level}"
@@ -403,6 +445,39 @@ run_capacity() {
     stop_scraper
     stop_publisher
     measure_block_size "${run_dir}"
+    stop_node
+}
+
+# Ingest bursts against live subscribers admitted at the base rate. The consumers stay attached from
+# BURST_LEAD_BLOCKS blocks before the first burst until BURST_TAIL_BLOCKS blocks after the last, so every burst has a
+# before, a during and an after with the same sessions.
+run_burst() {
+    local run_dir="${OUT_DIR}/burst" last_block
+    local -a overrides=()
+    ((BURST_EVENTS_PER_BLOCK > 0)) ||
+        die "burst mode needs BURST_EVENTS_PER_BLOCK, e.g. EVENTS_PER_BLOCK=20 BURST_EVENTS_PER_BLOCK=100 for" \
+            "2K TPS with bursts to 10K"
+    ((BURST_START_BLOCK > BURST_LEAD_BLOCKS)) || die "BURST_START_BLOCK must be above BURST_LEAD_BLOCKS"
+    ((BURST_COUNT == 1 || BURST_PERIOD_BLOCKS > 0)) || die "more than one burst needs BURST_PERIOD_BLOCKS"
+    last_block=$((BURST_START_BLOCK + (BURST_COUNT - 1) * BURST_PERIOD_BLOCKS + BURST_LENGTH_BLOCKS
+        + BURST_TAIL_BLOCKS))
+    mkdir -p "${run_dir}"
+    log "=== burst"
+    # Before the node starts, so the build never overlaps the recorded blocks.
+    build_simulator "${run_dir}"
+    [[ -z "${BURST_NODE_OVERRIDES:-}" ]] || read -r -a overrides <<<"${BURST_NODE_OVERRIDES}"
+    start_node "${run_dir}" ${overrides[@]+"${overrides[@]}"}
+    start_publisher "${run_dir}"
+    wait_for_blocks $((BURST_START_BLOCK - BURST_LEAD_BLOCKS))
+    start_scraper "${run_dir}" "$(listener_pid "${NODE_PORT}")"
+    log "starting ${BURST_SUBSCRIBERS} live consumers"
+    start_consumers "${run_dir}" "${BURST_SUBSCRIBERS}"
+    wait_for_blocks "${last_block}"
+    stop_consumers
+    stop_scraper
+    stop_publisher
+    # The base blocks just before the first burst; the newest blocks may be burst blocks.
+    measure_block_size "${run_dir}" $((BURST_START_BLOCK - 1))
     stop_node
 }
 
@@ -468,6 +543,9 @@ main() {
         capacity)
             run_capacity
             ;;
+        burst)
+            run_burst
+            ;;
         remote)
             local run_dir="${OUT_DIR}/${CONFIG_LABEL:-remote}"
             mkdir -p "${run_dir}"
@@ -476,7 +554,7 @@ main() {
             stop_scraper
             ;;
         *)
-            die "unknown mode ${MODE}; use local, remote or capacity"
+            die "unknown mode ${MODE}; use local, remote, capacity or burst"
             ;;
     esac
     python3 "${SCRIPT_DIR}/summarize.py" "${OUT_DIR}"

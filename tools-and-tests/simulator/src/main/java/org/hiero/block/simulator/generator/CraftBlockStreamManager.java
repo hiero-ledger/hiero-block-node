@@ -70,6 +70,10 @@ public class CraftBlockStreamManager implements BlockStreamManager {
     private final int maxTransactionsPerEvent;
     private final boolean invalidBlockHash;
     private final int endBlockNumber;
+    private final int burstEventsPerBlock;
+    private final long burstStartBlock;
+    private final int burstLengthBlocks;
+    private final int burstPeriodBlocks;
 
     // State
     private final GenerationMode generationMode;
@@ -116,6 +120,10 @@ public class CraftBlockStreamManager implements BlockStreamManager {
         this.maxTransactionsPerEvent = blockGeneratorConfig.maxTransactionsPerEvent();
         this.invalidBlockHash = blockGeneratorConfig.invalidBlockHash();
         this.endBlockNumber = blockGeneratorConfig.endBlockNumber();
+        this.burstEventsPerBlock = blockGeneratorConfig.burstEventsPerBlock();
+        this.burstStartBlock = blockGeneratorConfig.burstStartBlock();
+        this.burstLengthBlocks = blockGeneratorConfig.burstLengthBlocks();
+        this.burstPeriodBlocks = blockGeneratorConfig.burstPeriodBlocks();
         this.random = new Random();
         this.previousStateRootHash = new byte[BLOCK_HASH_ALGORITHM.hashSize()];
         this.currentBlockHash = new byte[BLOCK_HASH_ALGORITHM.hashSize()];
@@ -279,7 +287,8 @@ public class CraftBlockStreamManager implements BlockStreamManager {
             blockItemsUnparsed.add(ledgerIdHandler.unparseBlockItem());
         }
 
-        final int eventsNumber = minEventsPerBlock; // for deterministic testing
+        // The event count depends only on the block number, so a reset to any block crafts the same blocks
+        final int eventsNumber = eventsInBlock(currentBlockNumber);
         for (int i = 0; i < eventsNumber; i++) {
             final ItemHandler eventHeaderHandler = new EventHeaderHandler();
             items.add(eventHeaderHandler);
@@ -327,6 +336,37 @@ public class CraftBlockStreamManager implements BlockStreamManager {
         return Block.newBuilder()
                 .addAllItems(items.stream().map(ItemHandler::getItem).toList())
                 .build();
+    }
+
+    /**
+     * Returns the number of events to craft in the given block: {@code burstEventsPerBlock} in a burst,
+     * {@code minEventsPerBlock} otherwise. Logs the first block of each burst and the first block after it.
+     */
+    private int eventsInBlock(final long blockNumber) {
+        final boolean burstBlock = isBurstBlock(blockNumber);
+        if (burstBlock != isBurstBlock(blockNumber - 1)) {
+            if (burstBlock) {
+                LOGGER.log(INFO, "Burst starts at block {0}: {1} events per block", blockNumber, burstEventsPerBlock);
+            } else {
+                LOGGER.log(INFO, "Burst ended: block {0} is back to {1} events", blockNumber, minEventsPerBlock);
+            }
+        }
+        return burstBlock ? burstEventsPerBlock : minEventsPerBlock;
+    }
+
+    /**
+     * Returns whether the given block is in a burst. Bursts are {@code burstLengthBlocks} blocks long; the first
+     * starts at {@code burstStartBlock} and the next every {@code burstPeriodBlocks} blocks, or none when the
+     * period is 0.
+     */
+    private boolean isBurstBlock(final long blockNumber) {
+        if (burstEventsPerBlock == 0 || blockNumber < burstStartBlock) {
+            return false;
+        }
+        final long blocksSinceFirstBurst = blockNumber - burstStartBlock;
+        final long positionInPeriod =
+                burstPeriodBlocks == 0 ? blocksSinceFirstBurst : blocksSinceFirstBurst % burstPeriodBlocks;
+        return positionInPeriod < burstLengthBlocks;
     }
 
     private void updateCurrentBlockHash() throws ParseException, NoSuchAlgorithmException {

@@ -60,7 +60,8 @@ consumers instead, since k6 streams fail on large blocks (#4193).
 
 [`tools-and-tests/scripts/throttle-bench/run.sh`](../scripts/throttle-bench/run.sh) runs the read storm against a
 local node and simulator publisher, or a remote node, and the capacity sweeps, simulator consumers included, against a
-local node. It scrapes the node's metrics and writes a summary.
+local node. Its burst mode steps the publisher's rate up and back down while live simulator consumers stay attached, to
+see how ingest and subscribers ride out a burst. It scrapes the node's metrics and writes a summary.
 
 ### Smoke Tests
 

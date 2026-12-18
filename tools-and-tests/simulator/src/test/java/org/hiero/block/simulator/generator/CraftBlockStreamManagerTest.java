@@ -156,6 +156,46 @@ class CraftBlockStreamManagerTest {
     }
 
     /**
+     * Verifies that the blocks of a single burst carry the burst's event count, and the blocks before and after
+     * it the minimum event count. The manager starts at block 2, after the acknowledged block 1.
+     */
+    @Test
+    void burstBlocksCarryTheBurstEventCount()
+            throws IOException, BlockSimulatorParsingException, ParseException, NoSuchAlgorithmException {
+        Mockito.when(generatorConfigMock.burstEventsPerBlock()).thenReturn(5);
+        Mockito.when(generatorConfigMock.burstStartBlock()).thenReturn(3L);
+        Mockito.when(generatorConfigMock.burstLengthBlocks()).thenReturn(2);
+        manager = new CraftBlockStreamManager(generatorConfigMock, startupDataMock, unorderedStreamConfigMock);
+        assertEquals(List.of(1L, 5L, 5L, 1L), eventCountsOfNextBlocks(4));
+    }
+
+    /**
+     * Verifies that a burst with a period repeats: one burst block every three blocks from block 2.
+     */
+    @Test
+    void burstRepeatsEveryPeriod()
+            throws IOException, BlockSimulatorParsingException, ParseException, NoSuchAlgorithmException {
+        Mockito.when(generatorConfigMock.burstEventsPerBlock()).thenReturn(4);
+        Mockito.when(generatorConfigMock.burstStartBlock()).thenReturn(2L);
+        Mockito.when(generatorConfigMock.burstLengthBlocks()).thenReturn(1);
+        Mockito.when(generatorConfigMock.burstPeriodBlocks()).thenReturn(3);
+        manager = new CraftBlockStreamManager(generatorConfigMock, startupDataMock, unorderedStreamConfigMock);
+        assertEquals(List.of(4L, 1L, 1L, 4L, 1L, 1L, 4L), eventCountsOfNextBlocks(7));
+    }
+
+    /** Crafts the next {@code count} blocks and returns the number of events in each. */
+    private List<Long> eventCountsOfNextBlocks(final int count)
+            throws IOException, BlockSimulatorParsingException, NoSuchAlgorithmException {
+        final List<Long> eventCounts = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            eventCounts.add(manager.getNextBlock().getItemsList().stream()
+                    .filter(BlockItem::hasEventHeader)
+                    .count());
+        }
+        return eventCounts;
+    }
+
+    /**
      * Verifies that an {@link IllegalStateException} is thrown when both
      * unordered block generation and startup data are enabled simultaneously.
      * This configuration is invalid as they are mutually exclusive sources.

@@ -173,4 +173,28 @@ class BlockStreamConfigTest {
         assertEquals(folderRootPath, config.folderRootPath());
         assertEquals(GenerationMode.CRAFT, config.generationMode());
     }
+
+    @Test
+    void burstWithoutLengthIsRejected() {
+        final IllegalArgumentException exception =
+                assertThrows(IllegalArgumentException.class, () -> BlockGeneratorConfig.builder()
+                        .generationMode(GenerationMode.CRAFT)
+                        .burstEventsPerBlock(100)
+                        .build());
+        assertEquals("burstLengthBlocks must be at least 1 when burstEventsPerBlock is set", exception.getMessage());
+    }
+
+    @Test
+    void burstPeriodNoLongerThanItsLengthIsRejected() {
+        final IllegalArgumentException exception =
+                assertThrows(IllegalArgumentException.class, () -> BlockGeneratorConfig.builder()
+                        .generationMode(GenerationMode.CRAFT)
+                        .burstEventsPerBlock(100)
+                        .burstLengthBlocks(30)
+                        .burstPeriodBlocks(30)
+                        .build());
+        assertEquals(
+                "burstPeriodBlocks must be 0, for a single burst, or longer than burstLengthBlocks",
+                exception.getMessage());
+    }
 }
