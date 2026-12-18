@@ -14,7 +14,14 @@ updates:
     open-pull-requests-limit: 10
 
   - package-ecosystem: docker
-    directory: /auth-layer-proxy
+    directories:
+      - /block-node/app/docker
+      - /tools-and-tests/simulator/docker
+      - /tools-and-tests/tools/docker
+    groups:
+      eclipse-temurin:
+        patterns:
+          - "eclipse-temurin"
     assignees:
       - "swirlds-automation"
     labels:

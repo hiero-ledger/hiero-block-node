@@ -23,13 +23,15 @@ defaults:
     shell: bash
 
 permissions:
-  statuses: write
+  contents: read
 
 jobs:
   pr-formatting-checks:
     timeout-minutes: 10
     name: PR Formatting Checks
     runs-on: hl-bn-lin-md
+    permissions:
+      statuses: write
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
