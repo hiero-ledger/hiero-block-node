@@ -2,6 +2,9 @@ resources:
   requests:
     cpu: "8"
     memory: "12Gi"
+  limits:
+    cpu: "8"
+    memory: "16Gi"
 
 blockNode:
   config:
