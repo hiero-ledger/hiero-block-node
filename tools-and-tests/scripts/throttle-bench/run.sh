@@ -14,10 +14,10 @@
 #   remote    Runs one storm against a node someone else runs (e.g. BNCE), labelled CONFIG_LABEL. Run it
 #             once per configuration into the same OUT_DIR, then run summarize.py on that directory.
 #   capacity  Calibration for the tuning guide: starts the node with every ceiling out of reach and the
-#             largest read bulkhead, then measures getBlock on recent and on historic blocks with
-#             tools-and-tests/k6/src/throttle/bn-capacity.js, and live subscribers with simulator consumers.
-#             The consumers use grpc-java, which accepts gzip like the Mirror Node importer; k6's grpc-go
-#             streams end with INTERNAL on blocks this large (#4193), so k6 cannot measure subscribers.
+#             largest read bulkhead, then measures getBlock on recent and on historic blocks and subscribers
+#             catching up with tools-and-tests/k6/src/throttle/bn-capacity.js, and live subscribers with
+#             simulator consumers. The consumers use grpc-java, which accepts gzip like the Mirror Node importer;
+#             k6's long-lived grpc-go streams end with INTERNAL on blocks this large (#4193).
 #
 # The local and capacity modes also sample the node process's CPU, memory and traffic with ps and nettop,
 # which needs macOS; elsewhere those columns of the summary are n/a.
@@ -27,7 +27,8 @@
 # Settings (environment variables):
 #   OUT_DIR                  results directory (default build/throttle-bench/<timestamp>)
 #   BLOCK_NODE_URL           gRPC host:port of the node (default localhost:40840)
-#   BN_METRICS_URL           the node's metrics endpoint (default http://localhost:16007/metrics)
+#   BN_METRICS_URL           the node's metrics endpoint (default http://localhost:16007/metrics); locally, the
+#                            node is started on this port and on BLOCK_NODE_URL's
 #   SCRAPE_INTERVAL_SECONDS  metrics scrape interval (default 5)
 #   EVENTS_PER_BLOCK         simulator events per block (default 100)
 #   TRANSACTIONS_PER_EVENT   simulator transactions per event (default 100)
@@ -45,10 +46,11 @@
 #   CAPACITY_RECENT_RETENTION capacity mode: blocks kept in recent storage, older ones only in historic zips
 #                            (default 100)
 #   CAPACITY_SWEEPS          capacity mode: the sweeps to run (default "get_block:recent get_block:historic
-#                            subscribers")
+#                            subscribers catchup")
 #   CAPACITY_STEP_SECONDS    capacity mode: how long each load level is measured (default 30)
 #   CAPACITY_SUBSCRIBER_LEVELS capacity mode: live subscriber counts to measure (default "0 2 4 8 16"); 0 is the
 #                            node's cost without subscribers
+#   CAPACITY_CATCHUP_LEVELS  capacity mode: catching-up subscriber counts to measure (default "1 2 4")
 #   CAPACITY_*               other getBlock sweep settings, e.g. CAPACITY_LEVELS=1,8,64, see bn-capacity.js
 set -euo pipefail
 
@@ -70,16 +72,19 @@ readonly MILLIS_PER_BLOCK="${MILLIS_PER_BLOCK:-1000}"
 readonly WARMUP_BLOCKS="${WARMUP_BLOCKS:-120}"
 readonly CAPACITY_WARMUP_BLOCKS="${CAPACITY_WARMUP_BLOCKS:-300}"
 readonly CAPACITY_RECENT_RETENTION="${CAPACITY_RECENT_RETENTION:-100}"
-readonly CAPACITY_SWEEPS="${CAPACITY_SWEEPS:-get_block:recent get_block:historic subscribers}"
+readonly CAPACITY_SWEEPS="${CAPACITY_SWEEPS:-get_block:recent get_block:historic subscribers catchup}"
 # Exported so bn-capacity.js measures each getBlock level for as long as each subscriber level.
 export CAPACITY_STEP_SECONDS="${CAPACITY_STEP_SECONDS:-30}"
 readonly CAPACITY_SUBSCRIBER_LEVELS="${CAPACITY_SUBSCRIBER_LEVELS:-0 2 4 8 16}"
+readonly CAPACITY_CATCHUP_LEVELS="${CAPACITY_CATCHUP_LEVELS:-1 2 4}"
 # Time for every consumer of a level to start its JVM and subscribe before the level is measured.
 readonly CONSUMER_CONNECT_SECONDS=10
 # Time for the consumers of a level to exit, and the node to close their sessions, before the next level.
 readonly CONSUMER_SETTLE_SECONDS=10
 readonly SIMULATOR="${REPO_ROOT}/tools-and-tests/simulator/build/install/simulator/bin/simulator"
 readonly NODE_PORT="${BLOCK_NODE_URL##*:}"
+METRICS_PORT="${BN_METRICS_URL##*:}"
+readonly METRICS_PORT="${METRICS_PORT%%/*}"
 readonly STARTUP_TIMEOUT_SECONDS=300
 # Where :app:runWithCleanStorage keeps the newest blocks.
 readonly LIVE_BLOCKS_DIR="${REPO_ROOT}/block-node/app/build/block-node-storage/files-live"
@@ -109,6 +114,7 @@ readonly SMALL_BULKHEAD=(
 node_gradle_pid=""
 publisher_gradle_pid=""
 scraper_pid=""
+sampler_pid=""
 consumer_pids=()
 
 log() {
@@ -168,8 +174,9 @@ wait_for_blocks() {
     done
 }
 
-# Appends every scraped metric line as "epochMillis line", plus, when local, the node's CPU%, RSS in KB
-# and total bytes received and sent.
+# Appends every scraped metric line as "epochMillis line" to metrics.log, and, when local, the node's CPU %, RSS
+# in KB and total bytes received and sent to process.log (process_sampler.py). The two run separately, so
+# neither delays the other.
 start_scraper() {
     local run_dir="$1" node_pid="${2:-}"
     (
@@ -178,27 +185,27 @@ start_scraper() {
             now="$(now_millis)"
             curl -fsS --max-time 4 "${BN_METRICS_URL}" 2>/dev/null |
                 grep -E "${SCRAPED_METRICS}" | sed "s/^/${now} /" >>"${run_dir}/metrics.log" || true
-            if [[ -n "${node_pid}" ]]; then
-                local usage traffic
-                usage="$(ps -o %cpu=,rss= -p "${node_pid}" 2>/dev/null || true)"
-                traffic="$(nettop -P -L 1 -p "${node_pid}" -x -J bytes_in,bytes_out 2>/dev/null |
-                    awk -F, 'NR == 2 {print $2, $3}' || true)"
-                if [[ -n "${usage}" && -n "${traffic}" ]]; then
-                    echo "${now} ${usage} ${traffic}" | tr -s ' ' >>"${run_dir}/process.log"
-                fi
-            fi
             sleep "${SCRAPE_INTERVAL_SECONDS}"
         done
     ) &
     scraper_pid=$!
+    if [[ -n "${node_pid}" ]]; then
+        python3 "${SCRIPT_DIR}/process_sampler.py" "${node_pid}" "${SCRAPE_INTERVAL_SECONDS}" \
+            >>"${run_dir}/process.log" 2>/dev/null &
+        sampler_pid=$!
+    fi
 }
 
 stop_scraper() {
-    if [[ -n "${scraper_pid}" ]]; then
-        kill "${scraper_pid}" 2>/dev/null || true
-        wait "${scraper_pid}" 2>/dev/null || true
-        scraper_pid=""
-    fi
+    local pid
+    for pid in "${scraper_pid}" "${sampler_pid}"; do
+        if [[ -n "${pid}" ]]; then
+            kill "${pid}" 2>/dev/null || true
+            wait "${pid}" 2>/dev/null || true
+        fi
+    done
+    scraper_pid=""
+    sampler_pid=""
 }
 
 # Starts the node with clean storage; extra arguments are NAME=value environment overrides.
@@ -221,6 +228,10 @@ start_node() {
         export APP_STATE_OUTBOUND_PARTNERS_FILE_PATH="${state_dir}/outbound-partners.json"
         export VERIFICATION_DUMP_DIRECTORY_PATH="${state_dir}/verification-dumps"
         export STATE_MANAGEMENT_SNAPSHOT_RECENT_PATH="${state_dir}/state-snapshot"
+        # The ports from BLOCK_NODE_URL and BN_METRICS_URL, so the node can run next to a Solo port-forward that
+        # holds the defaults. The metrics port is a library property, set only as a JVM system property.
+        export SERVER_PORT="${NODE_PORT}"
+        export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Dmetrics.exporter.openmetrics.http.port=${METRICS_PORT}"
         for override in "$@"; do
             export "${override?}"
         done
@@ -355,6 +366,18 @@ run_subscriber_sweep() {
     done
 }
 
+# One bn-capacity.js sweep into k6-<name>.csv; extra arguments are NAME=value settings for k6.
+run_k6_sweep() {
+    local run_dir="$1" name="$2"
+    shift 2
+    log "capacity sweep ${name}"
+    (
+        cd "${K6_DIR}/src/throttle"
+        env "$@" K6_CSV_TIME_FORMAT=unix_milli \
+            nice -n 10 k6 run --quiet --out "csv=${run_dir}/k6-${name}.csv" bn-capacity.js
+    ) >"${run_dir}/k6-${name}.log" 2>&1 || log "k6 failed, see ${run_dir}/k6-${name}.log"
+}
+
 # Capacity calibration: the node's own limits, with admission control out of the way.
 run_capacity() {
     local run_dir="${OUT_DIR}/capacity"
@@ -369,15 +392,10 @@ run_capacity() {
     local sweep
     for sweep in ${CAPACITY_SWEEPS}; do
         case "${sweep}" in
-            get_block:recent | get_block:historic)
-                log "capacity sweep ${sweep}"
-                (
-                    cd "${K6_DIR}/src/throttle"
-                    CAPACITY_RANGE="${sweep##*:}" K6_CSV_TIME_FORMAT=unix_milli \
-                        nice -n 10 k6 run --quiet --out "csv=${run_dir}/k6-get_block-${sweep##*:}.csv" bn-capacity.js
-                ) >"${run_dir}/k6-get_block-${sweep##*:}.log" 2>&1 ||
-                    log "k6 failed, see ${run_dir}/k6-get_block-${sweep##*:}.log"
-                ;;
+            get_block:recent | get_block:historic) run_k6_sweep "${run_dir}" "get_block-${sweep##*:}" \
+                CAPACITY_TEST=get_block CAPACITY_RANGE="${sweep##*:}" ;;
+            catchup) run_k6_sweep "${run_dir}" catchup \
+                CAPACITY_TEST=catchup CAPACITY_LEVELS="${CAPACITY_CATCHUP_LEVELS// /,}" ;;
             subscribers) run_subscriber_sweep "${run_dir}" ;;
             *) die "unknown capacity sweep ${sweep}" ;;
         esac
@@ -404,9 +422,26 @@ cleanup() {
     [[ -z "${node_gradle_pid}" ]] || stop_node
 }
 
+# k6 loads the API protos from tools-and-tests/k6/k6-proto, which is not committed. Unpack them from the
+# protobuf-sources artifact, building it first if needed, as tools-and-tests/k6/run-k6-tests.sh does.
+prepare_k6_protos() {
+    [[ -f "${K6_DIR}/k6-proto/block-node/api/node_service.proto" ]] && return
+    local version artifact
+    version="$(cat "${REPO_ROOT}/version.txt")"
+    artifact="${REPO_ROOT}/protobuf-sources/block-node-protobuf-${version}.tgz"
+    if [[ ! -f "${artifact}" ]]; then
+        log "building the protobuf artifact for k6"
+        (cd "${REPO_ROOT}" && ./gradlew -q :protobuf-sources:generateBlockNodeProtoArtifact) ||
+            die "could not build ${artifact}"
+    fi
+    mkdir -p "${K6_DIR}/k6-proto"
+    tar -xzf "${artifact}" -C "${K6_DIR}/k6-proto"
+}
+
 main() {
     command -v k6 >/dev/null || die "k6 is not installed"
     mkdir -p "${OUT_DIR}"
+    prepare_k6_protos
     trap cleanup EXIT
     # Exiting on a signal runs the EXIT trap, so an interrupted run never leaves the node running.
     trap 'exit 130' INT TERM

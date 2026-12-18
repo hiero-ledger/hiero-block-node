@@ -6,7 +6,8 @@ Usage: python3 summarize.py OUT_DIR
 OUT_DIR holds one subdirectory per configuration (run.sh writes "on", "off", "bulkhead" and, if
 configured, "sized" locally), each with metrics.log, k6-samples.csv and, locally, process.log and
 block-size.txt; "removed-setting" with the node log for acceptance test 11; and, in capacity mode,
-"capacity" with the getBlock sweeps' k6 CSVs and the subscriber sweep's subscriber-levels.log.
+"capacity" with the getBlock and catch-up sweeps' k6 CSVs and the subscriber sweep's
+subscriber-levels.log.
 Exits non-zero if any verdict fails.
 """
 
@@ -398,32 +399,90 @@ def get_block_sweep(sweep: Path, process: list, out: list):
     out.append("")
 
 
-def subscriber_sweep(run_dir: Path, process: list, out: list):
-    """One row per subscriber level from run.sh's consumer sweep, with the cost of each subscriber over level 0."""
-    levels_log = run_dir / "subscriber-levels.log"
-    if not levels_log.exists():
-        return
-    series = read_metrics(run_dir / "metrics.log")
-    rows = []
-    for line in levels_log.read_text().splitlines():
-        level, start, end = (int(field) for field in line.split())
+def level_windows(path: Path) -> list:
+    """[(level, startMillis, endMillis)] from a run.sh levels log; empty if the sweep did not run."""
+    if not path.exists():
+        return []
+    return [tuple(int(field) for field in line.split()) for line in path.read_text().splitlines() if line.strip()]
+
+
+def scenario_windows(path: Path) -> list:
+    """[(level, startMillis, endMillis)] per "<test>_<level>" scenario of a bn-capacity.js CSV."""
+    if not path.exists():
+        return []
+    spans = {}
+    for row in read_k6_samples(path):
+        if row.get("scenario"):
+            level = int(row["scenario"].rsplit("_", 1)[1])
+            first, last = spans.get(level, (row["millis"], row["millis"]))
+            spans[level] = (min(first, row["millis"]), max(last, row["millis"]))
+    return [(level, first, last) for level, (first, last) in sorted(spans.items())]
+
+
+def increase_between(series: dict, name: str, start: int, end: int) -> tuple:
+    """How much a counter grew between two epoch millis, and over how many seconds of samples."""
+    points = [(millis, value) for millis, value in series_values(series, name) if start <= millis <= end]
+    if len(points) < 2:
+        return 0.0, 0.0
+    return points[-1][1] - points[0][1], (points[-1][0] - points[0][0]) / 1000
+
+
+def ingest_at_rest(series: dict, process: list, window: tuple, out: list):
+    """The node's cost with only the publisher: the subscriber sweep's level 0."""
+    _, start, end = window
+    cpu, _, _ = window_usage(process, start, end)
+    blocks, block_seconds = increase_between(series, "blocknode_verification_blocks_verified_total", start, end)
+    verification, _ = increase_between(series, "blocknode_verification_block_time_total", start, end)
+    received, _ = increase_between(series, "blocknode_publisher_blocks_closed_complete_total", start, end)
+    receive, _ = increase_between(series, "blocknode_publisher_receive_latency_ns_total", start, end)
+    out.append("### ingest at rest (publisher only)\n")
+    out.append("| Node CPU % (median) | Blocks/s | Verification ms per block | Receive ms per block |")
+    out.append("|---:|---:|---:|---:|")
+    out.append(f"| {fmt(cpu, digits=0)} | {fmt(blocks / block_seconds if block_seconds else None, digits=2)} | "
+               f"{fmt(verification / blocks / 1e6 if blocks else None, digits=1)} | "
+               f"{fmt(receive / received / 1e6 if received else None, digits=1)} |")
+    out.append("")
+
+
+def consumer_sweep(title: str, windows: list, series: dict, process: list, idle_cpu, out: list):
+    """One row per consumer level, with each consumer's cost over the publisher-only node."""
+    out.append(f"### {title}\n")
+    out.append("| Consumers | Open subscriptions (median) | Node CPU % (median) | Cores per consumer over idle "
+               "| Egress MB/s | Egress per consumer MB/s | CPU-s per MB served | RSS MB (max) |")
+    out.append("|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for level, start, end in windows:
         open_counts = [value for millis, value in series_values(series, "blocknode_subscriber_open_connections")
                        if start <= millis <= end]
-        rows.append((level, statistics.median(open_counts) if open_counts else None, *window_usage(process, start, end)))
-    idle_cpu = next((cpu for level, _, cpu, _, _ in rows if level == 0), None)
-    out.append("### subscribers (simulator consumers, grpc-java)\n")
-    out.append("| Subscribers | Open subscriptions (median) | Node CPU % (median) | CPU per subscriber, cores over 0 "
-               "| Egress MB/s | Egress per subscriber MB/s | RSS MB (max) |")
-    out.append("|---:|---:|---:|---:|---:|---:|---:|")
-    for level, open_count, cpu, egress, rss in rows:
-        per_subscriber_cpu = ((cpu - idle_cpu) / 100 / level
-                              if level > 0 and cpu is not None and idle_cpu is not None else None)
+        open_count = statistics.median(open_counts) if open_counts else None
+        cpu, egress, rss = window_usage(process, start, end)
+        extra_cores = (cpu - idle_cpu) / 100 if cpu is not None and idle_cpu is not None else None
+        per_consumer = extra_cores / level if extra_cores is not None and level > 0 else None
+        per_megabyte = extra_cores / egress if extra_cores is not None and egress else None
         out.append(f"| {level} | {fmt(open_count, digits=0)} | {fmt(cpu, digits=0)} | "
-                   f"{fmt(per_subscriber_cpu, digits=2)} | {fmt(egress, digits=1)} | "
+                   f"{fmt(per_consumer, digits=2)} | {fmt(egress, digits=1)} | "
                    f"{fmt(egress / level if egress is not None and level > 0 else None, digits=2)} | "
+                   f"{fmt(per_megabyte if level > 0 else None, digits=4)} | "
                    f"{fmt(rss / 1024 if rss else None, digits=0)} |")
     out.append("\nOpen subscriptions below the level mean some consumers did not connect or their streams ended "
-               "early; their row understates the cost per subscriber.\n")
+               "early; their row understates the cost per consumer.\n")
+
+
+def subscriber_sweep(run_dir: Path, process: list, out: list):
+    """The live and catching-up subscriber sweeps, plus the publisher-only baseline they are measured against."""
+    live = level_windows(run_dir / "subscriber-levels.log")
+    catchup = scenario_windows(run_dir / "k6-catchup.csv")
+    if not live and not catchup:
+        return
+    series = read_metrics(run_dir / "metrics.log")
+    idle = next((window for window in live if window[0] == 0), None)
+    idle_cpu = window_usage(process, idle[1], idle[2])[0] if idle else None
+    if idle:
+        ingest_at_rest(series, process, idle, out)
+    if live:
+        consumer_sweep("live subscribers (simulator consumers, grpc-java)", live, series, process, idle_cpu, out)
+    if catchup:
+        consumer_sweep("catching-up subscribers (k6, the oldest blocks, repeated)", catchup, series, process,
+                       idle_cpu, out)
 
 
 def main() -> int:
