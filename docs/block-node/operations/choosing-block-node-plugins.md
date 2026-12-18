@@ -120,4 +120,4 @@ Download the profile file you need from [`charts/block-node-server/values-overri
 
 ## Writing your own plugin
 
-To build a plugin of your own, see [Adding a New Plugin](../architecture/plugins.md#adding-a-new-plugin). To load a plugin that is published to a Maven repository, see [Third-party plugins](../configuration.md#third-party-plugins-maven-resolvable).
+To build a plugin of your own, see [Writing a Block Node Plugin](../writing-a-block-node-plugin.md). To load a plugin that is published to a Maven repository, see [Third-party plugins](../configuration.md#third-party-plugins-maven-resolvable).
