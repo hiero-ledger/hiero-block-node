@@ -49,7 +49,7 @@ Each `inject-latency` event accepts:
 
 |              Key              |                                              Meaning                                               |        Example         |
 |-------------------------------|----------------------------------------------------------------------------------------------------|------------------------|
-| `source.kind` / `target.kind` | `network-node` (CN) or `block-node` (BN)                                                           | `{ kind: block-node }` |
+| `source.kind` / `target.kind` | `network-node` (CN), `block-node` (BN) or `s3` (the RustFS pod; takes no `name`)                   | `{ kind: block-node }` |
 | `latency`                     | base one-way delay (any netem duration)                                                            | `200ms`                |
 | `jitter`                      | ± variation around `latency`                                                                       | `40ms`                 |
 | `correlation`                 | % correlation between successive delays (burstiness); default `0`                                  | `"50"`                 |
@@ -57,6 +57,18 @@ Each `inject-latency` event accepts:
 | `loss`                        | netem packet loss — wired end-to-end (runner + template), but no shipped scenario exercises it yet | `"1%"`                 |
 
 To make a custom heavier/lighter variant, copy a profile and adjust `latency`/`jitter`/`correlation`. Bump `block-rate-floor.min_rate_per_sec` down as you increase latency (the assertions run after the latency clears, so they verify recovery).
+
+### Partitions
+
+`inject-partition` / `clear-partition` take the same `name`, `source` and `target` keys and cut all traffic between the two pod groups instead of delaying it. The event returns once Chaos Mesh reports the rule injected (60 s timeout). Use `target.name` to cut one block node off from the consensus nodes while its traffic to other block nodes and to S3 stays open:
+
+```yaml
+- type: inject-partition
+  args:
+    name: cn-to-bn1
+    source: { kind: network-node }
+    target: { kind: block-node, name: block-node-1 }
+```
 
 ## How the tests are shaped
 

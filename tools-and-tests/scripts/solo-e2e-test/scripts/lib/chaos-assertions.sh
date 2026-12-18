@@ -67,17 +67,91 @@ function compare_numeric {
     esac
 }
 
+# select_metric: print the value of the first line of Prometheus text on stdin
+# that matches a selector. A bare name ("metric") matches the bare line and any
+# labelled one ("metric{...} value"), so it keeps working if a scraped metric
+# gains labels. A labelled selector ('metric{result="persisted"}') matches a
+# line of that name carrying at least those labels, in any order.
+function select_metric {
+    awk -v m="$1" '
+        BEGIN {
+            name = m; n = 0
+            i = index(m, "{")
+            if (i > 0) {
+                name = substr(m, 1, i - 1)
+                n = split(substr(m, i + 1, length(m) - i - 1), want, ",")
+            }
+        }
+        {
+            j = index($1, "{")
+            if ((j > 0 ? substr($1, 1, j - 1) : $1) != name) next
+            labels = j > 0 ? "," substr($1, j + 1) : ""
+            for (k = 1; k <= n; k++) if (index(labels, "," want[k]) == 0) next
+            print $2; exit
+        }'
+}
+
 # fetch_metric: read one Prometheus metric value from a BN's /metrics endpoint
 # via the locally-bound port. Returns empty string on miss; 5s timeout.
-# Matches both a bare metric line ("metric value") and a labelled one
-# ("metric{...} value"), so it keeps working if a scraped metric gains labels.
+# The metric may carry a label selector, see select_metric.
 # Exposed for override in fixture tests.
 function fetch_metric {
     local target="$1" metric="$2"
     local port
     port=$(get_bn_metrics_port "$target")
-    curl -s --max-time 5 "http://localhost:${port}/metrics" 2>/dev/null \
-        | awk -v m="$metric" '$1 == m || index($1, m "{") == 1 { print $2; exit }'
+    curl -s --max-time 5 "http://localhost:${port}/metrics" 2>/dev/null | select_metric "$metric"
+}
+
+# fetch_cn_comms_log: a CN's block node connection log. The CN writes it to a file in
+# its pod, not to stdout, so log-match cannot see it. Overridable in fixture tests.
+function fetch_cn_comms_log {
+    local target="$1"
+    kctl exec -n "${NAMESPACE}" "${target}-0" -c root-container --request-timeout=60s -- \
+        cat /opt/hgcapp/services-hedera/HapiApp2.0/output/block-node-comms.log 2>/dev/null || true
+}
+
+# utc_seconds_ago: the UTC time N seconds ago as "YYYY-MM-DD HH:MM:SS". GNU date takes
+# -d @epoch, BSD date (macOS) takes -r epoch.
+function utc_seconds_ago {
+    local epoch=$(( $(date +%s) - $1 ))
+    date -u -d "@${epoch}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -u -r "${epoch}" '+%Y-%m-%d %H:%M:%S'
+}
+
+# cn-log-match: a fixed string in a CN's block node connection log, counting only lines
+# newer than since_seconds. Lines start with a "YYYY-MM-DD HH:MM:SS" UTC timestamp, so a
+# string comparison against the cutoff selects them.
+function assert_cn_log_match {
+    local target="$1" pattern="$2" since_seconds="${3:-300}"
+    local cutoff hits
+    cutoff=$(utc_seconds_ago "${since_seconds}")
+    hits=$(fetch_cn_comms_log "$target" | awk -v c="$cutoff" 'substr($0, 1, 19) >= c' \
+        | grep -F -c -- "$pattern")
+    if [[ "${hits:-0}" -gt 0 ]]; then
+        echo "${target}: matched '${pattern}' (${hits} hit$([[ ${hits} -gt 1 ]] && echo s)) in the last ${since_seconds}s"
+        return 0
+    fi
+    echo "${target}: pattern '${pattern}' NOT found in the last ${since_seconds}s of block-node-comms.log"
+    return 1
+}
+
+# check_contiguous_ranges: read a serverStatusDetail JSON on stdin and pass only when
+# available_ranges is one range that starts at or below min_block. A second range
+# means a hole between them. Echoes the ranges either way.
+function check_contiguous_ranges {
+    local min_block="$1"
+    local ranges count start
+    ranges=$(jq -r '[.availableRanges[]? | "\(.rangeStart)-\(.rangeEnd)"] | join(" ")')
+    count=$(wc -w <<< "${ranges}")
+    if [[ "${count}" -ne 1 ]]; then
+        echo "available ranges: '${ranges}' (expected exactly one)"
+        return 1
+    fi
+    start="${ranges%%-*}"
+    if ! is_valid_block_number "${start}" || [[ "${start}" -gt "${min_block}" ]]; then
+        echo "available range ${ranges} does not start at or below ${min_block}"
+        return 1
+    fi
+    echo "available range ${ranges}"
 }
 
 function assert_metric_threshold_single {
