@@ -230,9 +230,11 @@ public class CloudStorageArchivePlugin implements BlockNodePlugin, VerifiedBlock
     /// {@inheritDoc}
     @Override
     public void handleVerifiedBlock(final VerifiedBlockEvent event) {
-        // If the task was cancelled (i.e. stop() was called), do not start a new task or process
-        // the current block since the plugin is shutting down.
-        if (!checkCompletedUpload()) {
+        if (event == null) {
+            LOGGER.log(WARNING, "Received a call to handle a verified block without an event");
+        } else if (!checkCompletedUpload()) {
+            // Reached only while the task was not cancelled: once stop() cancels it, no new task is
+            // started and the current block is not processed, since the plugin is shutting down.
             checkAndDrainTempUploadResults();
             drainPendingResumedArchives();
             drainOverflowStash();

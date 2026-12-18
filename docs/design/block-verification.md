@@ -256,12 +256,13 @@ stage skips the remaining work and goes straight to result handling.
    policy applies as well, so the two always agree. Failures never pass through
    this stage; they are reported immediately.
 4. **Result handling.** The `SessionResultHandler` reports the outcome to
-   messaging through the outbox. On success it records the block in the
-   recently verified buffer, sends it as a verified block event on the verified
-   block ring, and then advances the last verified block. If messaging does not
-   take the verified block, it removes the block from the recently verified
-   buffer, leaves the last verified block where it is, and reports the block as
-   failed with `UNKNOWN_ERROR`, so its supplier sends it again. On failure it decides
+   messaging through the outbox. On success it sends the block as a verified
+   block event on the verified block ring; once messaging has taken it, the
+   handler records the block in the recently verified buffer and advances the
+   last verified block. If messaging does not take the verified block, it leaves
+   the recently verified buffer and the last verified block as they are, and
+   reports the block as failed with `UNKNOWN_ERROR`, so its supplier sends it
+   again. On failure it decides
    whether the failure is informational, sends a verification notification on
    the block notification ring, optionally dumps the bad block for diagnostics,
    and updates metrics. Once this stage has returned, the session is complete,
@@ -334,7 +335,7 @@ of:
 3. The high priority session at the **backup position**, once the low priority
    lane is empty, counted from the highest block down:
    `activeSessionsBufferSize` divided by 11, truncated, and at least the third
-   session (the ninth with the default limit of 101), or the lowest session of a
+   session (the third with the default limit of 31), or the lowest session of a
    view holding fewer, which a full buffer never hands over. The position keeps
    clear of both ends of the lane. The lowest session
    is the next to complete, and evicting it holds up every session above it,
@@ -392,8 +393,10 @@ There is one important interaction with persistence. If a recently verified
 block later *fails to persist*, the plugin removes it from the buffer. The
 block will inevitably be received and verified again, and a failure on that
 retry must be treated as a standard failure, not an informational one. A block
-is added to the buffer before it is sent as a verified block, so a persistence
-failure that arrives before that send returns still finds the block to remove.
+is added to the buffer once messaging has taken its verified block. The plugins
+that persist it are independent of verification, so no order is assumed between
+their notifications and that addition: a persistence failure handled before the
+block is added leaves the block in the buffer until it ages out.
 
 ### Ordering of Successful Results
 
@@ -426,9 +429,9 @@ whichever stage produced it.
 
 Every result goes through the `VerificationOutbox` and is sent on the calling
 thread. A success is a verified block event on the verified block ring. It is
-only ever sent from a session thread, after the block is recorded in the
-recently verified buffer and before the session advances the last verified
-block, so when the verified block ring has no room for it the send waits, and
+only ever sent from a session thread, before the session records the block in
+the recently verified buffer and advances the last verified block, so when the
+verified block ring has no room for it the send waits, and
 every later block waits in the ordering stage of its session, held in the active
 sessions buffer. Failures, cancellations included, are verification
 notifications and can also be sent from the threads that deliver blocks to the
@@ -540,15 +543,15 @@ flowchart TD
 
 Configuration prefix: `verification`
 
-|              Property              |                  Default                   |                                                                                                                    Description                                                                                                                     |
-|------------------------------------|--------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `recentlyVerifiedBlocksBufferSize` | `100`                                      | Maximum number of recently verified block numbers kept for the informational failure check. When full, the oldest entry is dropped.                                                                                                                |
-| `activeSessionsBufferSize`         | `101`                                      | Limit of simultaneously active sessions across both lanes. An admission at the limit first evicts one, stuck sessions first, never the block being streamed. Must be at least 13; a prime is preferred, a Mersenne number (2^n - 1) is acceptable. |
-| `firstOrderedBlock`                | `0`                                        | The first block number that requires strict ordering. Blocks below this value report success immediately, without waiting for order.                                                                                                               |
-| `allSourcesRequireOrdering`        | `true`                                     | If `true`, successes from every source are strictly ordered. If `false`, only publisher blocks are ordered. Should remain `true` on Tier 1 Block Nodes.                                                                                            |
-| `dumpEnabled`                      | `false`                                    | Whether to write failing block bytes and metadata to disk for diagnostics.                                                                                                                                                                         |
-| `dumpDirectoryPath`                | `/opt/hiero/block-node/verification/dumps` | Directory where bad block dump files are written.                                                                                                                                                                                                  |
-| `dumpRetentionDays`                | `7`                                        | How many days dump files are retained before the daily purge removes them.                                                                                                                                                                         |
+|              Property              |                  Default                   |                                                                                                                    Description                                                                                                                    |
+|------------------------------------|--------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `recentlyVerifiedBlocksBufferSize` | `100`                                      | Maximum number of recently verified block numbers kept for the informational failure check. When full, the oldest entry is dropped.                                                                                                               |
+| `activeSessionsBufferSize`         | `31`                                       | Limit of simultaneously active sessions across both lanes. An admission at the limit first evicts one, stuck sessions first, never the block being streamed. Must be at least 7; a prime is preferred, a Mersenne number (2^n - 1) is acceptable. |
+| `firstOrderedBlock`                | `0`                                        | The first block number that requires strict ordering. Blocks below this value report success immediately, without waiting for order.                                                                                                              |
+| `allSourcesRequireOrdering`        | `true`                                     | If `true`, successes from every source are strictly ordered. If `false`, only publisher blocks are ordered. Should remain `true` on Tier 1 Block Nodes.                                                                                           |
+| `dumpEnabled`                      | `false`                                    | Whether to write failing block bytes and metadata to disk for diagnostics.                                                                                                                                                                        |
+| `dumpDirectoryPath`                | `/opt/hiero/block-node/verification/dumps` | Directory where bad block dump files are written.                                                                                                                                                                                                 |
+| `dumpRetentionDays`                | `7`                                        | How many days dump files are retained before the daily purge removes them.                                                                                                                                                                        |
 
 ## Metrics
 

@@ -12,12 +12,12 @@ blockNode:
         CLOUD_STORAGE_ARCHIVE_PART_SIZE_MB: "32"
         CLOUD_STORAGE_ARCHIVE_MAX_CONCURRENT_TEMP_ARCHIVES: "16"
         CLOUD_STORAGE_ARCHIVE_GAP_BUFFER_SIZE: "8"
-        MESSAGING_BLOCK_NOTIFICATION_QUEUE_SIZE: "256"
-        # Room for a full backfill batch from each of the two backfill schedulers.
-        MESSAGING_UNVALIDATED_BLOCK_QUEUE_SIZE: "256"
-        # Room for the verified blocks of a full backfill batch while they are uploaded.
-        MESSAGING_VERIFIED_BLOCK_QUEUE_SIZE: "256"
-        MESSAGING_BLOCK_ITEM_QUEUE_SIZE: "256"
+        MESSAGING_BLOCK_NOTIFICATION_QUEUE_SIZE: "1024"
+        MESSAGING_UNVALIDATED_BLOCK_QUEUE_SIZE: "8"
+        MESSAGING_VERIFIED_BLOCK_QUEUE_SIZE: "8"
+        # Only the live publisher sends on the block item queue, and this profile runs no publisher.
+        MESSAGING_BLOCK_ITEM_QUEUE_SIZE: "32"
+        VERIFICATION_ACTIVE_SESSIONS_BUFFER_SIZE: "31"
         BACKFILL_SCAN_INTERVAL: "10_000"
         BACKFILL_DELAY_BETWEEN_BATCHES: "2_000"
         BACKFILL_INITIAL_DELAY: "4_000"

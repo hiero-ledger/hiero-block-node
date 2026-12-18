@@ -241,24 +241,22 @@ class SessionResultHandlerTest {
         }
 
         /// This test aims to assert that a successful result marks the block as recently
-        /// verified before the verified block is sent. Once it is sent, the block can be
-        /// persisted, and a failure to persist it comes back on another thread and removes
-        /// the mark; a mark set only after the send could land after that removal and
-        /// outlive the failed persistence, making a later failure of the same block look
-        /// informational.
+        /// verified only once messaging has taken the verified block: while the block is
+        /// being sent it is not marked yet, and once the send has returned it is marked.
         @Test
-        @DisplayName("accept() marks the block as recently verified before sending it")
-        void testMarksTheBlockAsRecentlyVerifiedBeforeSendingIt() {
+        @DisplayName("accept() marks the block as recently verified once messaging has taken it")
+        void testMarksTheBlockAsRecentlyVerifiedOnceMessagingHasTakenIt() {
             toTest.accept(
                     new BlockVerificationResult(
                             BLOCK_NUMBER, Bytes.wrap(new byte[32]), BlockUnparsed.DEFAULT, BlockSource.PUBLISHER),
                     null);
-            assertThat(blockMessaging.recentlyVerifiedWhenSent()).containsExactly(true);
+            assertThat(blockMessaging.recentlyVerifiedWhenSent()).containsExactly(false);
+            assertThat(recentlyVerifiedBlocks).containsExactly(BLOCK_NUMBER);
         }
 
         /// This test aims to assert that a verified block that messaging does not take is
-        /// handled as a failure, so the block is supplied again: the recently verified mark
-        /// set for it is removed, the last verified block does not advance, a standard, not
+        /// handled as a failure, so the block is supplied again: the block is not marked as
+        /// recently verified, the last verified block does not advance, a standard, not
         /// informational, `UNKNOWN_ERROR` failure is sent for the block, the error is counted
         /// instead of a verified block, and the session still completes.
         @Test

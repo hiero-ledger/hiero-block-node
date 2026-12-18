@@ -307,9 +307,24 @@ public final class BlockFileRecentPlugin implements BlockProviderPlugin, Verifie
      * {@inheritDoc}
      * <p>
      * This method is called when a verified block is received. It is called on the verified block thread.
+     * A call without an event is logged and skipped.
      */
     @Override
     public void handleVerifiedBlock(final VerifiedBlockEvent event) {
+        if (event == null) {
+            LOGGER.log(WARNING, "Received a call to handle a verified block without an event");
+        } else {
+            persistVerifiedBlock(event);
+        }
+    }
+
+    /**
+     * Write the verified block to the live path, send the notification of the block persisted and run a
+     * round of retention.
+     *
+     * @param event the verified block to persist
+     */
+    private void persistVerifiedBlock(final VerifiedBlockEvent event) {
         try {
             final long startTime = System.nanoTime();
             LOGGER.log(DEBUG, "Persistence Handle verification started for block {0}", event.blockNumber());

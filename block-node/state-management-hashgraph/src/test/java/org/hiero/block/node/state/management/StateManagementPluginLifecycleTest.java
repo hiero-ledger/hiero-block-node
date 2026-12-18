@@ -2,6 +2,7 @@
 package org.hiero.block.node.state.management;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.hedera.hapi.block.stream.input.RoundHeader;
@@ -38,6 +39,23 @@ import org.junit.jupiter.api.io.TempDir;
 /// real VirtualMap-backed state). Covers startup, the lag-1 apply pipeline, apply-halt behavior,
 /// and snapshot restore.
 class StateManagementPluginLifecycleTest {
+
+    /// This test aims to assert that a call to handle a verified block without an event is
+    /// skipped: the call throws nothing, the staged state is unchanged, nothing is attested and
+    /// the apply pipeline is not halted.
+    @Test
+    void skipsCallWithoutAnEvent(@TempDir final Path tmp) {
+        final TestBlockMessagingFacility facility = new TestBlockMessagingFacility();
+        final StateManagementPlugin plugin = startPlugin(tmp.resolve("recent"), facility);
+        final Bytes stagedBefore = plugin.stagedStateRootHash();
+
+        assertThatNoException().isThrownBy(() -> plugin.handleVerifiedBlock(null));
+
+        assertThat(plugin.stagedStateRootHash()).isEqualTo(stagedBefore);
+        assertThat(plugin.attested().state()).isNull();
+        assertThat(plugin.isApplyHalted()).isFalse();
+        plugin.stop();
+    }
 
     @Test
     void rejectsBlockWithUnparseableHeader(@TempDir final Path tmp) throws Exception {

@@ -20,8 +20,9 @@ import org.hiero.block.node.base.Loggable;
  *     that can be queued for processing. This is used to limit the number of
  *     block notifications that can be in the queue at any time. Notifications
  *     are small: whole blocks travel on the unvalidated and verified block
- *     queues instead. There should be no reason to have a big queue. The queue
- *     size must be a power of two.
+ *     queues instead. A big queue therefore costs little memory and lets the
+ *     notification handlers fall behind for a while before senders have to
+ *     wait. The queue size must be a power of two.
  * @param unvalidatedBlockQueueSize The maximum number of unvalidated blocks
  *     that can be queued for processing. Unvalidated blocks are whole blocks
  *     that are not verified yet and do not come from the live publisher, for
@@ -50,9 +51,9 @@ import org.hiero.block.node.base.Loggable;
 @ConfigData("messaging")
 public record MessagingConfig(
         @Loggable @ConfigProperty(defaultValue = "512") int blockItemQueueSize,
-        @Loggable @ConfigProperty(defaultValue = "32") int blockNotificationQueueSize,
-        @Loggable @ConfigProperty(defaultValue = "32") int unvalidatedBlockQueueSize,
-        @Loggable @ConfigProperty(defaultValue = "32") int verifiedBlockQueueSize,
+        @Loggable @ConfigProperty(defaultValue = "1024") int blockNotificationQueueSize,
+        @Loggable @ConfigProperty(defaultValue = "8") int unvalidatedBlockQueueSize,
+        @Loggable @ConfigProperty(defaultValue = "8") int verifiedBlockQueueSize,
         @Loggable @ConfigProperty(defaultValue = "BLOCKING") MessagingWaitStrategy waitStrategy,
         @Loggable @ConfigProperty(defaultValue = "1000") long waitStrategyYieldTimeoutMicros) {
     /**

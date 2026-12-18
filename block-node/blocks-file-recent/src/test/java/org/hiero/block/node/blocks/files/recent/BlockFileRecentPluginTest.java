@@ -2,6 +2,7 @@
 package org.hiero.block.node.blocks.files.recent;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.hiero.block.node.spi.BlockNodePlugin.UNKNOWN_BLOCK_NUMBER;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -459,6 +460,19 @@ class BlockFileRecentPluginTest {
                     .returns(false, PersistedNotification::succeeded)
                     .returns(blockNumber, PersistedNotification::blockNumber)
                     .returns(BlockSource.PUBLISHER, PersistedNotification::blockSource);
+        }
+
+        /**
+         * This test aims to assert that a call to handle a verified block without an event is
+         * skipped: the call throws nothing, no block becomes available and no persisted
+         * notification is sent.
+         */
+        @Test
+        @DisplayName("Test a call without an event is skipped")
+        void testCallWithoutAnEventIsSkipped() {
+            assertThatNoException().isThrownBy(() -> plugin.handleVerifiedBlock(null));
+            assertThat(plugin.availableBlocks().max()).isEqualTo(UNKNOWN_BLOCK_NUMBER);
+            assertThat(blockMessaging.getSentPersistedNotifications()).isEmpty();
         }
 
         /**

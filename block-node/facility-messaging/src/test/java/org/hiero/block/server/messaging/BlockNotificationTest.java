@@ -44,11 +44,11 @@ import org.junit.jupiter.api.Test;
 public class BlockNotificationTest {
 
     /**
-     * The number of items to send to the messaging service. This is twice the size of the ring buffer, so that we can
-     * test the back pressure and the slow handler.
+     * The number of notifications to send to the messaging service. This is twice the size of the notification ring
+     * buffer, so that we can test the back pressure and the slow handler.
      */
     private static final int TEST_DATA_COUNT =
-            TestConfig.getConfig().getConfigData(MessagingConfig.class).blockItemQueueSize() * 2;
+            TestConfig.getConfig().getConfigData(MessagingConfig.class).blockNotificationQueueSize() * 2;
 
     private static final int MAX_NOTIFICATION_COUNT =
             TestConfig.getConfig().getConfigData(MessagingConfig.class).blockNotificationQueueSize();

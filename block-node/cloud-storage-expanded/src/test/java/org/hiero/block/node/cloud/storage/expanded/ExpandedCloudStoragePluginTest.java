@@ -171,6 +171,29 @@ class ExpandedCloudStoragePluginTest
         assertEquals(0, capturing.uploads.size(), "No upload for a failed notification");
     }
 
+    /// This test aims to assert that a call to handle a verified block without an event is
+    /// skipped: the call throws nothing, nothing is uploaded and no persisted notification is sent.
+    @Test
+    @DisplayName("Plugin skips a call to handle a verified block without an event")
+    void skipsCallWithoutAnEvent() {
+        final CapturingS3Client capturing = new CapturingS3Client();
+        start(
+                new ExpandedCloudStoragePlugin(capturing),
+                new SimpleInMemoryHistoricalBlockFacility(),
+                Map.of(
+                        "cloud.storage.expanded.retryEnabled", "false",
+                        "cloud.storage.expanded.endpointUrl", "http://fake:9000",
+                        "cloud.storage.expanded.bucketName", "test-bucket",
+                        "cloud.storage.expanded.regionName", "us-east-1"));
+
+        assertDoesNotThrow(() -> plugin.handleVerifiedBlock(null), "A call without an event must not throw");
+
+        assertEquals(0, capturing.uploads.size(), "No upload for a call without an event");
+        assertTrue(
+                blockMessaging.getSentPersistedNotifications().isEmpty(),
+                "No persisted notification for a call without an event");
+    }
+
     /// This test aims to assert that the plugin registers itself as a verified block handler: a
     /// verified block sent through messaging, not handed to the plugin directly, reaches it and is
     /// uploaded, and stopping the plugin removes the registration.

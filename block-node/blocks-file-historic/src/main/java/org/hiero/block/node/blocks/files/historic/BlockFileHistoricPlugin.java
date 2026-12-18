@@ -354,20 +354,23 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Verif
 
     @Override
     public void handleVerifiedBlock(final VerifiedBlockEvent event) {
-        writeBlockToStagingPath(event.block(), event.blockNumber(), event.source());
-        try {
-            attemptZipping();
-        } catch (final RuntimeException e) {
-            final String message = "Failed to handle persistence notification due to %s".formatted(e);
-            LOGGER.log(WARNING, message, e);
+        if (event == null) {
+            LOGGER.log(WARNING, "Received a call to handle a verified block without an event");
+        } else {
+            writeBlockToStagingPath(event.block(), event.blockNumber(), event.source());
+            try {
+                attemptZipping();
+            } catch (final RuntimeException e) {
+                final String message = "Failed to handle persistence notification due to %s".formatted(e);
+                LOGGER.log(WARNING, message, e);
+            }
         }
     }
 
     // ==== Private Methods ============================================================================================
     private void sendBlockNotification(final long blockNumber, final boolean succeeded, final BlockSource source) {
         context.blockMessaging()
-                .sendBlockPersisted(new PersistedNotification(
-                        blockNumber, succeeded, defaultPriority(), source == null ? BlockSource.UNKNOWN : source));
+                .sendBlockPersisted(new PersistedNotification(blockNumber, succeeded, defaultPriority(), source));
     }
 
     private void writeBlockToStagingPath(final BlockUnparsed block, final long blockNumber, final BlockSource source) {
