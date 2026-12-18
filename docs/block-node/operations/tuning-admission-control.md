@@ -152,7 +152,8 @@ Kubernetes).
 
 The defaults come from local benchmarks with the harness in
 [`tools-and-tests/scripts/throttle-bench`](../../../tools-and-tests/scripts/throttle-bench/run.sh), which can also run
-against a remote node.
+against a remote node. Its `capacity` mode measures the `getBlock` and live subscriber tables below; the default
+`local` mode runs the read storms.
 
 **Setup.** One Apple M1 Max (8 performance cores at Geekbench 6 single-core about 2,400, plus 2 efficiency cores):
 about the CPU of half a Tier 1 server (12 cores at 1,500 or more). Crafted blocks of 10,000 transactions, 8.88 MB
@@ -175,8 +176,10 @@ to about 3.6 million per second, far above any call rate the node serves.
 
 Throughput stops growing at 8 calls in flight: the `getBlock` default.
 
-**Live subscribers** (grpc-java clients, which accept gzip): each received 4.14 MB/s, so responses were compressed.
-16 subscribers used 342% CPU over an idle node's 7%: about 0.2 cores each.
+**Live subscribers** (simulator consumers, grpc-java clients that accept gzip like the Mirror Node importer): each
+received 4.14 MB/s, so responses were compressed. 16 subscribers used 342% CPU over an idle node's 7%: about 0.2 cores
+each. k6 cannot measure this: its grpc-go streams end with `INTERNAL` on blocks this large
+([#4193](https://github.com/hiero-ledger/hiero-block-node/issues/4193)).
 
 **Read storms** while blocks are published, one per second. The full storm is 40 subscriptions catching up on old
 blocks plus 100 `getBlock` calls per second; the `getBlock` storm keeps the calls and has 1 subscription. A new block

@@ -3,9 +3,11 @@
 
 Usage: python3 summarize.py OUT_DIR
 
-OUT_DIR holds one subdirectory per configuration (run.sh writes "on" and "off" locally), each with
-metrics.log, k6-samples.csv and, locally, process.log and block-size.txt; plus "removed-setting"
-with the node log for acceptance test 11. Exits non-zero if any verdict fails.
+OUT_DIR holds one subdirectory per configuration (run.sh writes "on", "off", "bulkhead" and, if
+configured, "sized" locally), each with metrics.log, k6-samples.csv and, locally, process.log and
+block-size.txt; "removed-setting" with the node log for acceptance test 11; and, in capacity mode,
+"capacity" with the getBlock sweeps' k6 CSVs and the subscriber sweep's subscriber-levels.log.
+Exits non-zero if any verdict fails.
 """
 
 import csv
@@ -125,8 +127,13 @@ def phase_of(run: Run, millis: int):
 
 def values(run: Run, name: str, **labels) -> list:
     """Every sample of the series matching the name and labels, summed across other labels."""
+    return series_values(run.series, name, **labels)
+
+
+def series_values(series: dict, name: str, **labels) -> list:
+    """Every sample of the series matching the name and labels, summed across other labels."""
     totals = {}
-    for (series_name, series_labels), points in run.series.items():
+    for (series_name, series_labels), points in series.items():
         label_map = dict(series_labels)
         if series_name != name or any(label_map.get(key) != value for key, value in labels.items()):
             continue
@@ -342,7 +349,7 @@ def resources(runs: list, out: list):
 
 
 def capacity(directory: Path, out: list):
-    """One row per load level of each bn-capacity.js sweep, with the node's CPU and egress at that level."""
+    """One row per load level of each capacity sweep, with the node's CPU and egress at that level."""
     run_dir = directory / "capacity"
     if not run_dir.exists():
         return
@@ -351,44 +358,72 @@ def capacity(directory: Path, out: list):
     out.append("## Capacity calibration\n")
     if block_size.exists():
         out.append(f"Blocks: {block_size.read_text().strip()}. Every ceiling out of reach, read bulkhead 1,000.\n")
-    for sweep in sorted(run_dir.glob("k6-*.csv")):
-        samples = read_k6_samples(sweep)
-        by_level = {}
-        for row in samples:
-            if row.get("scenario"):
-                by_level.setdefault(row["scenario"], []).append(row)
-        subscribers = sweep.stem.startswith("k6-subscribers")
-        out.append(f"### {sweep.stem[3:]}\n")
-        if subscribers:
-            out.append("| Subscribers | Streams completed | Node CPU % (median) | Egress MB/s | Egress per subscriber MB/s | RSS MB (max) |")
-            out.append("|---:|---:|---:|---:|---:|---:|")
-        else:
-            out.append("| VUs | Calls/s | p50 | p99 | Failed | Node CPU % (median) | Egress MB/s |")
-            out.append("|---:|---:|---:|---:|---:|---:|---:|")
-        for scenario, rows in sorted(by_level.items(), key=lambda item: int(item[0].rsplit("_", 1)[1])):
-            level = int(scenario.rsplit("_", 1)[1])
-            start = min(row["millis"] for row in rows)
-            end = max(row["millis"] for row in rows)
-            seconds = max((end - start) / 1000, 1)
-            window = [row for row in process if start <= row[0] <= end]
-            cpu = statistics.median(row[1] for row in window) if window else None
-            traffic = [row for row in window if row[4] is not None]
-            egress = ((traffic[-1][4] - traffic[0][4]) / ((traffic[-1][0] - traffic[0][0]) / 1000) / 1e6
-                      if len(traffic) > 1 and traffic[-1][0] > traffic[0][0] else None)
-            if subscribers:
-                ended = sum(1 for row in rows if row["metric_name"] == "capacity_streams_ended")
-                rss = max((row[2] for row in window), default=None)
-                out.append(f"| {level} | {ended} | {fmt(cpu, digits=0)} | {fmt(egress, digits=1)} | "
-                           f"{fmt(egress / level if egress is not None else None, digits=2)} | "
-                           f"{fmt(rss / 1024 if rss else None, digits=0)} |")
-            else:
-                calls = [float(row["metric_value"]) for row in rows
-                         if row["metric_name"] == "grpc_req_duration" and row.get("status") == "0"]
-                failed = sum(1 for row in rows if row["metric_name"] == "capacity_failed_calls")
-                out.append(f"| {level} | {fmt(len(calls) / seconds, digits=1)} | "
-                           f"{fmt(percentile(calls, 0.5), ' ms', 1)} | {fmt(percentile(calls, 0.99), ' ms', 1)} | "
-                           f"{failed} | {fmt(cpu, digits=0)} | {fmt(egress, digits=1)} |")
-        out.append("")
+    for sweep in sorted(run_dir.glob("k6-get_block-*.csv")):
+        get_block_sweep(sweep, process, out)
+    subscriber_sweep(run_dir, process, out)
+
+
+def window_usage(process: list, start: int, end: int):
+    """The node's median CPU %, egress MB/s and maximum RSS in KB between two epoch millis; None if not sampled."""
+    window = [row for row in process if start <= row[0] <= end]
+    cpu = statistics.median(row[1] for row in window) if window else None
+    traffic = [row for row in window if row[4] is not None]
+    egress = ((traffic[-1][4] - traffic[0][4]) / ((traffic[-1][0] - traffic[0][0]) / 1000) / 1e6
+              if len(traffic) > 1 and traffic[-1][0] > traffic[0][0] else None)
+    rss = max((row[2] for row in window), default=None)
+    return cpu, egress, rss
+
+
+def get_block_sweep(sweep: Path, process: list, out: list):
+    """One row per bn-capacity.js level: closed-loop getBlock throughput and latency."""
+    by_level = {}
+    for row in read_k6_samples(sweep):
+        if row.get("scenario"):
+            by_level.setdefault(row["scenario"], []).append(row)
+    out.append(f"### {sweep.stem[3:]}\n")
+    out.append("| VUs | Calls/s | p50 | p99 | Failed | Node CPU % (median) | Egress MB/s |")
+    out.append("|---:|---:|---:|---:|---:|---:|---:|")
+    for scenario, rows in sorted(by_level.items(), key=lambda item: int(item[0].rsplit("_", 1)[1])):
+        level = int(scenario.rsplit("_", 1)[1])
+        start = min(row["millis"] for row in rows)
+        end = max(row["millis"] for row in rows)
+        seconds = max((end - start) / 1000, 1)
+        cpu, egress, _ = window_usage(process, start, end)
+        calls = [float(row["metric_value"]) for row in rows
+                 if row["metric_name"] == "grpc_req_duration" and row.get("status") == "0"]
+        failed = sum(1 for row in rows if row["metric_name"] == "capacity_failed_calls")
+        out.append(f"| {level} | {fmt(len(calls) / seconds, digits=1)} | "
+                   f"{fmt(percentile(calls, 0.5), ' ms', 1)} | {fmt(percentile(calls, 0.99), ' ms', 1)} | "
+                   f"{failed} | {fmt(cpu, digits=0)} | {fmt(egress, digits=1)} |")
+    out.append("")
+
+
+def subscriber_sweep(run_dir: Path, process: list, out: list):
+    """One row per subscriber level from run.sh's consumer sweep, with the cost of each subscriber over level 0."""
+    levels_log = run_dir / "subscriber-levels.log"
+    if not levels_log.exists():
+        return
+    series = read_metrics(run_dir / "metrics.log")
+    rows = []
+    for line in levels_log.read_text().splitlines():
+        level, start, end = (int(field) for field in line.split())
+        open_counts = [value for millis, value in series_values(series, "blocknode_subscriber_open_connections")
+                       if start <= millis <= end]
+        rows.append((level, statistics.median(open_counts) if open_counts else None, *window_usage(process, start, end)))
+    idle_cpu = next((cpu for level, _, cpu, _, _ in rows if level == 0), None)
+    out.append("### subscribers (simulator consumers, grpc-java)\n")
+    out.append("| Subscribers | Open subscriptions (median) | Node CPU % (median) | CPU per subscriber, cores over 0 "
+               "| Egress MB/s | Egress per subscriber MB/s | RSS MB (max) |")
+    out.append("|---:|---:|---:|---:|---:|---:|---:|")
+    for level, open_count, cpu, egress, rss in rows:
+        per_subscriber_cpu = ((cpu - idle_cpu) / 100 / level
+                              if level > 0 and cpu is not None and idle_cpu is not None else None)
+        out.append(f"| {level} | {fmt(open_count, digits=0)} | {fmt(cpu, digits=0)} | "
+                   f"{fmt(per_subscriber_cpu, digits=2)} | {fmt(egress, digits=1)} | "
+                   f"{fmt(egress / level if egress is not None and level > 0 else None, digits=2)} | "
+                   f"{fmt(rss / 1024 if rss else None, digits=0)} |")
+    out.append("\nOpen subscriptions below the level mean some consumers did not connect or their streams ended "
+               "early; their row understates the cost per subscriber.\n")
 
 
 def main() -> int:

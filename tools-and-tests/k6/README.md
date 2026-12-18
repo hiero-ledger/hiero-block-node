@@ -53,12 +53,14 @@ consensus node publishes. Its settings are in `configs.readStormConfigs` in `dat
 node that a consensus node is publishing to. `BLOCK_NODE_URL` overrides `configs.blockNodeUrl`, and `STORM_<SETTING>`
 overrides one setting, e.g. `STORM_GET_BLOCK_RATE=200` or `STORM_SUBSCRIBERS=80`.
 
-`bn-capacity.js` measures how much `getBlock` and live subscriber load a node serves, one load level at a time, for the
+`bn-capacity.js` measures how many `getBlock` calls a node serves, one concurrency level at a time, for the
 [admission control tuning guide](../../docs/block-node/operations/tuning-admission-control.md). Its settings are
-`CAPACITY_*` environment variables, described at the top of the script.
+`CAPACITY_*` environment variables, described at the top of the script. Live subscribers are measured with simulator
+consumers instead, since k6 streams fail on large blocks (#4193).
 
-[`tools-and-tests/scripts/throttle-bench/run.sh`](../scripts/throttle-bench/run.sh) runs both against a local node and
-simulator publisher, or a remote node, scrapes the node's metrics and writes a summary.
+[`tools-and-tests/scripts/throttle-bench/run.sh`](../scripts/throttle-bench/run.sh) runs the read storm against a
+local node and simulator publisher, or a remote node, and the capacity sweeps, simulator consumers included, against a
+local node. It scrapes the node's metrics and writes a summary.
 
 ### Smoke Tests
 

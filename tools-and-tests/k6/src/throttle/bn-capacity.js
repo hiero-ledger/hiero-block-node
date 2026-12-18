@@ -1,30 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Capacity calibration for the admission control defaults (docs/block-node/operations/tuning-admission-control.md):
-// how much getBlock and live subscriber load a node serves, one load level at a time, so each level's throughput,
-// latency and the node's CPU and egress (scraped by tools-and-tests/scripts/throttle-bench/run.sh) line up by time.
+// how many getBlock calls a node serves, one concurrency level at a time, so each level's throughput, latency and
+// the node's CPU and egress (scraped by tools-and-tests/scripts/throttle-bench/run.sh) line up by time.
 //
 // Run it against a node with every ceiling out of reach and a large read bulkhead, so the node's own capacity is
 // measured rather than its limits, while a publisher sends blocks of the size under test.
 //
-// CAPACITY_TEST selects the sweep:
-//   get_block    closed loop: each VU calls getBlock again as soon as the previous call ends, at each level of
-//                CAPACITY_LEVELS VUs. CAPACITY_RANGE picks the blocks: "recent" (the newest CAPACITY_RECENT_BLOCKS)
-//                or "historic" (the oldest CAPACITY_HISTORIC_BLOCKS).
-//   subscribers  CAPACITY_LEVELS live subscribers at each level, each streaming the next CAPACITY_STEP_SECONDS x
-//                CAPACITY_BLOCKS_PER_SECOND blocks as they arrive, then ending, so no stream outlives its level.
-// Each level runs CAPACITY_STEP_SECONDS, after a CAPACITY_PAUSE_SECONDS pause, as its own scenario named
-// "<test>_<level>". BLOCK_NODE_URL overrides data.json's node.
+// Closed loop: each VU calls getBlock again as soon as the previous call ends, at each level of CAPACITY_LEVELS
+// VUs. CAPACITY_RANGE picks the blocks: "recent" (the newest CAPACITY_RECENT_BLOCKS) or "historic" (the oldest
+// CAPACITY_HISTORIC_BLOCKS). Each level runs CAPACITY_STEP_SECONDS, after a CAPACITY_PAUSE_SECONDS pause, as its
+// own scenario named "get_block_<level>". BLOCK_NODE_URL overrides data.json's node.
+//
+// Live subscribers are measured by run.sh with simulator consumers instead: k6's grpc-go streams end with
+// INTERNAL on blocks of 10K TPS size (#4193).
 
 import { Client, StatusOK } from "k6/net/grpc";
 import { SharedArray } from "k6/data";
 import { Counter } from "k6/metrics";
 import { vu } from "k6/execution";
-import {
-    GetBlockRequest,
-    ServerStatusRequest,
-    SubscribeBlockStreamRequest,
-} from "../lib/grpc.js";
+import { GetBlockRequest } from "../lib/grpc.js";
 import {
     availableBlocks,
     blockNodeUrl,
@@ -36,49 +31,29 @@ const data = new SharedArray("BN Test Configs", function () {
 })[0];
 const nodeUrl = blockNodeUrl(data);
 
-const test = __ENV.CAPACITY_TEST || "get_block";
 const range = __ENV.CAPACITY_RANGE || "recent";
 const stepSeconds = Number(__ENV.CAPACITY_STEP_SECONDS || 30);
 const pauseSeconds = Number(__ENV.CAPACITY_PAUSE_SECONDS || 5);
 const recentBlocks = BigInt(__ENV.CAPACITY_RECENT_BLOCKS || 100);
 const historicBlocks = BigInt(__ENV.CAPACITY_HISTORIC_BLOCKS || 100);
-const blocksPerSecond = Number(__ENV.CAPACITY_BLOCKS_PER_SECOND || 1);
-// A subscription may finish a little after its blocks are due; the next level waits for it.
-const streamSlackSeconds = 20;
-const defaultLevels =
-    test === "subscribers" ? "5,10,20,40,80" : "1,2,4,8,16,32,64,128";
-const levels = (__ENV.CAPACITY_LEVELS || defaultLevels).split(",").map(Number);
+const levels = (__ENV.CAPACITY_LEVELS || "1,2,4,8,16,32,64,128")
+    .split(",")
+    .map(Number);
 
 const calls = new Counter("capacity_calls");
 const failedCalls = new Counter("capacity_failed_calls");
-const streamMessages = new Counter("capacity_stream_messages");
-const streamsEnded = new Counter("capacity_streams_ended");
 
 function buildScenarios() {
     const scenarios = {};
     levels.forEach((level, index) => {
-        if (test === "subscribers") {
-            // One bounded subscription per VU, so every stream of a level starts and ends together.
-            scenarios[`${test}_${level}`] = {
-                executor: "per-vu-iterations",
-                exec: "liveSubscriber",
-                vus: level,
-                iterations: 1,
-                startTime: `${
-                    index * (stepSeconds + streamSlackSeconds + pauseSeconds)
-                }s`,
-                maxDuration: `${stepSeconds + streamSlackSeconds}s`,
-            };
-        } else {
-            scenarios[`${test}_${level}`] = {
-                executor: "constant-vus",
-                exec: "getBlockLoop",
-                vus: level,
-                startTime: `${index * (stepSeconds + pauseSeconds)}s`,
-                duration: `${stepSeconds}s`,
-                gracefulStop: "5s",
-            };
-        }
+        scenarios[`get_block_${level}`] = {
+            executor: "constant-vus",
+            exec: "getBlockLoop",
+            vus: level,
+            startTime: `${index * (stepSeconds + pauseSeconds)}s`,
+            duration: `${stepSeconds}s`,
+            gracefulStop: "5s",
+        };
     });
     return scenarios;
 }
@@ -93,8 +68,7 @@ const client = new Client();
 client.load(
     [data.protobufPath],
     "block-node/api/node_service.proto",
-    "block-node/api/block_access_service.proto",
-    "block-node/api/block_stream_subscribe_service.proto"
+    "block-node/api/block_access_service.proto"
 );
 
 /**
@@ -145,42 +119,4 @@ export function getBlockLoop(blockRange) {
             `getBlock ${blockNumber} failed: ${response && response.status}`
         );
     }
-}
-
-/** A live subscription to the next blocks, as many as arrive during one level. */
-export async function liveSubscriber() {
-    connectOrFail(client, nodeUrl);
-    const status = new ServerStatusRequest(client).invoke({
-        tags: { name: "capacity_server_status" },
-    });
-    if (!status || status.status !== StatusOK) {
-        failedCalls.add(1);
-        console.log(`serverStatus failed: ${status && status.status}`);
-        return;
-    }
-    const start = BigInt(status.message.lastAvailableBlock) + 1n;
-    const end = start + BigInt(Math.ceil(stepSeconds * blocksPerSecond)) - 1n;
-    const stream = new SubscribeBlockStreamRequest(client).invoke({
-        tags: { name: "capacity_subscribe" },
-        discardResponseMessage: true,
-    });
-    const finished = new Promise((resolve) => {
-        stream.on("data", () => streamMessages.add(1));
-        stream.on("error", (error) => {
-            console.log(
-                `subscription ended with ${error.code}: ${error.message}`
-            );
-            resolve();
-        });
-        stream.on("end", () => resolve());
-    });
-    // A start just past the newest block is a live subscription; the node allows starts a little ahead.
-    stream.write({
-        start_block_number: start.toString(),
-        end_block_number: end.toString(),
-    });
-    stream.end();
-    await finished;
-    streamsEnded.add(1);
-    client.close();
 }

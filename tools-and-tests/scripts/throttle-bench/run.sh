@@ -14,8 +14,13 @@
 #   remote    Runs one storm against a node someone else runs (e.g. BNCE), labelled CONFIG_LABEL. Run it
 #             once per configuration into the same OUT_DIR, then run summarize.py on that directory.
 #   capacity  Calibration for the tuning guide: starts the node with every ceiling out of reach and the
-#             largest read bulkhead, then runs tools-and-tests/k6/src/throttle/bn-capacity.js three times:
-#             getBlock on recent blocks, getBlock on historic blocks, and live subscribers.
+#             largest read bulkhead, then measures getBlock on recent and on historic blocks with
+#             tools-and-tests/k6/src/throttle/bn-capacity.js, and live subscribers with simulator consumers.
+#             The consumers use grpc-java, which accepts gzip like the Mirror Node importer; k6's grpc-go
+#             streams end with INTERNAL on blocks this large (#4193), so k6 cannot measure subscribers.
+#
+# The local and capacity modes also sample the node process's CPU, memory and traffic with ps and nettop,
+# which needs macOS; elsewhere those columns of the summary are n/a.
 #
 # Usage: tools-and-tests/scripts/throttle-bench/run.sh [local|remote|capacity]
 #
@@ -39,7 +44,12 @@
 #   CAPACITY_WARMUP_BLOCKS   capacity mode: blocks published before the sweeps (default 300)
 #   CAPACITY_RECENT_RETENTION capacity mode: blocks kept in recent storage, older ones only in historic zips
 #                            (default 100)
-#   CAPACITY_*               sweep settings, e.g. CAPACITY_STEP_SECONDS=60, see bn-capacity.js
+#   CAPACITY_SWEEPS          capacity mode: the sweeps to run (default "get_block:recent get_block:historic
+#                            subscribers")
+#   CAPACITY_STEP_SECONDS    capacity mode: how long each load level is measured (default 30)
+#   CAPACITY_SUBSCRIBER_LEVELS capacity mode: live subscriber counts to measure (default "0 2 4 8 16"); 0 is the
+#                            node's cost without subscribers
+#   CAPACITY_*               other getBlock sweep settings, e.g. CAPACITY_LEVELS=1,8,64, see bn-capacity.js
 set -euo pipefail
 
 readonly MODE="${1:-local}"
@@ -60,6 +70,15 @@ readonly MILLIS_PER_BLOCK="${MILLIS_PER_BLOCK:-1000}"
 readonly WARMUP_BLOCKS="${WARMUP_BLOCKS:-120}"
 readonly CAPACITY_WARMUP_BLOCKS="${CAPACITY_WARMUP_BLOCKS:-300}"
 readonly CAPACITY_RECENT_RETENTION="${CAPACITY_RECENT_RETENTION:-100}"
+readonly CAPACITY_SWEEPS="${CAPACITY_SWEEPS:-get_block:recent get_block:historic subscribers}"
+# Exported so bn-capacity.js measures each getBlock level for as long as each subscriber level.
+export CAPACITY_STEP_SECONDS="${CAPACITY_STEP_SECONDS:-30}"
+readonly CAPACITY_SUBSCRIBER_LEVELS="${CAPACITY_SUBSCRIBER_LEVELS:-0 2 4 8 16}"
+# Time for every consumer of a level to start its JVM and subscribe before the level is measured.
+readonly CONSUMER_CONNECT_SECONDS=10
+# Time for the consumers of a level to exit, and the node to close their sessions, before the next level.
+readonly CONSUMER_SETTLE_SECONDS=10
+readonly SIMULATOR="${REPO_ROOT}/tools-and-tests/simulator/build/install/simulator/bin/simulator"
 readonly NODE_PORT="${BLOCK_NODE_URL##*:}"
 readonly STARTUP_TIMEOUT_SECONDS=300
 # Where :app:runWithCleanStorage keeps the newest blocks.
@@ -90,6 +109,7 @@ readonly SMALL_BULKHEAD=(
 node_gradle_pid=""
 publisher_gradle_pid=""
 scraper_pid=""
+consumer_pids=()
 
 log() {
     printf '%s %s\n' "$(date +%H:%M:%S)" "$*"
@@ -294,6 +314,47 @@ run_local_config() {
     stop_node
 }
 
+# Starts `count` simulator consumers, each a live subscription from the newest block.
+start_consumers() {
+    local run_dir="$1" count="$2" consumer
+    for ((consumer = 1; consumer <= count; consumer++)); do
+        BLOCK_STREAM_SIMULATOR_MODE=CONSUMER PROMETHEUS_ENDPOINT_ENABLED=false GRPC_PORT="${NODE_PORT}" \
+            JAVA_OPTS="-Xmx512m" nice -n 10 "${SIMULATOR}" >"${run_dir}/consumer-${count}-${consumer}.log" 2>&1 &
+        consumer_pids+=("$!")
+    done
+}
+
+stop_consumers() {
+    local pid
+    # The expansion guards an empty array, which bash 3 treats as unset under set -u.
+    for pid in ${consumer_pids[@]+"${consumer_pids[@]}"}; do
+        kill -TERM "${pid}" 2>/dev/null || true
+        wait "${pid}" 2>/dev/null || true
+    done
+    consumer_pids=()
+}
+
+# Live subscriber cost: each level of CAPACITY_SUBSCRIBER_LEVELS consumers is measured for
+# CAPACITY_STEP_SECONDS, and its time window is appended to subscriber-levels.log as "level startMillis
+# endMillis" for summarize.py to line up with the node's CPU, egress and open subscriptions.
+run_subscriber_sweep() {
+    local run_dir="$1" level start
+    log "building the simulator for the consumers"
+    (cd "${REPO_ROOT}" && ./gradlew :simulator:installDist --console=plain) >"${run_dir}/simulator-build.log" 2>&1 ||
+        die "simulator build failed, see ${run_dir}/simulator-build.log"
+    : >"${run_dir}/subscriber-levels.log"
+    for level in ${CAPACITY_SUBSCRIBER_LEVELS}; do
+        log "capacity sweep subscribers: ${level}"
+        start_consumers "${run_dir}" "${level}"
+        sleep "${CONSUMER_CONNECT_SECONDS}"
+        start="$(now_millis)"
+        sleep "${CAPACITY_STEP_SECONDS}"
+        echo "${level} ${start} $(now_millis)" >>"${run_dir}/subscriber-levels.log"
+        stop_consumers
+        sleep "${CONSUMER_SETTLE_SECONDS}"
+    done
+}
+
 # Capacity calibration: the node's own limits, with admission control out of the way.
 run_capacity() {
     local run_dir="${OUT_DIR}/capacity"
@@ -306,13 +367,20 @@ run_capacity() {
     wait_for_blocks "${CAPACITY_WARMUP_BLOCKS}"
     start_scraper "${run_dir}" "$(listener_pid "${NODE_PORT}")"
     local sweep
-    for sweep in get_block:recent get_block:historic subscribers:live; do
-        log "capacity sweep ${sweep}"
-        (
-            cd "${K6_DIR}/src/throttle"
-            CAPACITY_TEST="${sweep%%:*}" CAPACITY_RANGE="${sweep##*:}" K6_CSV_TIME_FORMAT=unix_milli \
-                nice -n 10 k6 run --quiet --out "csv=${run_dir}/k6-${sweep%%:*}-${sweep##*:}.csv" bn-capacity.js
-        ) >"${run_dir}/k6-${sweep%%:*}-${sweep##*:}.log" 2>&1 || log "k6 failed, see ${run_dir}/k6-${sweep%%:*}-${sweep##*:}.log"
+    for sweep in ${CAPACITY_SWEEPS}; do
+        case "${sweep}" in
+            get_block:recent | get_block:historic)
+                log "capacity sweep ${sweep}"
+                (
+                    cd "${K6_DIR}/src/throttle"
+                    CAPACITY_RANGE="${sweep##*:}" K6_CSV_TIME_FORMAT=unix_milli \
+                        nice -n 10 k6 run --quiet --out "csv=${run_dir}/k6-get_block-${sweep##*:}.csv" bn-capacity.js
+                ) >"${run_dir}/k6-get_block-${sweep##*:}.log" 2>&1 ||
+                    log "k6 failed, see ${run_dir}/k6-get_block-${sweep##*:}.log"
+                ;;
+            subscribers) run_subscriber_sweep "${run_dir}" ;;
+            *) die "unknown capacity sweep ${sweep}" ;;
+        esac
     done
     stop_scraper
     stop_publisher
@@ -330,6 +398,7 @@ check_removed_setting_warning() {
 }
 
 cleanup() {
+    stop_consumers
     stop_scraper
     [[ -z "${publisher_gradle_pid}" ]] || stop_publisher
     [[ -z "${node_gradle_pid}" ]] || stop_node
@@ -372,7 +441,7 @@ main() {
             stop_scraper
             ;;
         *)
-            die "unknown mode ${MODE}; use local or remote"
+            die "unknown mode ${MODE}; use local, remote or capacity"
             ;;
     esac
     python3 "${SCRIPT_DIR}/summarize.py" "${OUT_DIR}"
