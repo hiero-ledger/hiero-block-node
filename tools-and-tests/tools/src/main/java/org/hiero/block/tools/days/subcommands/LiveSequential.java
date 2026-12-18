@@ -104,6 +104,7 @@ import org.hiero.block.tools.records.model.unparsed.InMemoryFile;
 import org.hiero.block.tools.records.model.unparsed.UnparsedRecordBlock;
 import org.hiero.block.tools.utils.ConcurrentTarZstdWriter;
 import org.hiero.block.tools.utils.Gzip;
+import org.hiero.block.tools.utils.NetworkRetry;
 import org.hiero.block.tools.utils.gcp.ConcurrentDownloadManagerVirtualThreadsV3;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -215,11 +216,22 @@ public class LiveSequential implements Runnable {
     private int pushBnStatusPort = -1;
 
     @Option(
+            names = {"--max-network-outage-minutes"},
+            description = "How long a network outage (DNS failure, unreachable mirror node or bucket) may last "
+                    + "before the tool gives up and exits (default: 60). While it lasts the tool waits with "
+                    + "backoff and retries in place, keeping its position. 0 retries for ever.")
+    private long maxNetworkOutageMinutes = 60;
+
+    @Option(
             names = {"--push-queue-capacity"},
             description = "Bounded backpressure queue between the wrap thread and the push worker "
                     + "(default: 32). When full, the wrap thread blocks; nothing is dropped. "
                     + "Ignored unless --push-enabled is set.")
     private int pushQueueCapacity = 32;
+
+    /** Retries the network steps of the live loop through an outage; set when the command starts. */
+    private NetworkRetry networkRetry =
+            new NetworkRetry(Duration.ofMinutes(60), Duration.ofSeconds(5), Duration.ofMinutes(1));
 
     /** Live-push client; null unless push is enabled and configured. */
     private LiveBlockPushClient pushClient;
@@ -320,6 +332,9 @@ public class LiveSequential implements Runnable {
         System.out.println("  stateJsonPath=" + stateJsonPath);
         System.out.println("  addressBookPath=" + addressBookPath);
         System.out.println("  startDate=" + (startDate != null ? startDate : "(auto-detect)"));
+
+        networkRetry = new NetworkRetry(
+                Duration.ofMinutes(maxNetworkOutageMinutes), Duration.ofSeconds(5), Duration.ofMinutes(1));
 
         try {
             // Create directories
@@ -650,7 +665,9 @@ public class LiveSequential implements Runnable {
                     if (now - lastBlockTimeRefreshMs >= MIN_BLOCK_TIME_REFRESH_INTERVAL_MS) {
                         System.out.println(
                                 "[LIVE] Block " + nextBlockNumber + " not in BlockTimeReader, refreshing...");
-                        UpdateBlockData.updateBlockTimesOnly(MetadataFiles.BLOCK_TIMES_FILE);
+                        networkRetry.run(
+                                "refresh of the block times",
+                                () -> UpdateBlockData.updateBlockTimesOnly(MetadataFiles.BLOCK_TIMES_FILE));
                         state.blockTimeReader = BlockTimeReader.forCurrentNetwork(MetadataFiles.BLOCK_TIMES_FILE);
                         lastBlockTimeRefreshMs = now;
                     }
@@ -683,14 +700,25 @@ public class LiveSequential implements Runnable {
                 }
 
                 // Step 3: Load GCS listings if day changed
-                loadOrRefreshListings(blockDay, blockTime, netConfig, state);
+                final LocalDateTime listingBlockTime = blockTime;
+                final LocalDate listingBlockDay = blockDay;
+                networkRetry.run(
+                        "load of the day listings",
+                        () -> loadOrRefreshListings(listingBlockDay, listingBlockTime, netConfig, state));
 
                 // Step 4: Fill the prefetch window
-                fillPrefetchWindow(nextBlockNumber, netConfig, downloadManager, state, addressBookRegistry);
+                networkRetry.run(
+                        "prefetch of the download window",
+                        () -> fillPrefetchWindow(
+                                nextBlockNumber, netConfig, downloadManager, state, addressBookRegistry));
 
                 // Step 5: Get downloads for current block (from window or fresh)
-                BlockDownloadInfo downloads =
-                        resolveBlockDownloads(nextBlockNumber, blockTime, blockDay, netConfig, downloadManager, state);
+                final LocalDateTime resolveBlockTime = blockTime;
+                final LocalDate resolveBlockDay = blockDay;
+                BlockDownloadInfo downloads = networkRetry.call(
+                        "resolution of the block downloads",
+                        () -> resolveBlockDownloads(
+                                nextBlockNumber, resolveBlockTime, resolveBlockDay, netConfig, downloadManager, state));
                 if (downloads == null) {
                     continue;
                 }
@@ -1386,7 +1414,7 @@ public class LiveSequential implements Runnable {
      */
     private void loadOrRefreshListings(
             LocalDate blockDay, LocalDateTime blockTime, NetworkConfig netConfig, DownloadLoopState state)
-            throws Exception {
+            throws IOException, InterruptedException {
         if (blockDay.equals(state.cachedListingDay)) {
             return;
         }
@@ -1481,7 +1509,7 @@ public class LiveSequential implements Runnable {
             NetworkConfig netConfig,
             ConcurrentDownloadManagerVirtualThreadsV3 downloadManager,
             DownloadLoopState state)
-            throws Exception {
+            throws IOException, InterruptedException {
         PrefetchedBlock head = state.prefetchWindow.peekFirst();
         if (head != null && head.blockNumber == nextBlockNumber) {
             state.prefetchWindow.pollFirst();

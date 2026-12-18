@@ -343,14 +343,15 @@ days live-sequential [-l <listingDir>] [-o <outputDir>] [--wrap-output-dir <dir>
 
 #### Options
 
-|               Option               |                                    Description                                    |
-|------------------------------------|-----------------------------------------------------------------------------------|
-| `-l`, `--listing-dir <listingDir>` | Directory where listing files are stored (default: `listingsByDay`).              |
-| `-o`, `--output-dir <outputDir>`   | Directory where compressed day archives are written (default: `compressedDays`).  |
-| `--wrap-output-dir <dir>`          | Directory to write wrapped Block Stream output (default: `wrappedBlocks`).        |
-| `--start-date <YYYY-MM-DD>`        | Start date (default: auto-detect from Mirror Node).                               |
-| `--state-json <path>`              | Path to state JSON file for resume (default: `outputDir/validateCmdStatus.json`). |
-| `--address-book <path>`            | Path to address book file for signature validation.                               |
+|               Option               |                                            Description                                             |
+|------------------------------------|----------------------------------------------------------------------------------------------------|
+| `-l`, `--listing-dir <listingDir>` | Directory where listing files are stored (default: `listingsByDay`).                               |
+| `-o`, `--output-dir <outputDir>`   | Directory where compressed day archives are written (default: `compressedDays`).                   |
+| `--wrap-output-dir <dir>`          | Directory to write wrapped Block Stream output (default: `wrappedBlocks`).                         |
+| `--start-date <YYYY-MM-DD>`        | Start date (default: auto-detect from Mirror Node).                                                |
+| `--state-json <path>`              | Path to state JSON file for resume (default: `outputDir/validateCmdStatus.json`).                  |
+| `--address-book <path>`            | Path to address book file for signature validation.                                                |
+| `--max-network-outage-minutes <n>` | How long a network outage may last before the command exits (default: `60`, `0` retries for ever). |
 
 #### Features
 
@@ -359,6 +360,7 @@ days live-sequential [-l <listingDir>] [-o <outputDir>] [--wrap-output-dir <dir>
 - **Block wrapping**: Converts record file blocks into wrapped Block Stream `Block` protobufs.
 - **Block validation**: Runs all 11 `BlockValidation` checks on wrapped blocks.
 - **Resume support**: Saves state periodically via checkpoints to allow resuming after interruption.
+- **Network outage retry**: A DNS failure or other network error while refreshing the block times, loading the day listings or resolving the downloads does not end the command. It waits with backoff (5 s doubling to 1 min) and retries in place, keeping its position, until the step succeeds or the outage has lasted `--max-network-outage-minutes`. Failures that are not network errors still end the command.
 - **Auto-detect start date**: Queries the Mirror Node to determine the current day if `--start-date` is not specified.
 
 #### Example
