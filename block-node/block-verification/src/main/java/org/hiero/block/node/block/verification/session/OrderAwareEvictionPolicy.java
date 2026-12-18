@@ -10,7 +10,10 @@ import org.hiero.block.node.block.verification.session.BlockVerificationSession.
 
 /// The eviction policy the active sessions buffer applies in production. It
 /// always selects a session, so that an admission into a full buffer always makes
-/// room, and it prefers a session that cannot complete on its own.
+/// room, and it prefers a session that cannot complete on its own. The buffer
+/// consults it only when no session holding the next block, the one right after the
+/// last verified block, will complete; while one does, the admission waits for that
+/// session to complete instead of evicting.
 ///
 /// Given the last verified block, every session in the buffer is in one of three
 /// states, decided by the [OrderingRules] the ordering stage applies as well:

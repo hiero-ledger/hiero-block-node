@@ -530,6 +530,91 @@ class OrderAwareEvictionPolicyTest {
             }
         }
 
+        /// This test aims to assert that the policy selects a session from every snapshot
+        /// the buffer hands it, so that an admission that makes room always does: the
+        /// buffer consults the policy only when it is full and no session has received the
+        /// whole next block, the block right after the last verified block, so that block
+        /// is held by no session or only by the active publisher session still receiving
+        /// it. Two thousand such snapshots per configuration, drawn from a fixed seed so
+        /// every run is the same, are handed to the policy at the limits 7, 11 and 31,
+        /// with every source or only the publisher subject to ordering, and with the first
+        /// ordered block at 0 or inside the range of the snapshots. Every selection is a
+        /// key the snapshot holds and never the active publisher session.
+        @ParameterizedTest
+        @CsvSource({
+            "7, true, 0",
+            "7, false, 0",
+            "7, true, 5",
+            "11, true, 0",
+            "11, false, 5",
+            "31, true, 0",
+            "31, false, 0",
+            "31, true, 5"
+        })
+        @DisplayName("selectForEviction() selects a held session other than the active one from every full snapshot")
+        void testSelectsAHeldSessionOtherThanTheActiveOneFromEveryFullSnapshot(
+                final int limit, final boolean allSourcesRequireOrdering, final long firstOrderedBlock) {
+            final OrderAwareEvictionPolicy policy = new OrderAwareEvictionPolicy(config(Map.of(
+                    "verification.activeSessionsBufferSize",
+                    String.valueOf(limit),
+                    "verification.allSourcesRequireOrdering",
+                    String.valueOf(allSourcesRequireOrdering),
+                    "verification.firstOrderedBlock",
+                    String.valueOf(firstOrderedBlock))));
+            final Random random = new Random(4173L);
+            for (int round = 0; round < 2000; round++) {
+                final long lastVerified = random.nextLong(10L) - 1L;
+                final ActiveSessionsSnapshot snapshot = fullSnapshot(random, limit, lastVerified);
+                final SessionKey active = snapshot.activeHighPrioritySession();
+                final SessionKey selected = policy.selectForEviction(snapshot);
+                assertThat(snapshot.size()).isEqualTo(limit);
+                assertThat(selected).isNotNull().isNotEqualTo(active);
+                assertThat(snapshot.highPrioritySessions().contains(selected)
+                                || snapshot.lowPrioritySessions().contains(selected))
+                        .isTrue();
+            }
+        }
+
+        /// A random snapshot of a full buffer of the given limit in which no session but,
+        /// at random, the active publisher session holds the next block: the sessions are
+        /// spread over both lanes at random, for blocks from three below to twenty five
+        /// above the last verified block, never below block 0. When the active publisher
+        /// session does not hold the next block, one of the high priority sessions is
+        /// active at random, or none is.
+        private static ActiveSessionsSnapshot fullSnapshot(
+                final Random random, final int limit, final long lastVerifiedBlock) {
+            final long nextBlock = lastVerifiedBlock + 1L;
+            final NavigableSet<SessionKey> highPriority = new TreeSet<>();
+            final NavigableSet<SessionKey> lowPriority = new TreeSet<>();
+            final boolean streamsTheNextBlock = random.nextBoolean();
+            long uniqueId = 0L;
+            if (streamsTheNextBlock) {
+                highPriority.add(key(nextBlock, uniqueId));
+                uniqueId++;
+            }
+            while (highPriority.size() + lowPriority.size() < limit) {
+                final long blockNumber = Math.max(0L, lastVerifiedBlock - 3L + random.nextLong(29L));
+                if (blockNumber != nextBlock) {
+                    final SessionKey key = key(blockNumber, uniqueId);
+                    uniqueId++;
+                    if (random.nextBoolean()) {
+                        highPriority.add(key);
+                    } else {
+                        lowPriority.add(key);
+                    }
+                }
+            }
+            final SessionKey active;
+            if (streamsTheNextBlock) {
+                active = key(nextBlock, 0L);
+            } else if (highPriority.isEmpty() || random.nextBoolean()) {
+                active = null;
+            } else {
+                active = List.copyOf(highPriority).get(random.nextInt(highPriority.size()));
+            }
+            return snapshot(highPriority, lowPriority, active, lastVerifiedBlock);
+        }
+
         /// A lane of random keys: up to twenty sessions for blocks from three below to
         /// twenty five above the last verified block, never below block 0, with unique ids
         /// counting up from the given first id.

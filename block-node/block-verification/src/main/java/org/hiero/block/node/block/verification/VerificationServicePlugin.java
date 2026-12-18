@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.hiero.block.api.BlockRange;
 import org.hiero.block.internal.BlockItemUnparsed;
@@ -34,6 +35,7 @@ import org.hiero.block.node.spi.blockmessaging.BlockItems;
 import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
+import org.hiero.block.node.spi.blockmessaging.PublisherStatusUpdateNotification;
 import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
 import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
@@ -67,6 +69,11 @@ public final class VerificationServicePlugin
     private final AtomicLong lastVerifiedBlock;
     /// The set of recently verified blocks.
     private final ConcurrentLinkedDeque<Long> recentlyVerifiedBlocks;
+    /// The number of publishers connected to the node, as the latest publisher status
+    /// update reported it; 0 until the first update, and always 0 on a node without a
+    /// publisher plugin. The active sessions buffer reads it to decide whether an
+    /// admission waits for a publisher block that is still being streamed.
+    private final AtomicInteger activePublishers;
     /// The block node context, for access to core facilities.
     private BlockNodeContext context;
     /// The metrics holder for all plugin metrics.
@@ -96,6 +103,7 @@ public final class VerificationServicePlugin
     public VerificationServicePlugin() {
         this.lastVerifiedBlock = new AtomicLong(-1);
         this.recentlyVerifiedBlocks = new ConcurrentLinkedDeque<>();
+        this.activePublishers = new AtomicInteger(0);
     }
 
     /// {@inheritDoc}
@@ -118,6 +126,7 @@ public final class VerificationServicePlugin
                 verificationConfig,
                 new OrderAwareEvictionPolicy(verificationConfig),
                 lastVerifiedBlock,
+                activePublishers,
                 metricsHolder.sessionHandlerMetrics());
         this.sessionHandler = new BlockSessionHandler(
                 metricsHolder,
@@ -342,6 +351,23 @@ public final class VerificationServicePlugin
             }
         } catch (final RuntimeException e) {
             LOGGER.log(INFO, "Failed to handle persisted notification in verification ", e);
+        }
+    }
+
+    /// {@inheritDoc}
+    /// ---
+    /// Keep the number of publishers connected to the node. While at least one is
+    /// connected, a publisher block still being streamed is expected to be finished,
+    /// so an admission to a full active sessions buffer waits for it when it is the
+    /// next block. Once none is connected, nobody finishes it: such a block is only
+    /// ever replaced, when a publisher connects again and starts it anew, so the
+    /// admission makes room instead.
+    ///
+    /// @param notification the publisher status update received as an event
+    @Override
+    public void handlePublisherStatusUpdate(final PublisherStatusUpdateNotification notification) {
+        if (notification != null) {
+            activePublishers.set(notification.activePublishers());
         }
     }
 
