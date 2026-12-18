@@ -19,16 +19,16 @@ import org.hiero.block.node.base.Loggable;
  * @param blockNotificationQueueSize The maximum number of block notifications
  *     that can be queued for processing. This is used to limit the number of
  *     block notifications that can be in the queue at any time. Notifications
- *     are small: whole blocks travel on the unvalidated and verified block
+ *     are small: whole blocks travel on the unverified and verified block
  *     queues instead. A big queue therefore costs little memory and lets the
  *     notification handlers fall behind for a while before senders have to
  *     wait. The queue size must be a power of two.
- * @param unvalidatedBlockQueueSize The maximum number of unvalidated blocks
- *     that can be queued for processing. Unvalidated blocks are whole blocks
+ * @param unverifiedBlockQueueSize The maximum number of unverified blocks
+ *     that can be queued for processing. Unverified blocks are whole blocks
  *     that are not verified yet and do not come from the live publisher, for
  *     example blocks fetched by backfill or downloaded from cloud storage.
  *     Each queued entry may keep a whole block in memory. When the queue is
- *     full, the senders of unvalidated blocks wait until there is room; the
+ *     full, the senders of unverified blocks wait until there is room; the
  *     live publisher never waits on this queue. The queue size must be a power
  *     of two.
  * @param verifiedBlockQueueSize The maximum number of verified blocks that can
@@ -52,7 +52,7 @@ import org.hiero.block.node.base.Loggable;
 public record MessagingConfig(
         @Loggable @ConfigProperty(defaultValue = "512") int blockItemQueueSize,
         @Loggable @ConfigProperty(defaultValue = "1024") int blockNotificationQueueSize,
-        @Loggable @ConfigProperty(defaultValue = "8") int unvalidatedBlockQueueSize,
+        @Loggable @ConfigProperty(defaultValue = "8") int unverifiedBlockQueueSize,
         @Loggable @ConfigProperty(defaultValue = "8") int verifiedBlockQueueSize,
         @Loggable @ConfigProperty(defaultValue = "BLOCKING") MessagingWaitStrategy waitStrategy,
         @Loggable @ConfigProperty(defaultValue = "1000") long waitStrategyYieldTimeoutMicros) {
@@ -64,8 +64,8 @@ public record MessagingConfig(
         Preconditions.requirePowerOfTwo(blockItemQueueSize);
         Preconditions.requirePositive(blockNotificationQueueSize);
         Preconditions.requirePowerOfTwo(blockNotificationQueueSize);
-        Preconditions.requirePositive(unvalidatedBlockQueueSize);
-        Preconditions.requirePowerOfTwo(unvalidatedBlockQueueSize);
+        Preconditions.requirePositive(unverifiedBlockQueueSize);
+        Preconditions.requirePowerOfTwo(unverifiedBlockQueueSize);
         Preconditions.requirePositive(verifiedBlockQueueSize);
         Preconditions.requirePowerOfTwo(verifiedBlockQueueSize);
         Objects.requireNonNull(waitStrategy);

@@ -27,25 +27,25 @@ class MessagingConfigTest {
     }
 
     /**
-     * This test aims to assert that the unvalidated block queue holds 8 blocks when nothing else is configured.
+     * This test aims to assert that the unverified block queue holds 8 blocks when nothing else is configured.
      */
     @Test
-    @DisplayName("The unvalidated block queue size defaults to 8")
-    void unvalidatedBlockQueueSizeDefaultsTo8() {
+    @DisplayName("The unverified block queue size defaults to 8")
+    void unverifiedBlockQueueSizeDefaultsTo8() {
         final MessagingConfig config = TestConfig.getConfig().getConfigData(MessagingConfig.class);
-        assertEquals(8, config.unvalidatedBlockQueueSize());
+        assertEquals(8, config.unverifiedBlockQueueSize());
     }
 
     /**
-     * This test aims to assert that an unvalidated block queue size that is not a positive power of two is rejected
+     * This test aims to assert that an unverified block queue size that is not a positive power of two is rejected
      * when the configuration is created, because the ring buffer behind the queue only takes power of two sizes.
      *
      * @param queueSize the rejected queue size
      */
     @ParameterizedTest
     @ValueSource(ints = {0, -32, 6, 33})
-    @DisplayName("The unvalidated block queue size must be a positive power of two")
-    void unvalidatedBlockQueueSizeMustBeAPositivePowerOfTwo(final int queueSize) {
+    @DisplayName("The unverified block queue size must be a positive power of two")
+    void unverifiedBlockQueueSizeMustBeAPositivePowerOfTwo(final int queueSize) {
         assertThrows(
                 IllegalArgumentException.class,
                 () -> new MessagingConfig(512, 32, queueSize, 32, MessagingWaitStrategy.BLOCKING, 1_000L));

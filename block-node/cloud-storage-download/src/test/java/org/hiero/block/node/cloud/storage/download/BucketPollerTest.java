@@ -56,7 +56,8 @@ import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
 import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
-import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockHandler;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
@@ -97,7 +98,7 @@ class BucketPollerTest {
         when(s3Client.listObjectsPage(anyString(), any(), any(), anyInt()))
                 .thenReturn(new S3Client.ListPage(List.of(), null));
         messaging.registerBlockNotificationHandler(new AwaiterForwarder(), false, "awaiter");
-        messaging.registerUnvalidatedBlockHandler(persistence, false, "persistence");
+        messaging.registerUnverifiedBlockHandler(persistence, false, "persistence");
         recordingPoller = new RecordingPoller(config(10, 90_000L), s3Client, messaging, awaiter, downloader, metrics);
     }
 
@@ -930,7 +931,7 @@ class BucketPollerTest {
 
     /// Stands in for verification and persistence: records each submitted block and answers it
     /// on the same thread, since the test messaging facility is synchronous.
-    private final class Persistence implements BlockNotificationHandler {
+    private final class Persistence implements UnverifiedBlockHandler {
         private final List<Long> submitted = new CopyOnWriteArrayList<>();
         private final Map<Long, Deque<Answer>> answers = new HashMap<>();
         private final Map<Long, StoredBlocksNotification> storeOnSubmit = new HashMap<>();
@@ -945,8 +946,8 @@ class BucketPollerTest {
         }
 
         @Override
-        public void handleUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
-            final long blockNumber = notification.blockNumber();
+        public void handleUnverifiedBlock(final UnverifiedBlockEvent event) {
+            final long blockNumber = event.blockNumber();
             submitted.add(blockNumber);
             final StoredBlocksNotification storedUpdate = storeOnSubmit.get(blockNumber);
             if (storedUpdate != null) {

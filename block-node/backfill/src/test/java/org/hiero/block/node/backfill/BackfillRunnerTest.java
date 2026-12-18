@@ -29,10 +29,10 @@ import org.hiero.block.internal.BlockNodeSourceConfig;
 import org.hiero.block.internal.BlockUnparsed;
 import org.hiero.block.node.app.fixtures.blocks.TestBlockBuilder;
 import org.hiero.block.node.app.fixtures.plugintest.TestBlockMessagingFacility;
-import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
-import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockHandler;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
 import org.hiero.metrics.LongCounter;
@@ -321,7 +321,7 @@ class BackfillRunnerTest {
         /**
          * This test aims to assert that when the first selected node cannot serve a chunk (its range does not cover
          * the gap start, so no chunk can be computed), the runner moves on to the next node and backfills the whole
-         * gap from it. The block fetched from the good node is sent to the unvalidated block handler, which confirms
+         * gap from it. The block fetched from the good node is sent to the unverified block handler, which confirms
          * its persistence, so the runner must report the gap end as the last successful block. If the fetched block
          * were never delivered, its persistence would time out and the runner would report the block before the gap
          * start instead.
@@ -352,12 +352,12 @@ class BackfillRunnerTest {
             when(mockFetcher.fetchBlocksFromNode(eq(goodNode), any())).thenReturn(List.of(testBlock));
 
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                            messaging.sendBlockPersisted(new PersistedNotification(
-                                    notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                            messaging.sendBlockPersisted(
+                                    new PersistedNotification(event.blockNumber(), true, 1, BlockSource.BACKFILL));
                         }
                     },
                     false,
@@ -376,7 +376,7 @@ class BackfillRunnerTest {
         /**
          * This test aims to assert that when the node returns only part of the requested chunk, the runner persists
          * the blocks it received and fetches the rest of the gap starting right after them. The fetched blocks are
-         * sent to the unvalidated block handler, which confirms their persistence. If they were never delivered, the
+         * sent to the unverified block handler, which confirms their persistence. If they were never delivered, the
          * persistence of the first partial chunk would time out and the runner would stop without a second fetch.
          */
         @Test
@@ -397,12 +397,12 @@ class BackfillRunnerTest {
                     .thenReturn(List.of(createTestBlock(102L), createTestBlock(103L)));
 
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                            messaging.sendBlockPersisted(new PersistedNotification(
-                                    notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                            messaging.sendBlockPersisted(
+                                    new PersistedNotification(event.blockNumber(), true, 1, BlockSource.BACKFILL));
                         }
                     },
                     false,
@@ -421,7 +421,7 @@ class BackfillRunnerTest {
         /**
          * This test aims to assert that when no node can be selected for the first chunk, the runner records a fetch
          * error, plans the availability again and backfills the gap from the node the new plan offers. The fetched
-         * block is sent to the unvalidated block handler, which confirms its persistence, so the runner must report
+         * block is sent to the unverified block handler, which confirms its persistence, so the runner must report
          * the gap end as the last successful block. If the fetched block were never delivered, its persistence would
          * time out and the runner would report the block before the gap start instead.
          */
@@ -451,12 +451,12 @@ class BackfillRunnerTest {
             when(mockFetcher.fetchBlocksFromNode(eq(nodeConfig), any())).thenReturn(List.of(testBlock));
 
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                            messaging.sendBlockPersisted(new PersistedNotification(
-                                    notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                            messaging.sendBlockPersisted(
+                                    new PersistedNotification(event.blockNumber(), true, 1, BlockSource.BACKFILL));
                         }
                     },
                     false,
@@ -474,7 +474,7 @@ class BackfillRunnerTest {
         /**
          * This test aims to assert that when the selected node returns no blocks, the runner plans the availability
          * again and backfills the gap from the other node the new plan offers. The block fetched from the good node is
-         * sent to the unvalidated block handler, which confirms its persistence, so the runner must report the gap end
+         * sent to the unverified block handler, which confirms its persistence, so the runner must report the gap end
          * as the last successful block. If the fetched block were never delivered, its persistence would time out and
          * the runner would report the block before the gap start instead.
          */
@@ -505,12 +505,12 @@ class BackfillRunnerTest {
             when(mockFetcher.fetchBlocksFromNode(eq(goodNode), any())).thenReturn(List.of(testBlock));
 
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                            messaging.sendBlockPersisted(new PersistedNotification(
-                                    notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                            messaging.sendBlockPersisted(
+                                    new PersistedNotification(event.blockNumber(), true, 1, BlockSource.BACKFILL));
                         }
                     },
                     false,
@@ -556,7 +556,7 @@ class BackfillRunnerTest {
         /**
          * This test aims to assert that the runner tracks a block with the persistence awaiter before it sends the
          * block, and that the awaiter no longer tracks the block once its persistence is confirmed. The test messaging
-         * facility delivers the block on the sending thread, and the unvalidated block handler confirms persistence
+         * facility delivers the block on the sending thread, and the unverified block handler confirms persistence
          * right away, so the confirmation arrives before the send returns. The awaiter only counts a confirmation for
          * a tracked block, so the runner reports the block as backfilled only if it tracked the block before sending
          * it. Afterwards, tracking the same block again must start a fresh wait that nothing has released yet, which
@@ -582,13 +582,13 @@ class BackfillRunnerTest {
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
 
             // Register a handler that simulates immediate persistence (verification + persist flow)
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
                             // Simulate immediate persistence
-                            messaging.sendBlockPersisted(new PersistedNotification(
-                                    notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                            messaging.sendBlockPersisted(
+                                    new PersistedNotification(event.blockNumber(), true, 1, BlockSource.BACKFILL));
                         }
                     },
                     false,
@@ -625,12 +625,12 @@ class BackfillRunnerTest {
 
             // Register persistence awaiter and simulate persistence
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                            messaging.sendBlockPersisted(new PersistedNotification(
-                                    notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                            messaging.sendBlockPersisted(
+                                    new PersistedNotification(event.blockNumber(), true, 1, BlockSource.BACKFILL));
                         }
                     },
                     false,
@@ -728,11 +728,11 @@ class BackfillRunnerTest {
             when(mockFetcher.fetchBlocksFromNode(eq(nodeConfig), any())).thenReturn(List.of(testBlock));
 
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                            // Deliver the persisted notification only after the first await's
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                            // Deliver the persisted event only after the first await's
                             // 100ms timeout has already elapsed, so only a retried (re-tracked)
                             // await can pick it up. 175ms lands comfortably inside the second
                             // attempt's [150ms, 250ms) window (after the 50ms retry backoff)
@@ -744,7 +744,7 @@ class BackfillRunnerTest {
                                             Thread.currentThread().interrupt();
                                         }
                                         messaging.sendBlockPersisted(new PersistedNotification(
-                                                notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                                                event.blockNumber(), true, 1, BlockSource.BACKFILL));
                                     })
                                     .start();
                         }
@@ -796,10 +796,10 @@ class BackfillRunnerTest {
             when(mockFetcher.fetchBlocksFromNode(eq(nodeConfig), any())).thenReturn(List.of(testBlock));
 
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
                             // 200ms is past the first attempt's 50ms timeout and well inside the
                             // 400ms backoff that follows it, so only a block re-tracked before the
                             // sleep can still receive this.
@@ -810,7 +810,7 @@ class BackfillRunnerTest {
                                             Thread.currentThread().interrupt();
                                         }
                                         messaging.sendBlockPersisted(new PersistedNotification(
-                                                notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                                                event.blockNumber(), true, 1, BlockSource.BACKFILL));
                                     })
                                     .start();
                         }
@@ -907,8 +907,8 @@ class BackfillRunnerTest {
          * is dispatched. TestBlockMessagingFacility dispatches synchronously on the caller's thread, so
          * the outcome always lands before the runner starts awaiting.
          */
-        private long runSingleBlockGapWithOutcome(
-                long blockNumber, Consumer<UnvalidatedBlockNotification> outcomePublisher) throws Exception {
+        private long runSingleBlockGapWithOutcome(long blockNumber, Consumer<UnverifiedBlockEvent> outcomePublisher)
+                throws Exception {
             BackfillConfiguration singleAttemptConfig = BackfillPluginTest.BackfillConfigBuilder.NewBuilder()
                     .delayBetweenBatches(0)
                     .perBlockProcessingTimeout(500)
@@ -936,11 +936,11 @@ class BackfillRunnerTest {
                     .thenReturn(List.of(createTestBlock(blockNumber)));
 
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                            outcomePublisher.accept(notification);
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                            outcomePublisher.accept(event);
                         }
                     },
                     false,
@@ -974,12 +974,12 @@ class BackfillRunnerTest {
 
             // Register handlers for persistence flow
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                            messaging.sendBlockPersisted(new PersistedNotification(
-                                    notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                            messaging.sendBlockPersisted(
+                                    new PersistedNotification(event.blockNumber(), true, 1, BlockSource.BACKFILL));
                         }
                     },
                     false,
@@ -1040,12 +1040,12 @@ class BackfillRunnerTest {
 
             // Register handlers for persistence flow
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                            messaging.sendBlockPersisted(new PersistedNotification(
-                                    notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                            messaging.sendBlockPersisted(
+                                    new PersistedNotification(event.blockNumber(), true, 1, BlockSource.BACKFILL));
                         }
                     },
                     false,
@@ -1096,12 +1096,12 @@ class BackfillRunnerTest {
 
             // Register handlers for persistence flow
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                            messaging.sendBlockPersisted(new PersistedNotification(
-                                    notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                            messaging.sendBlockPersisted(
+                                    new PersistedNotification(event.blockNumber(), true, 1, BlockSource.BACKFILL));
                         }
                     },
                     false,
@@ -1116,7 +1116,7 @@ class BackfillRunnerTest {
 
         /**
          * This test aims to assert that the runner counts every block it dispatches as pending, and that a dispatched
-         * block actually reaches the unvalidated block handler. The gap holds a single block, so after the run the
+         * block actually reaches the unverified block handler. The gap holds a single block, so after the run the
          * pending counter must be exactly one and the handler must have received exactly that block.
          */
         @Test
@@ -1138,13 +1138,13 @@ class BackfillRunnerTest {
             // Register handlers for persistence flow, recording every block the handler receives
             final List<Long> receivedBlocks = new CopyOnWriteArrayList<>();
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                            receivedBlocks.add(notification.blockNumber());
-                            messaging.sendBlockPersisted(new PersistedNotification(
-                                    notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                            receivedBlocks.add(event.blockNumber());
+                            messaging.sendBlockPersisted(
+                                    new PersistedNotification(event.blockNumber(), true, 1, BlockSource.BACKFILL));
                         }
                     },
                     false,
@@ -1160,7 +1160,7 @@ class BackfillRunnerTest {
 
         /**
          * This test aims to assert that when a chunk holds several blocks, the runner counts every one of them as
-         * fetched and as pending, and that every one of them reaches the unvalidated block handler in order. The gap
+         * fetched and as pending, and that every one of them reaches the unverified block handler in order. The gap
          * holds three blocks fetched in a single chunk, so after the run both counters must show exactly three and the
          * handler must have received blocks 10, 11 and 12.
          */
@@ -1187,13 +1187,13 @@ class BackfillRunnerTest {
             // Register handlers for persistence flow, recording every block the handler receives
             final List<Long> receivedBlocks = new CopyOnWriteArrayList<>();
             messaging.registerBlockNotificationHandler(persistenceAwaiter, false, "persistence-awaiter");
-            messaging.registerUnvalidatedBlockHandler(
-                    new BlockNotificationHandler() {
+            messaging.registerUnverifiedBlockHandler(
+                    new UnverifiedBlockHandler() {
                         @Override
-                        public void handleUnvalidatedBlock(UnvalidatedBlockNotification notification) {
-                            receivedBlocks.add(notification.blockNumber());
-                            messaging.sendBlockPersisted(new PersistedNotification(
-                                    notification.blockNumber(), true, 1, BlockSource.BACKFILL));
+                        public void handleUnverifiedBlock(UnverifiedBlockEvent event) {
+                            receivedBlocks.add(event.blockNumber());
+                            messaging.sendBlockPersisted(
+                                    new PersistedNotification(event.blockNumber(), true, 1, BlockSource.BACKFILL));
                         }
                     },
                     false,

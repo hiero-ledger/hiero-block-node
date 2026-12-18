@@ -529,8 +529,8 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "sum (rate(blocknode_messaging_block_backfilled_notifications_total{environment=~\"$environment\", instance=~\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "backfilled",
+          "expr": "sum (rate(blocknode_messaging_unverified_block_events_total{environment=~\"$environment\", instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "unverified-blocks",
           "range": true,
           "refId": "C"
         },

@@ -2,6 +2,7 @@
 package org.hiero.block.node.block.verification;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.fail;
 import static org.hiero.block.node.app.fixtures.blocks.ResourceTestBlockBuilder.consecutiveWRBBlocks;
 
@@ -44,7 +45,7 @@ import org.hiero.block.node.block.verification.harness.HarnessChainBuilder;
 import org.hiero.block.node.spi.blockmessaging.ApplicationStateNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockItems;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
-import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureType;
@@ -59,7 +60,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.NullSource;
 
 /// Plugin-level integration test for [VerificationServicePlugin].
 @DisplayName("VerificationServicePlugin Tests")
@@ -87,6 +87,18 @@ class VerificationServicePluginTest {
             assertThat(plugin).isNotInstanceOf(ApplicationStateNotificationHandler.class);
             assertThat(blockMessaging.getApplicationStateNotificationHandlerCount())
                     .isEqualTo(1);
+        }
+
+        /// This test aims to assert that the plugin registers itself as an unverified block
+        /// handler when it starts and unregisters when it stops. The other tests call
+        /// `handleUnverifiedBlock` directly, so without this check a plugin that never registers
+        /// would only show up as backfilled and downloaded blocks that are never verified.
+        @Test
+        @DisplayName("Registers as an unverified block handler on start and unregisters on stop")
+        void registersAsUnverifiedBlockHandler() {
+            assertThat(blockMessaging.getUnverifiedBlockHandlerCount()).isOne();
+            plugin.stop();
+            assertThat(blockMessaging.getUnverifiedBlockHandlerCount()).isZero();
         }
     }
 
@@ -130,7 +142,7 @@ class VerificationServicePluginTest {
         void testSuccessfulWRAPSVerificationBackfill() throws NoSuchAlgorithmException {
             final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed genesis =
                     harnessChainBuilder().genesisWithPublication();
-            plugin.handleUnvalidatedBlock(genesis.block().asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(genesis.block().asUnverifiedEvent(BlockSource.BACKFILL));
             final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
@@ -148,7 +160,7 @@ class VerificationServicePluginTest {
         @DisplayName("Successful WRAPS Verification - Cloud Storage")
         void testSuccessfulWRAPSVerificationCloudStorage() throws NoSuchAlgorithmException {
             final HarnessChainBuilder.Signed genesis = harnessChainBuilder().genesisWithPublication();
-            plugin.handleUnvalidatedBlock(new UnvalidatedBlockNotification(
+            plugin.handleUnverifiedBlock(new UnverifiedBlockEvent(
                     genesis.block().number(), genesis.block().blockUnparsed(), BlockSource.CLOUD_STORAGE));
             final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
@@ -160,40 +172,51 @@ class VerificationServicePluginTest {
                     .returns(genesis.rootHash(), VerifiedBlockEvent::blockHash);
         }
 
-        /// This test aims to assert that an unvalidated block notification
-        /// whose source is missing or not allowed on the unvalidated block ring
-        /// is rejected without starting verification.
+        /// This test aims to assert that an unverified block event whose
+        /// source is not allowed on the unverified block ring is rejected
+        /// without starting verification. A missing source cannot reach the
+        /// plugin: [UnverifiedBlockEvent] rejects it when created.
         @ParameterizedTest
-        @NullSource
         @EnumSource(
                 value = BlockSource.class,
                 mode = EnumSource.Mode.EXCLUDE,
                 names = {"BACKFILL", "CLOUD_STORAGE"})
-        @DisplayName("Unvalidated block notification with unsupported source is rejected")
-        void testUnvalidatedNotificationWithUnsupportedSourceRejected(final BlockSource source)
+        @DisplayName("Unverified block event with unsupported source is rejected")
+        void testUnverifiedEventWithUnsupportedSourceRejected(final BlockSource source)
                 throws NoSuchAlgorithmException {
             final HarnessChainBuilder.Signed genesis = harnessChainBuilder().genesisWithPublication();
-            plugin.handleUnvalidatedBlock(new UnvalidatedBlockNotification(
+            plugin.handleUnverifiedBlock(new UnverifiedBlockEvent(
                     genesis.block().number(), genesis.block().blockUnparsed(), source));
             assertThat(blockMessaging.getSentVerificationNotifications()).isEmpty();
         }
 
-        /// This test aims to assert that an unvalidated block notification
+        /// This test aims to assert that an unverified block event
         /// with source [BlockSource#PUBLISHER] is dropped: a valid block is
         /// not verified and a block that fails validation sends no failure
         /// notification.
         @Test
-        @DisplayName("Unvalidated block notification with publisher source is dropped")
-        void testUnvalidatedNotificationWithPublisherSourceDropped() throws NoSuchAlgorithmException {
+        @DisplayName("Unverified block event with publisher source is dropped")
+        void testUnverifiedEventWithPublisherSourceDropped() throws NoSuchAlgorithmException {
             final HarnessChainBuilder.Signed genesis = harnessChainBuilder().genesisWithPublication();
-            plugin.handleUnvalidatedBlock(new UnvalidatedBlockNotification(
+            plugin.handleUnverifiedBlock(new UnverifiedBlockEvent(
                     genesis.block().number(), genesis.block().blockUnparsed(), BlockSource.PUBLISHER));
             // the header number does not match, which would otherwise send a failure notification
             // on this thread, so a short wait is enough
-            plugin.handleUnvalidatedBlock(new UnvalidatedBlockNotification(
+            plugin.handleUnverifiedBlock(new UnverifiedBlockEvent(
                     genesis.block().number() + 1, genesis.block().blockUnparsed(), BlockSource.PUBLISHER));
             assertThat(blockMessaging.getSentVerificationNotifications(1, Duration.ofMillis(200)))
                     .isEmpty();
+        }
+
+        /// This test aims to assert that a call to handle an unverified block
+        /// without an event is skipped: the call throws nothing, no block is
+        /// verified and no verification failure notification is sent.
+        @Test
+        @DisplayName("A call to handle an unverified block without an event is skipped")
+        void testUnverifiedCallWithoutAnEventIsSkipped() {
+            assertThatNoException().isThrownBy(() -> plugin.handleUnverifiedBlock(null));
+            assertThat(blockMessaging.getSentVerifiedBlocks()).isEmpty();
+            assertThat(blockMessaging.getSentVerificationNotifications()).isEmpty();
         }
 
         /// This test aims to assert that when the next in line WRAPS block is
@@ -231,10 +254,10 @@ class VerificationServicePluginTest {
         void testSuccessfulConsecutiveWRAPSVerificationBackfill() throws NoSuchAlgorithmException {
             final List<org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed> chain =
                     signedChain(5);
-            plugin.handleUnvalidatedBlock(chain.getFirst().block().asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(chain.getFirst().block().asUnverifiedEvent(BlockSource.BACKFILL));
             blockMessaging.getSentVerifiedBlocks(1);
             for (int i = 1; i < chain.size(); i++) {
-                plugin.handleUnvalidatedBlock(chain.get(i).block().asUnvalidatedNotification(BlockSource.BACKFILL));
+                plugin.handleUnverifiedBlock(chain.get(i).block().asUnverifiedEvent(BlockSource.BACKFILL));
             }
             final List<VerifiedBlockEvent> notifications = awaitTssChainNotifications(blockMessaging, chain.size());
             assertThat(notifications).hasSize(chain.size());
@@ -258,14 +281,14 @@ class VerificationServicePluginTest {
             final List<org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed> chain =
                     signedChain(5);
             final Map<Long, BlockSource> blockSources = new HashMap<>();
-            plugin.handleUnvalidatedBlock(chain.getFirst().block().asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(chain.getFirst().block().asUnverifiedEvent(BlockSource.BACKFILL));
             blockSources.put(chain.getFirst().block().number(), BlockSource.BACKFILL);
             blockMessaging.getSentVerifiedBlocks(1);
             for (int i = 1; i < chain.size(); i++) {
                 final org.hiero.block.node.block.verification.harness.HarnessChainBuilder.Signed signed = chain.get(i);
                 if (signed.block().number() % 2 == 0) {
                     blockSources.put(signed.block().number(), BlockSource.BACKFILL);
-                    plugin.handleUnvalidatedBlock(signed.block().asUnvalidatedNotification(BlockSource.BACKFILL));
+                    plugin.handleUnverifiedBlock(signed.block().asUnverifiedEvent(BlockSource.BACKFILL));
                 } else {
                     blockSources.put(signed.block().number(), BlockSource.PUBLISHER);
                     plugin.handleBlockItemsReceived(signed.block().asBlockItems());
@@ -476,11 +499,11 @@ class VerificationServicePluginTest {
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder builder = spBuilder();
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed genesis =
                     builder.genesisWithPublication();
-            plugin.handleUnvalidatedBlock(genesis.block().asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(genesis.block().asUnverifiedEvent(BlockSource.BACKFILL));
             blockMessaging.getSentVerifiedBlocks(1).clear();
             final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed block1 =
                     builder.next(1L);
-            plugin.handleUnvalidatedBlock(block1.block().asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(block1.block().asUnverifiedEvent(BlockSource.BACKFILL));
             final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
                     .hasSize(1)
@@ -518,10 +541,10 @@ class VerificationServicePluginTest {
         void testSuccessfulConsecutiveStateProofVerificationBackfill() throws NoSuchAlgorithmException {
             final List<org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed> chain =
                     signedStateProofChain(5);
-            plugin.handleUnvalidatedBlock(chain.getFirst().block().asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(chain.getFirst().block().asUnverifiedEvent(BlockSource.BACKFILL));
             blockMessaging.getSentVerifiedBlocks(1);
             for (int i = 1; i < chain.size(); i++) {
-                plugin.handleUnvalidatedBlock(chain.get(i).block().asUnvalidatedNotification(BlockSource.BACKFILL));
+                plugin.handleUnverifiedBlock(chain.get(i).block().asUnverifiedEvent(BlockSource.BACKFILL));
             }
             final List<VerifiedBlockEvent> notifications = awaitTssChainNotifications(blockMessaging, chain.size());
             assertThat(notifications).hasSize(chain.size());
@@ -541,14 +564,14 @@ class VerificationServicePluginTest {
             final List<org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed> chain =
                     signedStateProofChain(5);
             final Map<Long, BlockSource> blockSources = new HashMap<>();
-            plugin.handleUnvalidatedBlock(chain.getFirst().block().asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(chain.getFirst().block().asUnverifiedEvent(BlockSource.BACKFILL));
             blockSources.put(chain.getFirst().block().number(), BlockSource.BACKFILL);
             blockMessaging.getSentVerifiedBlocks(1);
             for (int i = 1; i < chain.size(); i++) {
                 final org.hiero.block.node.block.verification.harness.StateProofChainBuilder.Signed s = chain.get(i);
                 if (s.block().number() % 2 == 0) {
                     blockSources.put(s.block().number(), BlockSource.BACKFILL);
-                    plugin.handleUnvalidatedBlock(s.block().asUnvalidatedNotification(BlockSource.BACKFILL));
+                    plugin.handleUnverifiedBlock(s.block().asUnverifiedEvent(BlockSource.BACKFILL));
                 } else {
                     blockSources.put(s.block().number(), BlockSource.PUBLISHER);
                     plugin.handleBlockItemsReceived(s.block().asBlockItems());
@@ -759,7 +782,7 @@ class VerificationServicePluginTest {
             // First, we update the node address book
             updateAddressBook(block0.nodeAddressBook());
             // Then, we push the block as a backfilled notification
-            plugin.handleUnvalidatedBlock(block0.asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(block0.asUnverifiedEvent(BlockSource.BACKFILL));
             // Finally, await a single response and assert success
             final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(1);
             assertThat(notifications)
@@ -825,7 +848,7 @@ class VerificationServicePluginTest {
             // Then, we push block 0 first.
             final ResourceTestWRBBlock block0 = loadedBlocks.getFirst();
             updateAddressBook(block0.nodeAddressBook());
-            plugin.handleUnvalidatedBlock(block0.asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(block0.asUnverifiedEvent(BlockSource.BACKFILL));
             // Await for the notification of block 0
             blockMessaging.getSentVerifiedBlocks(1);
             // Then, we push the rest of the blocks
@@ -833,7 +856,7 @@ class VerificationServicePluginTest {
                 // First, we update the node address book
                 updateAddressBook(block.nodeAddressBook());
                 // Then, we push them as backfilled notifications in order
-                plugin.handleUnvalidatedBlock(block.asUnvalidatedNotification(BlockSource.BACKFILL));
+                plugin.handleUnverifiedBlock(block.asUnverifiedEvent(BlockSource.BACKFILL));
             }
             // Finally, await responses and assert success, we expect success in order
             final List<VerifiedBlockEvent> notifications = blockMessaging.getSentVerifiedBlocks(loadedBlocks.size());
@@ -864,7 +887,7 @@ class VerificationServicePluginTest {
             // Then, we push block 0 first.
             final ResourceTestWRBBlock block0 = loadedBlocks.getFirst();
             updateAddressBook(block0.nodeAddressBook());
-            plugin.handleUnvalidatedBlock(block0.asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(block0.asUnverifiedEvent(BlockSource.BACKFILL));
             // Await for the notification of block 0
             final Map<Long, BlockSource> blockSources = new HashMap<>();
             blockMessaging.getSentVerifiedBlocks(1);
@@ -876,7 +899,7 @@ class VerificationServicePluginTest {
                 // Then, we push them to the live items RB or as backfilled notifications in order
                 if (block.number() % 2 == 0) {
                     blockSources.put(block.number(), BlockSource.BACKFILL);
-                    plugin.handleUnvalidatedBlock(block.asUnvalidatedNotification(BlockSource.BACKFILL));
+                    plugin.handleUnverifiedBlock(block.asUnverifiedEvent(BlockSource.BACKFILL));
                 } else {
                     blockSources.put(block.number(), BlockSource.PUBLISHER);
                     final BlockItems blockItems = block.asBlockItems();
@@ -1159,7 +1182,7 @@ class VerificationServicePluginTest {
             blockMessaging.getSentVerifiedBlocks(1);
             plugin.handleBlockItemsReceived(block5.asBlockItems());
             backfillCopies(block2, 6);
-            plugin.handleUnvalidatedBlock(block1.asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(block1.asUnverifiedEvent(BlockSource.BACKFILL));
             final List<VerifiedBlockEvent> verified = blockMessaging.getSentVerifiedBlocks(8);
             final List<VerificationNotification> failures = blockMessaging.getSentVerificationNotifications(1);
             assertThat(failures)
@@ -1204,7 +1227,7 @@ class VerificationServicePluginTest {
             backfillCopies(loadedBlocks.get(4), 2);
             backfillCopies(loadedBlocks.get(3), 1);
             backfillCopies(loadedBlocks.get(2), 2);
-            plugin.handleUnvalidatedBlock(block1.asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(block1.asUnverifiedEvent(BlockSource.BACKFILL));
             final List<VerifiedBlockEvent> verified = blockMessaging.getSentVerifiedBlocks(8);
             final List<VerificationNotification> failures = blockMessaging.getSentVerificationNotifications(2);
             assertThat(failures).hasSize(2).allSatisfy(failure -> assertThat(failure)
@@ -1229,7 +1252,7 @@ class VerificationServicePluginTest {
         /// notifications.
         private void backfillCopies(final ResourceTestWRBBlock block, final int copies) {
             for (int copy = 0; copy < copies; copy++) {
-                plugin.handleUnvalidatedBlock(block.asUnvalidatedNotification(BlockSource.BACKFILL));
+                plugin.handleUnverifiedBlock(block.asUnverifiedEvent(BlockSource.BACKFILL));
             }
         }
     }
@@ -1387,8 +1410,8 @@ class VerificationServicePluginTest {
         void testNoHeaderForNewBlockBackfill() {
             final TestBlock block0 = TestBlockBuilder.generateBlockWithNumber(0);
             final List<BlockItemUnparsed> block1NoHeader = block0.asBlockItemUnparsedFiltered(i -> !i.hasBlockHeader());
-            plugin.handleUnvalidatedBlock(new UnvalidatedBlockNotification(
-                    block0.number(), new BlockUnparsed(block1NoHeader), BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(
+                    new UnverifiedBlockEvent(block0.number(), new BlockUnparsed(block1NoHeader), BlockSource.BACKFILL));
             final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
             assertThat(notifications)
                     .hasSize(1)
@@ -1410,7 +1433,7 @@ class VerificationServicePluginTest {
             final long headerBlockNumber = 0;
             final long reportedBlockNumber = headerBlockNumber + 1;
             final TestBlock block0 = TestBlockBuilder.generateBlockWithNumber(headerBlockNumber);
-            plugin.handleUnvalidatedBlock(new UnvalidatedBlockNotification(
+            plugin.handleUnverifiedBlock(new UnverifiedBlockEvent(
                     reportedBlockNumber,
                     new BlockUnparsed(block0.blockUnparsed().blockItems()),
                     BlockSource.BACKFILL));
@@ -1477,7 +1500,7 @@ class VerificationServicePluginTest {
                             TssBlockSigner.create(), HashAlgorithm.SHA2_384)
                     .genesisWithPublication();
             assertThat(genesis.rootHash().length()).isEqualTo(HashAlgorithm.SHA2_384.hashSize());
-            plugin.handleUnvalidatedBlock(genesis.block().asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(genesis.block().asUnverifiedEvent(BlockSource.BACKFILL));
             final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
             assertThat(notifications)
                     .hasSize(1)
@@ -1530,7 +1553,7 @@ class VerificationServicePluginTest {
                     .block();
             final TestBlock declaringSha256 = sha384Block.replace(
                     BlockItemUnparsed::hasBlockHeader, headerDeclaring(sha384Block, BlockHashAlgorithm.SHA2_256));
-            plugin.handleUnvalidatedBlock(declaringSha256.asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(declaringSha256.asUnverifiedEvent(BlockSource.BACKFILL));
             final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
             assertThat(notifications)
                     .hasSize(1)
@@ -1574,7 +1597,7 @@ class VerificationServicePluginTest {
             final TestBlock block0 = TestBlockBuilder.generateBlockWithNumber(0);
             final TestBlock unrecognized =
                     block0.replace(BlockItemUnparsed::hasBlockHeader, headerDeclaringUnrecognized(block0));
-            plugin.handleUnvalidatedBlock(unrecognized.asUnvalidatedNotification(BlockSource.BACKFILL));
+            plugin.handleUnverifiedBlock(unrecognized.asUnverifiedEvent(BlockSource.BACKFILL));
             final List<VerificationNotification> notifications = blockMessaging.getSentVerificationNotifications(1);
             assertThat(notifications)
                     .hasSize(1)

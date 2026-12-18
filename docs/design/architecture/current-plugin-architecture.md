@@ -44,7 +44,7 @@ This document describes the design of that architecture — the `BlockNodePlugin
   <dd>An interface passed alongside <code>BlockNodeContext</code> during <code>init()</code> that allows plugins to register HTTP and gRPC service routes on the Helidon web server.</dd>
 
   <dt>Disruptor</dt>
-  <dd>The LMAX Disruptor ring buffer used by <code>BlockMessagingFacility</code> as the underlying transport between plugins, with one ring each for block items, block notifications, unvalidated blocks and verified blocks.</dd>
+  <dd>The LMAX Disruptor ring buffer used by <code>BlockMessagingFacility</code> as the underlying transport between plugins, with one ring each for block items, block notifications, unverified blocks and verified blocks.</dd>
 
   <dt>BlockProviderPlugin</dt>
   <dd>A specialization of <code>BlockNodePlugin</code> that contributes a source of historical blocks (e.g., file system, S3, RAM cache). The <code>HistoricalBlockFacility</code> composes all registered providers in priority order.</dd>
@@ -111,7 +111,7 @@ The inter-plugin event bus. Itself a plugin (and a required facility — startup
 | `NextExpectedPublisherBlockNotification` | Publisher plugin    | A publisher was told this node is behind it; carries the next block this node expects. |
 | `PublisherStatusUpdateNotification`      | Publisher plugin    | Publisher connection state changed.                                                    |
 
-Any plugin may subscribe to notifications via `registerBlockNotificationHandler(BlockNotificationHandler, ...)`. Every such handler receives verification failures through `handleFailedVerification`. It does not receive backfilled blocks or blocks that passed verification, see Unvalidated Blocks and Verified Blocks below.
+Any plugin may subscribe to notifications via `registerBlockNotificationHandler(BlockNotificationHandler, ...)`. Every such handler receives verification failures through `handleFailedVerification`. It does not receive backfilled blocks or blocks that passed verification, see Unverified Blocks and Verified Blocks below.
 
 **Application State Notifications** — four typed notification events sent by the `ApplicationStateFacility` when node-level state changes. They travel on the block notification ring buffer:
 
@@ -124,12 +124,12 @@ Any plugin may subscribe to notifications via `registerBlockNotificationHandler(
 
 Any plugin may subscribe via `registerApplicationStateNotificationHandler(ApplicationStateNotificationHandler, ...)`, and should call `unregisterApplicationStateNotificationHandler(...)` in `stop()`.
 
-**Unvalidated Blocks**: whole blocks that are not verified yet and do not come from the live publisher, for example the blocks fetched by the backfill plugin or downloaded by the cloud storage download plugin. They travel on a ring buffer of their own, sized by `messaging.unvalidatedBlockQueueSize`:
-- `sendUnvalidatedBlock(UnvalidatedBlockNotification)`: called by backfill and cloud storage download for every block they fetch, with the `BlockSource` of the block. Several threads may send at once, and a full ring holds the sender back until the handlers catch up.
-- `registerUnvalidatedBlockHandler(BlockNotificationHandler, cpuIntensive, name)`: subscribe with back-pressure; the handler receives each block through `handleUnvalidatedBlock`. The verification plugin is currently the only handler.
-- `unregisterUnvalidatedBlockHandler(BlockNotificationHandler)`: stop receiving unvalidated blocks.
+**Unverified Blocks**: whole blocks that are not verified yet and do not come from the live publisher, for example the blocks fetched by the backfill plugin or downloaded by the cloud storage download plugin. They travel on a ring buffer of their own, sized by `messaging.unverifiedBlockQueueSize`:
+- `sendUnverifiedBlock(UnverifiedBlockEvent)`: called by backfill and cloud storage download for every block they fetch, with the `BlockSource` of the block. Several threads may send at once, and a full ring holds the sender back until the handlers catch up.
+- `registerUnverifiedBlockHandler(UnverifiedBlockHandler, cpuIntensive, name)`: subscribe with back-pressure; the handler receives each block through `handleUnverifiedBlock`. The verification plugin is currently the only handler.
+- `unregisterUnverifiedBlockHandler(UnverifiedBlockHandler)`: stop receiving unverified blocks.
 
-`handleUnvalidatedBlock` is only called for handlers registered with `registerUnvalidatedBlockHandler`. A handler that needs both block notifications and unvalidated blocks registers both ways, and gets a separate thread for each ring.
+`UnverifiedBlockHandler` is an interface of its own, separate from `BlockNotificationHandler`, and like `VerifiedBlockHandler` it is always gating. A plugin that needs both block notifications and unverified blocks implements both interfaces, registers both ways, and gets a separate thread for each ring.
 
 **Verified Blocks**: whole blocks that passed verification, from any source. They travel as `VerifiedBlockEvent` records (block number, block hash, the whole block and its `BlockSource`, all mandatory) on a ring buffer of their own, sized by `messaging.verifiedBlockQueueSize`:
 - `sendVerifiedBlock(VerifiedBlockEvent)`: called by the verification plugin for every block that passes verification, directly from the verification session thread. Several threads may send at once, and a full ring holds the sender back until the handlers catch up; verification then holds back the next blocks in its ordering stage. Block notifications, verification failures included, never wait on this ring.
@@ -288,13 +288,13 @@ Block Lifecycle Events (verification failures, persistence, etc.)
 
 Backfill / Cloud Storage Download / Other Plugins
       │
-      ▼  sendUnvalidatedBlock()
+      ▼  sendUnverifiedBlock()
 ┌────────────────────────────┐
-│  Unvalidated Block Buffer  │  (Disruptor ring)
+│  Unverified Block Buffer   │  (Disruptor ring)
 └────────────────────────────┘
       │
       ▼
- Verification   (handlers registered with registerUnvalidatedBlockHandler)
+ Verification   (handlers registered with registerUnverifiedBlockHandler)
 
 Verification
       │
@@ -431,8 +431,8 @@ flowchart LR
     BI --> VER[Verification Plugin]
     BI --> N1[... Plugin N]
 
-    BF[Backfill Plugin] -->|sendUnvalidatedBlock| UB[Unvalidated Blocks\nDisruptor]
-    CSD[Cloud Storage Download Plugin] -->|sendUnvalidatedBlock| UB
+    BF[Backfill Plugin] -->|sendUnverifiedBlock| UB[Unverified Blocks\nDisruptor]
+    CSD[Cloud Storage Download Plugin] -->|sendUnverifiedBlock| UB
     UB --> VER
 
     VER -->|sendVerifiedBlock| VB[Verified Blocks\nDisruptor]

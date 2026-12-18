@@ -313,7 +313,7 @@ for the JSON schema.
 |:---------------------------------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------|---------:|
 | MESSAGING_BLOCK_ITEM_QUEUE_SIZE              | Max messages in block item queue. Each batch ~100 items. Must be power of 2.                                                                               |      512 |
 | MESSAGING_BLOCK_NOTIFICATION_QUEUE_SIZE      | Max block notifications queued. Notifications are small; whole blocks travel on their own queues. Must be power of 2.                                      |     1024 |
-| MESSAGING_UNVALIDATED_BLOCK_QUEUE_SIZE       | Max backfilled blocks queued for verification. Each is a full block. Must be power of 2.                                                                   |        8 |
+| MESSAGING_UNVERIFIED_BLOCK_QUEUE_SIZE        | Max unverified blocks (backfill, cloud storage) queued for verification. Each is a full block. Must be power of 2.                                         |        8 |
 | MESSAGING_VERIFIED_BLOCK_QUEUE_SIZE          | Max verified blocks queued for storage and state plugins. Each is a full block. When full, verification waits. Must be power of 2.                         |        8 |
 | MESSAGING_WAIT_STRATEGY                      | How ring handlers wait once caught up: `BLOCKING`, `PHASED_BACKOFF` (yield, then block), or `SLEEPING` (old behavior, burns CPU when idle; rollback only). | BLOCKING |
 | MESSAGING_WAIT_STRATEGY_YIELD_TIMEOUT_MICROS | How long a `PHASED_BACKOFF` handler yields after its last message before blocking, in microseconds. Must not be negative.                                  |     1000 |

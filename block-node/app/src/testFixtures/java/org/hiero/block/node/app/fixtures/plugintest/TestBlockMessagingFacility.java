@@ -25,7 +25,8 @@ import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
 import org.hiero.block.node.spi.blockmessaging.PublisherStatusUpdateNotification;
 import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
-import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockHandler;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.hiero.block.node.spi.blockmessaging.VerifiedBlockHandler;
@@ -51,8 +52,8 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
     /** set of block notification handlers */
     private final Set<BlockNotificationHandler> blockNotificationHandlers =
             new ConcurrentSkipListSet<>(Comparator.comparingInt(Object::hashCode));
-    /** set of unvalidated block handlers */
-    private final Set<BlockNotificationHandler> unvalidatedBlockHandlers =
+    /** set of unverified block handlers */
+    private final Set<UnverifiedBlockHandler> unverifiedBlockHandlers =
             new ConcurrentSkipListSet<>(Comparator.comparingInt(Object::hashCode));
     /** set of verified block handlers */
     private final Set<VerifiedBlockHandler> verifiedBlockHandlers =
@@ -225,6 +226,15 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
      */
     public int getBlockNotificationHandlerCount() {
         return blockNotificationHandlers.size();
+    }
+
+    /**
+     * Get the number of registered unverified block handlers.
+     *
+     * @return the number of registered unverified block handlers
+     */
+    public int getUnverifiedBlockHandlerCount() {
+        return unverifiedBlockHandlers.size();
     }
 
     /**
@@ -422,10 +432,10 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
      * {@inheritDoc}
      */
     @Override
-    public void sendUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
-        logNotification(notification);
-        for (final BlockNotificationHandler handler : unvalidatedBlockHandlers) {
-            handler.handleUnvalidatedBlock(notification);
+    public void sendUnverifiedBlock(final UnverifiedBlockEvent event) {
+        logNotification(event);
+        for (final UnverifiedBlockHandler handler : unverifiedBlockHandlers) {
+            handler.handleUnverifiedBlock(event);
         }
     }
 
@@ -477,17 +487,17 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
      * {@inheritDoc}
      */
     @Override
-    public void registerUnvalidatedBlockHandler(
-            final BlockNotificationHandler handler, final boolean cpuIntensiveHandler, final String handlerName) {
-        unvalidatedBlockHandlers.add(handler);
+    public void registerUnverifiedBlockHandler(
+            final UnverifiedBlockHandler handler, final boolean cpuIntensiveHandler, final String handlerName) {
+        unverifiedBlockHandlers.add(handler);
     }
 
     /**
      * {@inheritDoc}
      */
     @Override
-    public void unregisterUnvalidatedBlockHandler(final BlockNotificationHandler handler) {
-        unvalidatedBlockHandlers.remove(handler);
+    public void unregisterUnverifiedBlockHandler(final UnverifiedBlockHandler handler) {
+        unverifiedBlockHandlers.remove(handler);
     }
 
     /**
@@ -572,12 +582,12 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
 
     private void logNotification(final Record notification) {
         switch (notification) {
-            case UnvalidatedBlockNotification unvalidated ->
+            case UnverifiedBlockEvent unverified ->
                 LOGGER.log(
                         Level.TRACE,
-                        "Sending block notification: UnvalidatedBlockNotification[blockNumber={0}, source={1}]",
-                        unvalidated.blockNumber(),
-                        unvalidated.source());
+                        "Sending unverified block: UnverifiedBlockEvent[blockNumber={0}, source={1}]",
+                        unverified.blockNumber(),
+                        unverified.source());
             case VerificationNotification verification ->
                 LOGGER.log(
                         Level.TRACE,

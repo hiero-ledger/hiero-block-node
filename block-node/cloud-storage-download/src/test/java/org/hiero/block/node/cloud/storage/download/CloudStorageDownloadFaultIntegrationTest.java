@@ -40,10 +40,10 @@ import org.hiero.block.node.app.fixtures.plugintest.PluginTestBase;
 import org.hiero.block.node.app.fixtures.plugintest.SimpleInMemoryHistoricalBlockFacility;
 import org.hiero.block.node.base.CompressionType;
 import org.hiero.block.node.cloud.storage.download.CloudStorageDownloadPlugin.MetricsHolder;
-import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
-import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockHandler;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -220,7 +220,7 @@ class CloudStorageDownloadFaultIntegrationTest
         config.put("cloud.storage.download.pollIntervalMs", "3600000");
         config.put("cloud.storage.download.requestTimeoutMs", String.valueOf(REQUEST_TIMEOUT_MS));
         start(new CloudStorageDownloadPlugin(), new SimpleInMemoryHistoricalBlockFacility(), config);
-        blockMessaging.registerUnvalidatedBlockHandler(persistence, false, "persistence");
+        blockMessaging.registerUnverifiedBlockHandler(persistence, false, "persistence");
         updateTssData(roster());
         storedUpTo(lastStored);
     }
@@ -523,18 +523,18 @@ class CloudStorageDownloadFaultIntegrationTest
     /// Stands in for verification and persistence: records each submitted block and the node
     /// whose copy it is, and reports it persisted, except a held block, which waits for
     /// [#release(long)].
-    private final class Persistence implements BlockNotificationHandler {
+    private final class Persistence implements UnverifiedBlockHandler {
         private final List<Long> submitted = new CopyOnWriteArrayList<>();
         private final List<Long> persisted = new CopyOnWriteArrayList<>();
         private final Map<Long, Long> sourceOf = new ConcurrentHashMap<>();
         private volatile long hold = -1L;
 
         @Override
-        public void handleUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
-            final long blockNumber = notification.blockNumber();
+        public void handleUnverifiedBlock(final UnverifiedBlockEvent event) {
+            final long blockNumber = event.blockNumber();
             try {
                 final BlockHeader header = BlockHeader.PROTOBUF.parse(
-                        notification.block().blockItems().getFirst().blockHeaderOrThrow());
+                        event.block().blockItems().getFirst().blockHeaderOrThrow());
                 sourceOf.put(blockNumber, (long) header.softwareVersionOrThrow().major());
             } catch (final Exception e) {
                 throw new IllegalStateException(e);

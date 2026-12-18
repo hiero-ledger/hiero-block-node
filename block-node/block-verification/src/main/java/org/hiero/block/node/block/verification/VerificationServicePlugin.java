@@ -36,22 +36,24 @@ import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
 import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
-import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockHandler;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 
 /// Verification Service Plugin.
 ///
 /// This plugin handles the verification of blocks received by any source.
-/// The plugin is an unvalidated block handler and listens for
-/// [UnvalidatedBlockNotification], this is one of the places data is received
+/// The plugin is an unverified block handler and listens for
+/// [UnverifiedBlockEvent], this is one of the places data is received
 /// from. It is also a live items handler and listens for [BlockItems], another
 /// place data is received from. The plugin also listens for application state
 /// updates.
 ///
 /// This plugin is effectively the implementation of the verification component
 /// design as specified in the design documentation.
-public final class VerificationServicePlugin implements BlockNodePlugin, BlockItemHandler, BlockNotificationHandler {
+public final class VerificationServicePlugin
+        implements BlockNodePlugin, BlockItemHandler, BlockNotificationHandler, UnverifiedBlockHandler {
     /// Logger for the plugin.
     private static final System.Logger LOGGER = System.getLogger(VerificationServicePlugin.class.getName());
     /// The value a block header must declare for the block to be admitted: `SHA2_256`, the
@@ -157,7 +159,7 @@ public final class VerificationServicePlugin implements BlockNodePlugin, BlockIt
                     context.applicationStateFacility().tssData(), false);
             updateLastVerifiedBlock(context.applicationStateFacility().storedBlocks());
             this.context.blockMessaging().registerBlockNotificationHandler(this, true, name());
-            this.context.blockMessaging().registerUnvalidatedBlockHandler(this, true, name());
+            this.context.blockMessaging().registerUnverifiedBlockHandler(this, true, name());
             this.context.blockMessaging().registerBlockItemHandler(this, true, name());
             badBlockDumper.start(context.threadPoolManager());
         } else {
@@ -182,7 +184,7 @@ public final class VerificationServicePlugin implements BlockNodePlugin, BlockIt
     public void stop() {
         // unregister from listening to incoming block items
         context.blockMessaging().unregisterBlockItemHandler(this);
-        context.blockMessaging().unregisterUnvalidatedBlockHandler(this);
+        context.blockMessaging().unregisterUnverifiedBlockHandler(this);
         context.blockMessaging().unregisterBlockNotificationHandler(this);
         context.blockMessaging().unregisterApplicationStateNotificationHandler(applicationStateHandler);
         // immediately shutdown the executor
@@ -270,51 +272,48 @@ public final class VerificationServicePlugin implements BlockNodePlugin, BlockIt
     /// {@inheritDoc}
     /// ---
     /// This is where we receive blocks from backfill and from cloud storage.
-    /// We will always receive a complete block, one per notification.
+    /// We will always receive a complete block, one per event.
     /// We can safely wrap the block as [BlockItems] which is both the start
     /// and the end of the block. We then propagate the block to the session
-    /// handler. Only the sources allowed on the unvalidated block ring buffer
-    /// are verified, a notification from any other source is dropped without
-    /// any notification.
+    /// handler. Only the sources allowed on the unverified block ring buffer
+    /// are verified, an event from any other source is dropped without any
+    /// notification. A call without an event is skipped.
     ///
-    /// @param notification the [UnvalidatedBlockNotification] received as an
-    ///     event.
+    /// @param event the [UnverifiedBlockEvent] received from the ring
     @Override
-    public void handleUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
-        if (notification == null
-                || notification.blockNumber() < 0L
-                || notification.block() == null
-                || notification.block().blockItems() == null
-                || notification.block().blockItems().isEmpty()
-                || notification.source() == null) {
-            LOGGER.log(INFO, "Received invalid unvalidated block notification: {0}", notification);
-        } else if (!isAllowedOnUnvalidatedRing(notification.source())) {
+    public void handleUnverifiedBlock(final UnverifiedBlockEvent event) {
+        if (event == null) {
+            LOGGER.log(WARNING, "Received a call to handle an unverified block without an event");
+        } else if (event.block().blockItems() == null
+                || event.block().blockItems().isEmpty()) {
+            LOGGER.log(INFO, "Received invalid unverified block event: {0}", event);
+        } else if (!isAllowedOnUnverifiedRing(event.source())) {
             LOGGER.log(
                     WARNING,
-                    "Rejected unvalidated block {0} with unsupported source {1}",
-                    notification.blockNumber(),
-                    notification.source());
+                    "Rejected unverified block {0} with unsupported source {1}",
+                    event.blockNumber(),
+                    event.source());
         } else {
-            final BlockSource source = notification.source();
+            final BlockSource source = event.source();
             try {
                 final BlockItems blockItems =
-                        new BlockItems(notification.block().blockItems(), notification.blockNumber(), true, true);
+                        new BlockItems(event.block().blockItems(), event.blockNumber(), true, true);
                 validateAndProcess(blockItems, source);
             } catch (final RuntimeException e) {
-                LOGGER.log(INFO, "Failed to handle unvalidated block notification in verification ", e);
-                safeSendNotification(notification.blockNumber(), source, SessionFailureType.UNKNOWN_ERROR);
+                LOGGER.log(INFO, "Failed to handle unverified block event in verification ", e);
+                safeSendNotification(event.blockNumber(), source, SessionFailureType.UNKNOWN_ERROR);
             }
         }
     }
 
-    /// Whether blocks from the given source are accepted on the unvalidated
+    /// Whether blocks from the given source are accepted on the unverified
     /// block ring buffer. This is separate from the sources the session handler
     /// supports: here we only decide what this ring buffer lets through. A new
     /// source must be added here explicitly before its blocks are verified.
     ///
-    /// @param source the source of an unvalidated block
+    /// @param source the source of an unverified block
     /// @return true if blocks from the source are accepted on this ring buffer
-    private static boolean isAllowedOnUnvalidatedRing(final BlockSource source) {
+    private static boolean isAllowedOnUnverifiedRing(final BlockSource source) {
         return switch (source) {
             case BACKFILL, CLOUD_STORAGE -> true;
             case null, default -> false;

@@ -37,7 +37,8 @@ import org.hiero.block.node.spi.blockmessaging.BlockItems;
 import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
-import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.UnverifiedBlockHandler;
 import org.hiero.metrics.LongCounter;
 import org.hiero.metrics.core.DoubleMeasurementSnapshot;
 import org.hiero.metrics.core.MeasurementSnapshot;
@@ -55,12 +56,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * Tests for the unvalidated block ring of {@link BlockMessagingFacilityImpl}. Backfilled blocks travel on a ring of
+ * Tests for the unverified block ring of {@link BlockMessagingFacilityImpl}. Backfilled blocks travel on a ring of
  * their own, published directly from the sending threads, and reach the handlers registered with
- * {@link BlockMessagingFacilityImpl#registerUnvalidatedBlockHandler} through their
- * {@link BlockNotificationHandler#handleUnvalidatedBlock} method, on a thread of their own.
+ * {@link BlockMessagingFacilityImpl#registerUnverifiedBlockHandler} through their
+ * {@link UnverifiedBlockHandler#handleUnverifiedBlock} method, on a thread of their own.
  */
-class UnvalidatedBlockTest {
+class UnverifiedBlockTest {
     /** How long to wait for handlers to receive messages and for senders to finish. */
     private static final long AWAIT_TIMEOUT_SECONDS = 10;
     /** How long a sender must keep waiting for the test to accept that a full ring holds it back. */
@@ -76,7 +77,7 @@ class UnvalidatedBlockTest {
     private BlockNodeContext context;
     /** The configuration of the facility under test */
     private MessagingConfig messagingConfig;
-    /** The size of the unvalidated block ring */
+    /** The size of the unverified block ring */
     private int queueSize;
     /** The messaging facility under test */
     private BlockMessagingFacilityImpl facility;
@@ -94,7 +95,7 @@ class UnvalidatedBlockTest {
         context = new BlockNodeContext(
                 TestConfig.getConfig(), metricRegistry, null, null, null, null, null, threadPoolManager, null);
         messagingConfig = context.configuration().getConfigData(MessagingConfig.class);
-        queueSize = messagingConfig.unvalidatedBlockQueueSize();
+        queueSize = messagingConfig.unverifiedBlockQueueSize();
         facility = new BlockMessagingFacilityImpl();
         facility.init(context, null);
     }
@@ -109,25 +110,25 @@ class UnvalidatedBlockTest {
     @DisplayName("Delivery")
     class Delivery {
         /**
-         * This test aims to assert that every backfilled block reaches every registered unvalidated block handler, in
+         * This test aims to assert that every backfilled block reaches every registered unverified block handler, in
          * the order the blocks were sent, whether the handlers were registered before or after the facility started.
          * More blocks than the ring holds are sent, so the ring wraps around.
          */
         @ParameterizedTest
         @ValueSource(booleans = {true, false})
-        @DisplayName("Every unvalidated block handler receives every unvalidated block in order")
+        @DisplayName("Every unverified block handler receives every unverified block in order")
         void everyHandlerReceivesEveryBlockInOrder(final boolean registerBeforeStart) throws InterruptedException {
             final int blockCount = queueSize * 2 + 1;
             final RecordingHandler first = new RecordingHandler(blockCount);
             final RecordingHandler second = new RecordingHandler(blockCount);
             if (registerBeforeStart) {
-                facility.registerUnvalidatedBlockHandler(first, false, "first");
-                facility.registerUnvalidatedBlockHandler(second, false, "second");
+                facility.registerUnverifiedBlockHandler(first, false, "first");
+                facility.registerUnverifiedBlockHandler(second, false, "second");
                 facility.start();
             } else {
                 facility.start();
-                facility.registerUnvalidatedBlockHandler(first, false, "first");
-                facility.registerUnvalidatedBlockHandler(second, false, "second");
+                facility.registerUnverifiedBlockHandler(first, false, "first");
+                facility.registerUnverifiedBlockHandler(second, false, "second");
             }
 
             sendInBackground(0, blockCount, new AtomicInteger());
@@ -141,25 +142,25 @@ class UnvalidatedBlockTest {
 
         /**
          * This test aims to assert that a handler registered only as a block notification handler is not attached to
-         * the unvalidated block ring: it receives no backfilled blocks and does not hold the ring back. The handler
+         * the unverified block ring: it receives no backfilled blocks and does not hold the ring back. The handler
          * would hold on to the first backfilled block it receives, so if it were attached the sender would wait on
          * the full ring instead of finishing.
          */
         @Test
-        @DisplayName("A handler registered only for block notifications gets no unvalidated blocks")
+        @DisplayName("A handler registered only for block notifications gets no unverified blocks")
         void notificationOnlyHandlerGetsNoBlocks() throws InterruptedException {
             final int blockCount = queueSize * 2;
             final HoldingHandler notificationOnly = newHoldingHandler();
-            final RecordingHandler unvalidated = new RecordingHandler(blockCount);
+            final RecordingHandler unverified = new RecordingHandler(blockCount);
             facility.registerBlockNotificationHandler(notificationOnly, false, "notification-only");
-            facility.registerUnvalidatedBlockHandler(unvalidated, false, "unvalidated");
+            facility.registerUnverifiedBlockHandler(unverified, false, "unverified");
             facility.start();
 
             final Thread sender = sendInBackground(0, blockCount, new AtomicInteger());
 
             sender.join(TimeUnit.SECONDS.toMillis(AWAIT_TIMEOUT_SECONDS));
-            assertFalse(sender.isAlive(), "Sender is waiting on a handler that is not an unvalidated block handler");
-            assertTrue(unvalidated.awaitAll(), "Unvalidated block handler is missing blocks");
+            assertFalse(sender.isAlive(), "Sender is waiting on a handler that is not an unverified block handler");
+            assertTrue(unverified.awaitAll(), "Unverified block handler is missing blocks");
             assertTrue(notificationOnly.received.isEmpty(), "Notification handler received backfilled blocks");
         }
 
@@ -169,14 +170,14 @@ class UnvalidatedBlockTest {
          * which this test never does, yet every block is delivered and no task is ever submitted to the forwarder.
          */
         @Test
-        @DisplayName("Unvalidated blocks are delivered without the message forwarder")
+        @DisplayName("Unverified blocks are delivered without the message forwarder")
         void blocksAreDeliveredWithoutTheMessageForwarder() throws InterruptedException {
             final RecordingHandler handler = new RecordingHandler(queueSize);
-            facility.registerUnvalidatedBlockHandler(handler, false, "recording");
+            facility.registerUnverifiedBlockHandler(handler, false, "recording");
             facility.start();
 
             for (long blockNumber = 0; blockNumber < queueSize; blockNumber++) {
-                facility.sendUnvalidatedBlock(backfilledBlock(blockNumber));
+                facility.sendUnverifiedBlock(backfilledBlock(blockNumber));
             }
 
             assertTrue(handler.awaitAll(), "Handler is missing blocks: " + handler.received.size());
@@ -185,41 +186,40 @@ class UnvalidatedBlockTest {
 
         /**
          * This test aims to assert that a handler receives backfilled blocks on a thread of its own, named after the
-         * unvalidated block ring, and not on the thread that delivers its block notifications.
+         * unverified block ring, and not on the thread that delivers its block notifications.
          */
         @Test
-        @DisplayName("Unvalidated blocks arrive on a thread of their own")
+        @DisplayName("Unverified blocks arrive on a thread of their own")
         void blocksArriveOnAThreadOfTheirOwn() throws InterruptedException {
             final RecordingHandler handler = new RecordingHandler(1);
             facility.registerBlockNotificationHandler(handler, false, "recording");
-            facility.registerUnvalidatedBlockHandler(handler, false, "recording");
+            facility.registerUnverifiedBlockHandler(handler, false, "recording");
             facility.start();
 
-            facility.sendUnvalidatedBlock(backfilledBlock(0));
+            facility.sendUnverifiedBlock(backfilledBlock(0));
             facility.sendBlockPersisted(new PersistedNotification(0, true, 1, BlockSource.BACKFILL));
             runForwardedSends();
 
             assertTrue(handler.awaitAll(), "Handler did not receive the backfilled block");
             awaitCondition(() -> handler.persistedThreadName != null, "Handler did not receive the notification");
-            assertEquals("MessageHandler:UnvalidatedBlocks:recording", handler.backfilledThreadName);
+            assertEquals("MessageHandler:UnverifiedBlocks:recording", handler.backfilledThreadName);
             assertNotEquals(handler.backfilledThreadName, handler.persistedThreadName);
         }
 
         /**
-         * This test aims to assert that the source of an unvalidated block survives the ring: the handler receives the
+         * This test aims to assert that the source of an unverified block survives the ring: the handler receives the
          * source the sender set, not a default.
          */
         @Test
-        @DisplayName("The source of an unvalidated block reaches the handler")
+        @DisplayName("The source of an unverified block reaches the handler")
         void sourceReachesTheHandler() throws InterruptedException {
             final RecordingHandler handler = new RecordingHandler(1);
-            facility.registerUnvalidatedBlockHandler(handler, false, "recording");
+            facility.registerUnverifiedBlockHandler(handler, false, "recording");
             facility.start();
 
-            facility.sendUnvalidatedBlock(
-                    new UnvalidatedBlockNotification(0, BlockUnparsed.DEFAULT, BlockSource.CLOUD_STORAGE));
+            facility.sendUnverifiedBlock(new UnverifiedBlockEvent(0, BlockUnparsed.DEFAULT, BlockSource.CLOUD_STORAGE));
 
-            assertTrue(handler.awaitAll(), "Handler did not receive the unvalidated block");
+            assertTrue(handler.awaitAll(), "Handler did not receive the unverified block");
             assertEquals(List.of(BlockSource.CLOUD_STORAGE), handler.receivedSources);
         }
     }
@@ -236,7 +236,7 @@ class UnvalidatedBlockTest {
         @DisplayName("A full ring makes the sender wait until the handler catches up")
         void fullRingMakesTheSenderWait() throws InterruptedException {
             final HoldingHandler handler = newHoldingHandler();
-            facility.registerUnvalidatedBlockHandler(handler, false, "holding");
+            facility.registerUnverifiedBlockHandler(handler, false, "holding");
             facility.start();
             final AtomicInteger sent = new AtomicInteger();
 
@@ -246,7 +246,7 @@ class UnvalidatedBlockTest {
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(STILL_WAITING_MILLIS));
             assertEquals(queueSize, sent.get(), "Sender did not wait on the full ring");
             assertTrue(sender.isAlive(), "Sender finished while the ring was full");
-            assertEquals(100.0, metricsExporter.unvalidatedBlockQueuePercentUsed());
+            assertEquals(100.0, metricsExporter.unverifiedBlockQueuePercentUsed());
 
             handler.release();
             sender.join(TimeUnit.SECONDS.toMillis(AWAIT_TIMEOUT_SECONDS));
@@ -254,7 +254,7 @@ class UnvalidatedBlockTest {
             awaitCondition(() -> handler.received.size() == queueSize * 2, "Handler is missing blocks");
             assertEquals(blockNumbers(0, queueSize * 2), handler.received);
             awaitCondition(
-                    () -> metricsExporter.unvalidatedBlockQueuePercentUsed() == 0.0,
+                    () -> metricsExporter.unverifiedBlockQueuePercentUsed() == 0.0,
                     "Gauge does not report the drained ring as empty");
         }
 
@@ -269,14 +269,14 @@ class UnvalidatedBlockTest {
             final int blockCount = queueSize * 2;
             final HoldingHandler holding = newHoldingHandler();
             final RecordingHandler recording = new RecordingHandler(blockCount);
-            facility.registerUnvalidatedBlockHandler(holding, false, "holding");
-            facility.registerUnvalidatedBlockHandler(recording, false, "recording");
+            facility.registerUnverifiedBlockHandler(holding, false, "holding");
+            facility.registerUnverifiedBlockHandler(recording, false, "recording");
             facility.start();
             final AtomicInteger sent = new AtomicInteger();
 
             final Thread sender = sendInBackground(0, blockCount, sent);
             awaitRingFull(holding, sent);
-            facility.unregisterUnvalidatedBlockHandler(holding);
+            facility.unregisterUnverifiedBlockHandler(holding);
 
             sender.join(TimeUnit.SECONDS.toMillis(AWAIT_TIMEOUT_SECONDS));
             assertFalse(sender.isAlive(), "Sender is still waiting after the holding handler was unregistered");
@@ -296,7 +296,7 @@ class UnvalidatedBlockTest {
         @DisplayName("Stopping the facility releases a sender waiting on a full ring")
         void stoppingTheFacilityReleasesAWaitingSender() throws InterruptedException {
             final HoldingHandler handler = newHoldingHandler();
-            facility.registerUnvalidatedBlockHandler(handler, false, "holding");
+            facility.registerUnverifiedBlockHandler(handler, false, "holding");
             facility.start();
             final AtomicInteger sent = new AtomicInteger();
 
@@ -322,7 +322,7 @@ class UnvalidatedBlockTest {
         void blocksFromConcurrentSendersAreEachDeliveredOnce() throws InterruptedException {
             final int blocksPerSender = queueSize * 4;
             final RecordingHandler handler = new RecordingHandler(blocksPerSender * 2);
-            facility.registerUnvalidatedBlockHandler(handler, false, "recording");
+            facility.registerUnverifiedBlockHandler(handler, false, "recording");
             facility.start();
 
             final Thread firstSender = sendInBackground(0, blocksPerSender, new AtomicInteger());
@@ -350,18 +350,18 @@ class UnvalidatedBlockTest {
     @DisplayName("Isolation from the other rings")
     class Isolation {
         /**
-         * This test aims to assert that a full unvalidated block ring never holds back the live block items: while a
+         * This test aims to assert that a full unverified block ring never holds back the live block items: while a
          * sender of backfilled blocks waits on the full ring, block items still flow to their handler, through more
          * batches than the block item ring holds.
          */
         @Test
-        @DisplayName("A full unvalidated block ring does not hold back block items")
+        @DisplayName("A full unverified block ring does not hold back block items")
         void fullRingDoesNotHoldBackBlockItems() throws InterruptedException {
             final int batchCount = messagingConfig.blockItemQueueSize() * 2;
             final HoldingHandler holding = newHoldingHandler();
             final CountDownLatch batchesReceived = new CountDownLatch(batchCount);
             final BlockItemHandler blockItemHandler = blockItems -> batchesReceived.countDown();
-            facility.registerUnvalidatedBlockHandler(holding, false, "holding");
+            facility.registerUnverifiedBlockHandler(holding, false, "holding");
             facility.registerBlockItemHandler(blockItemHandler, false, "block-items");
             facility.start();
             final AtomicInteger sent = new AtomicInteger();
@@ -375,20 +375,20 @@ class UnvalidatedBlockTest {
             assertTrue(
                     batchesReceived.await(AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS),
                     "Block item handler is missing batches: " + batchesReceived.getCount());
-            assertTrue(sender.isAlive(), "The unvalidated block ring was not full while block items were sent");
+            assertTrue(sender.isAlive(), "The unverified block ring was not full while block items were sent");
         }
 
         /**
-         * This test aims to assert that a full unvalidated block ring never holds back block notifications, not even
+         * This test aims to assert that a full unverified block ring never holds back block notifications, not even
          * those of the handler that holds the ring full: its block notifications arrive on another thread.
          */
         @Test
-        @DisplayName("A full unvalidated block ring does not hold back block notifications")
+        @DisplayName("A full unverified block ring does not hold back block notifications")
         void fullRingDoesNotHoldBackBlockNotifications() {
             final int notificationCount = messagingConfig.blockNotificationQueueSize() * 2;
             final HoldingHandler holding = newHoldingHandler();
             facility.registerBlockNotificationHandler(holding, false, "holding");
-            facility.registerUnvalidatedBlockHandler(holding, false, "holding");
+            facility.registerUnverifiedBlockHandler(holding, false, "holding");
             facility.start();
             final AtomicInteger sent = new AtomicInteger();
             final Thread sender = sendInBackground(0, queueSize + 1, sent);
@@ -402,7 +402,7 @@ class UnvalidatedBlockTest {
             awaitCondition(
                     () -> holding.persisted.size() == notificationCount,
                     "Holding handler is missing block notifications");
-            assertTrue(sender.isAlive(), "The unvalidated block ring was not full while notifications were sent");
+            assertTrue(sender.isAlive(), "The unverified block ring was not full while notifications were sent");
         }
 
         /**
@@ -410,18 +410,18 @@ class UnvalidatedBlockTest {
          * backfilled blocks no longer queue behind the block notifications of the handler.
          */
         @Test
-        @DisplayName("A handler busy with a block notification still receives unvalidated blocks")
+        @DisplayName("A handler busy with a block notification still receives unverified blocks")
         void handlerBusyWithANotificationStillReceivesBlocks() {
             final NotificationHoldingHandler handler = new NotificationHoldingHandler();
             facility.registerBlockNotificationHandler(handler, false, "notification-holding");
-            facility.registerUnvalidatedBlockHandler(handler, false, "notification-holding");
+            facility.registerUnverifiedBlockHandler(handler, false, "notification-holding");
             facility.start();
             facility.sendBlockPersisted(new PersistedNotification(0, true, 1, BlockSource.BACKFILL));
             runForwardedSends();
             awaitCondition(() -> handler.holding.getCount() == 0, "Handler never received the notification");
 
             for (long blockNumber = 0; blockNumber < queueSize * 2; blockNumber++) {
-                facility.sendUnvalidatedBlock(backfilledBlock(blockNumber));
+                facility.sendUnverifiedBlock(backfilledBlock(blockNumber));
             }
 
             awaitCondition(
@@ -443,11 +443,11 @@ class UnvalidatedBlockTest {
         @DisplayName("A handler that fails on a block still receives the next blocks")
         void handlerThatFailsOnABlockStillReceivesTheNextBlocks() {
             final FailOnFirstHandler handler = new FailOnFirstHandler();
-            facility.registerUnvalidatedBlockHandler(handler, false, "fails-on-first");
+            facility.registerUnverifiedBlockHandler(handler, false, "fails-on-first");
             facility.start();
 
             for (long blockNumber = 0; blockNumber < 3; blockNumber++) {
-                facility.sendUnvalidatedBlock(backfilledBlock(blockNumber));
+                facility.sendUnverifiedBlock(backfilledBlock(blockNumber));
             }
 
             awaitCondition(() -> handler.received.size() == 2, "Handler stopped after the failed block");
@@ -464,17 +464,15 @@ class UnvalidatedBlockTest {
          * backfilled notification counter did before the blocks had a ring of their own.
          */
         @Test
-        @DisplayName("Every sent unvalidated block is counted")
+        @DisplayName("Every sent unverified block is counted")
         void everySentBlockIsCounted() {
             facility.start();
 
             for (long blockNumber = 0; blockNumber < queueSize; blockNumber++) {
-                facility.sendUnvalidatedBlock(backfilledBlock(blockNumber));
+                facility.sendUnverifiedBlock(backfilledBlock(blockNumber));
             }
 
-            assertEquals(
-                    queueSize,
-                    counterValue(BlockMessagingFacilityImpl.METRIC_MESSAGING_BLOCK_BACKFILLED_NOTIFICATIONS));
+            assertEquals(queueSize, counterValue(BlockMessagingFacilityImpl.METRIC_MESSAGING_UNVERIFIED_BLOCK_EVENTS));
         }
     }
 
@@ -519,7 +517,7 @@ class UnvalidatedBlockTest {
     private Thread sendInBackground(final long firstBlock, final int count, final AtomicInteger sent) {
         return Thread.ofVirtual().start(() -> {
             for (long blockNumber = firstBlock; blockNumber < firstBlock + count; blockNumber++) {
-                facility.sendUnvalidatedBlock(backfilledBlock(blockNumber));
+                facility.sendUnverifiedBlock(backfilledBlock(blockNumber));
                 sent.incrementAndGet();
             }
         });
@@ -558,8 +556,8 @@ class UnvalidatedBlockTest {
      * @param blockNumber the number of the block
      * @return the backfilled block notification
      */
-    private static UnvalidatedBlockNotification backfilledBlock(final long blockNumber) {
-        return new UnvalidatedBlockNotification(blockNumber, BlockUnparsed.DEFAULT, BlockSource.BACKFILL);
+    private static UnverifiedBlockEvent backfilledBlock(final long blockNumber) {
+        return new UnverifiedBlockEvent(blockNumber, BlockUnparsed.DEFAULT, BlockSource.BACKFILL);
     }
 
     /**
@@ -585,10 +583,10 @@ class UnvalidatedBlockTest {
     }
 
     /** Block notification handler that records the backfilled blocks it receives and the threads it is called on. */
-    private static final class RecordingHandler implements BlockNotificationHandler {
+    private static final class RecordingHandler implements BlockNotificationHandler, UnverifiedBlockHandler {
         /** The numbers of the backfilled blocks received, in the order received */
         private final List<Long> received = new CopyOnWriteArrayList<>();
-        /** The sources of the unvalidated blocks received, in the order received */
+        /** The sources of the unverified blocks received, in the order received */
         private final List<BlockSource> receivedSources = new CopyOnWriteArrayList<>();
         /** Counted down for every backfilled block received */
         private final CountDownLatch allReceived;
@@ -607,10 +605,10 @@ class UnvalidatedBlockTest {
         }
 
         @Override
-        public void handleUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
+        public void handleUnverifiedBlock(final UnverifiedBlockEvent event) {
             backfilledThreadName = Thread.currentThread().getName();
-            received.add(notification.blockNumber());
-            receivedSources.add(notification.source());
+            received.add(event.blockNumber());
+            receivedSources.add(event.source());
             allReceived.countDown();
         }
 
@@ -632,11 +630,11 @@ class UnvalidatedBlockTest {
 
     /**
      * Block notification handler that holds on to the first backfilled block it receives until released, so the
-     * unvalidated block ring fills up behind it. Interrupts do not end the hold, like a handler stuck in work that does
+     * unverified block ring fills up behind it. Interrupts do not end the hold, like a handler stuck in work that does
      * not react to interrupts, so only the facility can free the ring from it. It records every backfilled block and
      * persisted notification.
      */
-    private static final class HoldingHandler implements BlockNotificationHandler {
+    private static final class HoldingHandler implements BlockNotificationHandler, UnverifiedBlockHandler {
         /** Counted down when the handler starts holding on to its first block */
         private final CountDownLatch holding = new CountDownLatch(1);
         /** Counted down to let the handler move on */
@@ -647,8 +645,8 @@ class UnvalidatedBlockTest {
         private final List<Long> persisted = new CopyOnWriteArrayList<>();
 
         @Override
-        public void handleUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
-            received.add(notification.blockNumber());
+        public void handleUnverifiedBlock(final UnverifiedBlockEvent event) {
+            received.add(event.blockNumber());
             if (holding.getCount() > 0) {
                 holding.countDown();
                 holdUntilReleased();
@@ -685,7 +683,7 @@ class UnvalidatedBlockTest {
      * Block notification handler that holds on to the first persisted notification it receives until released, and
      * records every backfilled block it receives meanwhile.
      */
-    private static final class NotificationHoldingHandler implements BlockNotificationHandler {
+    private static final class NotificationHoldingHandler implements BlockNotificationHandler, UnverifiedBlockHandler {
         /** Counted down when the handler starts holding on to its first notification */
         private final CountDownLatch holding = new CountDownLatch(1);
         /** Counted down by the test to let the handler move on */
@@ -694,8 +692,8 @@ class UnvalidatedBlockTest {
         private final List<Long> received = new CopyOnWriteArrayList<>();
 
         @Override
-        public void handleUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
-            received.add(notification.blockNumber());
+        public void handleUnverifiedBlock(final UnverifiedBlockEvent event) {
+            received.add(event.blockNumber());
         }
 
         @Override
@@ -708,18 +706,18 @@ class UnvalidatedBlockTest {
     }
 
     /** Block notification handler that fails on the first backfilled block and records the blocks after it. */
-    private static final class FailOnFirstHandler implements BlockNotificationHandler {
+    private static final class FailOnFirstHandler implements UnverifiedBlockHandler {
         /** Whether the handler has failed already */
         private final AtomicBoolean failed = new AtomicBoolean(false);
         /** The numbers of the backfilled blocks received after the failure, in the order received */
         private final List<Long> received = new CopyOnWriteArrayList<>();
 
         @Override
-        public void handleUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
+        public void handleUnverifiedBlock(final UnverifiedBlockEvent event) {
             if (failed.compareAndSet(false, true)) {
                 throw new IllegalStateException("Simulated failure on the first backfilled block");
             } else {
-                received.add(notification.blockNumber());
+                received.add(event.blockNumber());
             }
         }
     }
@@ -738,7 +736,7 @@ class UnvalidatedBlockTest {
         }
     }
 
-    /** A metrics exporter that reads the current value of the unvalidated block queue gauge. */
+    /** A metrics exporter that reads the current value of the unverified block queue gauge. */
     private static final class GaugeReadingExporter implements MetricsExporter {
         /** Supplies snapshots of the metric registry */
         private Supplier<MetricRegistrySnapshot> snapshotSupplier;
@@ -749,14 +747,14 @@ class UnvalidatedBlockTest {
         }
 
         /**
-         * Reads the current value of the unvalidated block queue gauge.
+         * Reads the current value of the unverified block queue gauge.
          *
-         * @return the percent of the unvalidated block queue in use
+         * @return the percent of the unverified block queue in use
          */
-        private double unvalidatedBlockQueuePercentUsed() {
+        private double unverifiedBlockQueuePercentUsed() {
             final Set<Double> values = new HashSet<>();
             for (final MetricSnapshot snapshot : snapshotSupplier.get()) {
-                if (snapshot.name().endsWith("messaging_unvalidated_block_queue_percent_used")) {
+                if (snapshot.name().endsWith("messaging_unverified_block_queue_percent_used")) {
                     for (final MeasurementSnapshot measurement : snapshot) {
                         if (measurement instanceof DoubleMeasurementSnapshot doubleMeasurement) {
                             values.add(doubleMeasurement.get());
@@ -764,7 +762,7 @@ class UnvalidatedBlockTest {
                     }
                 }
             }
-            assertEquals(1, values.size(), "Expected exactly one unvalidated block queue gauge value: " + values);
+            assertEquals(1, values.size(), "Expected exactly one unverified block queue gauge value: " + values);
             return values.iterator().next();
         }
 
