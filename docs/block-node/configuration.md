@@ -499,19 +499,19 @@ the setting. Whether the bucket is reachable is not checked at startup: wrong cr
 bucket or an unreachable endpoint fail each probe with a WARNING, and the plugin recovers once the
 bucket is reachable.
 
-| ENV Variable                                   | Description                                                                                                                                     | Default |
-|:-----------------------------------------------|:------------------------------------------------------------------------------------------------------------------------------------------------|--------:|
-| CLOUD_STORAGE_DOWNLOAD_ENDPOINT_URL            | S3-compatible endpoint URL. Required.                                                                                                           |      "" |
-| CLOUD_STORAGE_DOWNLOAD_REGION_NAME             | AWS / S3-compatible region name. Required.                                                                                                      |      "" |
-| CLOUD_STORAGE_DOWNLOAD_BUCKET_NAME             | Name of the bucket the Consensus Nodes upload blocks to. Required.                                                                              |      "" |
-| CLOUD_STORAGE_DOWNLOAD_ACCESS_KEY              | Read-only access key (an HMAC key for GCS; not logged). Required.                                                                               |      "" |
-| CLOUD_STORAGE_DOWNLOAD_SECRET_KEY              | Read-only secret key (not logged). Required.                                                                                                    |      "" |
-| CLOUD_STORAGE_DOWNLOAD_OBJECT_KEY_PREFIX       | Network folder of the bucket, e.g. `mainnet` or `testnet-202611011200` (network name and last reset time). Update it after every network reset. |      "" |
-| CLOUD_STORAGE_DOWNLOAD_POLL_INTERVAL_MS        | Time between two checks of the bucket, in milliseconds. Minimum 1.                                                                              |   10000 |
-| CLOUD_STORAGE_DOWNLOAD_AHEAD_THRESHOLD_BLOCKS  | How many blocks the bucket must be ahead of the last stored block before the plugin pulls. Minimum 1; keep it below the CN buffer limit.        |      10 |
-| CLOUD_STORAGE_DOWNLOAD_DOWNLOAD_WINDOW         | Number of blocks downloaded in parallel before being submitted in order. Minimum 1.                                                             |      10 |
-| CLOUD_STORAGE_DOWNLOAD_PERSIST_WAIT_TIMEOUT_MS | How long to wait for one submitted block to be persisted before ending the pull, in milliseconds. Minimum 1.                                    |   90000 |
-| CLOUD_STORAGE_DOWNLOAD_REQUEST_TIMEOUT_MS      | Timeout for the response of one bucket request, in milliseconds. Minimum 1.                                                                     |   10000 |
+| ENV Variable                                  | Description                                                                                                                                     | Default |
+|:----------------------------------------------|:------------------------------------------------------------------------------------------------------------------------------------------------|--------:|
+| CLOUD_STORAGE_DOWNLOAD_ENDPOINT_URL           | S3-compatible endpoint URL. Required.                                                                                                           |      "" |
+| CLOUD_STORAGE_DOWNLOAD_REGION_NAME            | AWS / S3-compatible region name. Required.                                                                                                      |      "" |
+| CLOUD_STORAGE_DOWNLOAD_BUCKET_NAME            | Name of the bucket the Consensus Nodes upload blocks to. Required.                                                                              |      "" |
+| CLOUD_STORAGE_DOWNLOAD_ACCESS_KEY             | Read-only access key (an HMAC key for GCS; not logged). Required.                                                                               |      "" |
+| CLOUD_STORAGE_DOWNLOAD_SECRET_KEY             | Read-only secret key (not logged). Required.                                                                                                    |      "" |
+| CLOUD_STORAGE_DOWNLOAD_OBJECT_KEY_PREFIX      | Network folder of the bucket, e.g. `mainnet` or `testnet-202611011200` (network name and last reset time). Update it after every network reset. |      "" |
+| CLOUD_STORAGE_DOWNLOAD_POLL_INTERVAL_MS       | Time between two checks of the bucket, in milliseconds. Minimum 1.                                                                              |   10000 |
+| CLOUD_STORAGE_DOWNLOAD_AHEAD_THRESHOLD_BLOCKS | How many blocks the bucket must be ahead of the last stored block before the plugin pulls. Minimum 1; keep it below the CN buffer limit.        |      10 |
+| CLOUD_STORAGE_DOWNLOAD_DOWNLOAD_WINDOW        | Number of blocks downloaded in parallel before being submitted in order. Minimum 1.                                                             |      10 |
+| CLOUD_STORAGE_DOWNLOAD_MAX_BLOCKS_IN_FLIGHT   | Most blocks submitted and not stored yet; a pull ends at this many. Keep it below the verification active session buffer. Minimum 1.            |      50 |
+| CLOUD_STORAGE_DOWNLOAD_REQUEST_TIMEOUT_MS     | Timeout for the response of one bucket request, in milliseconds. Minimum 1.                                                                     |   10000 |
 
 > **Note:** The defaults of `CLOUD_STORAGE_DOWNLOAD_AHEAD_THRESHOLD_BLOCKS` and
 > `CLOUD_STORAGE_DOWNLOAD_POLL_INTERVAL_MS` are a starting point, to be refined per network. A
