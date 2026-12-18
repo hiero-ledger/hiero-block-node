@@ -25,7 +25,7 @@ import org.hiero.block.node.app.fixtures.plugintest.TestApplicationStateFacility
 import org.hiero.block.node.app.fixtures.plugintest.TestBlockMessagingFacility;
 import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
-import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.hiero.block.node.spi.historicalblocks.BlockAccessor;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
 import org.hiero.block.node.spi.historicalblocks.HistoricalBlockFacility;
@@ -118,10 +118,10 @@ class StateManagementCatchUpTest {
         historic.put(1L, buildBlock(1L, 1L, stagedAfter0));
         historic.put(2L, buildBlock(2L, 2L, stagedAfter0));
         historic.resetAccessorStats();
-        final VerificationNotification block3 = new VerificationNotification(
-                true, null, 3L, Bytes.fromHex("aabb"), buildBlock(3L, 3L, stagedAfter0), BlockSource.PUBLISHER);
+        final VerifiedBlockEvent block3 = new VerifiedBlockEvent(
+                3L, Bytes.fromHex("aabb"), buildBlock(3L, 3L, stagedAfter0), BlockSource.PUBLISHER);
 
-        facility.sendBlockVerification(block3);
+        facility.sendVerifiedBlock(block3);
         awaitCatchUpFinished(plugin);
 
         assertThat(plugin.isApplyHalted()).isFalse();
@@ -135,7 +135,7 @@ class StateManagementCatchUpTest {
 
         // Block 3 is now the next expected one, so re-sending it applies it inline with no read.
         historic.resetAccessorStats();
-        facility.sendBlockVerification(block3);
+        facility.sendVerifiedBlock(block3);
 
         assertThat(plugin.attested().blockNumber()).isEqualTo(2L);
         assertThat(historic.opened()).isZero();
@@ -154,9 +154,9 @@ class StateManagementCatchUpTest {
         final Bytes stagedAfter0 = plugin.stagedStateRootHash();
 
         // History has block 0 only. Live block 3 is ahead of 1 and 2, which nobody can supply.
-        final VerificationNotification block3 = new VerificationNotification(
-                true, null, 3L, Bytes.fromHex("aabb"), buildBlock(3L, 3L, stagedAfter0), BlockSource.PUBLISHER);
-        facility.sendBlockVerification(block3);
+        final VerifiedBlockEvent block3 = new VerifiedBlockEvent(
+                3L, Bytes.fromHex("aabb"), buildBlock(3L, 3L, stagedAfter0), BlockSource.PUBLISHER);
+        facility.sendVerifiedBlock(block3);
         awaitCatchUpFinished(plugin);
 
         assertThat(plugin.isApplyHalted()).isFalse();
@@ -167,7 +167,7 @@ class StateManagementCatchUpTest {
         // standing in for block 4) makes the catch-up thread fill them in.
         historic.put(1L, buildBlock(1L, 1L, stagedAfter0));
         historic.put(2L, buildBlock(2L, 2L, stagedAfter0));
-        facility.sendBlockVerification(block3);
+        facility.sendVerifiedBlock(block3);
         awaitCatchUpFinished(plugin);
 
         assertThat(plugin.attested().blockNumber()).isEqualTo(1L);
@@ -228,17 +228,17 @@ class StateManagementCatchUpTest {
 
         // A backfill-sourced verification for an already-applied block (1), and a resend of the
         // last applied block (2): both are dropped, nothing is read and the state is unchanged.
-        facility.sendBlockVerification(new VerificationNotification(
-                true, null, 1L, Bytes.fromHex("aabb"), buildBlock(1L, 1L, stagedAfter0), BlockSource.BACKFILL));
-        facility.sendBlockVerification(new VerificationNotification(
-                true, null, 2L, Bytes.fromHex("aabb"), buildBlock(2L, 2L, stagedAfter0), BlockSource.PUBLISHER));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(
+                1L, Bytes.fromHex("aabb"), buildBlock(1L, 1L, stagedAfter0), BlockSource.BACKFILL));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(
+                2L, Bytes.fromHex("aabb"), buildBlock(2L, 2L, stagedAfter0), BlockSource.PUBLISHER));
         assertThat(historic.opened()).isZero();
         assertThat(plugin.stagedStateRootHash()).isEqualTo(stagedAfter2);
         assertThat(plugin.attested().blockNumber()).isEqualTo(1L);
 
         // The next live block still applies immediately.
-        facility.sendBlockVerification(new VerificationNotification(
-                true, null, 3L, Bytes.fromHex("aabb"), buildBlock(3L, 3L, stagedAfter0), BlockSource.PUBLISHER));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(
+                3L, Bytes.fromHex("aabb"), buildBlock(3L, 3L, stagedAfter0), BlockSource.PUBLISHER));
         assertThat(plugin.attested().blockNumber()).isEqualTo(2L); // lag-1: applying 3 exposes 2
         assertThat(plugin.isApplyHalted()).isFalse();
         plugin.stop();
@@ -268,13 +268,8 @@ class StateManagementCatchUpTest {
 
         // Live block 4 arrives ahead of 1: it is dropped and requests a catch-up, which reads 1-3
         // from history and reaches the latest available block (3), so the plugin becomes ready.
-        facility.sendBlockVerification(new VerificationNotification(
-                true,
-                null,
-                4L,
-                Bytes.fromHex("aabb"),
-                buildBlock(4L, 4L, hashes.afterBlock0()),
-                BlockSource.PUBLISHER));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(
+                4L, Bytes.fromHex("aabb"), buildBlock(4L, 4L, hashes.afterBlock0()), BlockSource.PUBLISHER));
         awaitCatchUpFinished(plugin);
         assertThat(plugin.isReady()).isTrue();
         assertThat(plugin.attested().blockNumber()).isEqualTo(2L); // lag-1: applied through 3
@@ -299,8 +294,8 @@ class StateManagementCatchUpTest {
         // Block 1 arrives from any source (here a backfill) and is the next expected block, so it
         // applies inline on the delivering thread. Nothing else is notified, yet catch-up then
         // applies 2 and 3 from history.
-        facility.sendBlockVerification(new VerificationNotification(
-                true, null, 1L, Bytes.fromHex("aabb"), buildBlock(1L, 1L, hashes.afterBlock0()), BlockSource.BACKFILL));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(
+                1L, Bytes.fromHex("aabb"), buildBlock(1L, 1L, hashes.afterBlock0()), BlockSource.BACKFILL));
         awaitCatchUpFinished(plugin);
 
         assertThat(plugin.isReady()).isTrue();
@@ -323,8 +318,7 @@ class StateManagementCatchUpTest {
         // dropped from the notification. Persistence stores it regardless of what this plugin does.
         final BlockUnparsed block1 = buildBlock(1L, 1L, hashes.afterBlock0());
         final BlockUnparsed block2 = buildBlock(2L, 2L, hashes.afterBlock0());
-        facility.sendBlockVerification(
-                new VerificationNotification(true, null, 2L, Bytes.fromHex("aabb"), block2, BlockSource.PUBLISHER));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(2L, Bytes.fromHex("aabb"), block2, BlockSource.PUBLISHER));
         awaitCatchUpFinished(plugin);
         historic.put(2L, block2);
         assertThat(plugin.attested().state())
@@ -334,8 +328,7 @@ class StateManagementCatchUpTest {
         // Block 1 is now persisted and notified. It is the next expected block, applies inline,
         // and finding block 2 on disk, requests a catch-up that applies it from history.
         historic.put(1L, block1);
-        facility.sendBlockVerification(
-                new VerificationNotification(true, null, 1L, Bytes.fromHex("aabb"), block1, BlockSource.PUBLISHER));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(1L, Bytes.fromHex("aabb"), block1, BlockSource.PUBLISHER));
         awaitCatchUpFinished(plugin);
 
         assertThat(plugin.isApplyHalted()).isFalse();
@@ -362,8 +355,7 @@ class StateManagementCatchUpTest {
         for (long n = 1L; n <= 3L; n++) {
             final BlockUnparsed block = buildBlock(n, n, hashes.afterBlock0());
             historic.put(n, block);
-            facility.sendBlockVerification(
-                    new VerificationNotification(true, null, n, Bytes.fromHex("aabb"), block, BlockSource.BACKFILL));
+            facility.sendVerifiedBlock(new VerifiedBlockEvent(n, Bytes.fromHex("aabb"), block, BlockSource.BACKFILL));
             awaitCatchUpFinished(plugin);
             assertThat(plugin.isReady()).as("still a hole at block " + (n + 1)).isFalse();
             assertThat(plugin.isApplyHalted()).isFalse();
@@ -372,8 +364,7 @@ class StateManagementCatchUpTest {
         // The last block of the gap closes it: it applies inline and catch-up applies 5-7.
         final BlockUnparsed block4 = buildBlock(4L, 4L, hashes.afterBlock0());
         historic.put(4L, block4);
-        facility.sendBlockVerification(
-                new VerificationNotification(true, null, 4L, Bytes.fromHex("aabb"), block4, BlockSource.BACKFILL));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(4L, Bytes.fromHex("aabb"), block4, BlockSource.BACKFILL));
         awaitCatchUpFinished(plugin);
 
         assertThat(plugin.isReady()).isTrue();
@@ -398,13 +389,8 @@ class StateManagementCatchUpTest {
 
         // Live block 1 is ahead of the never-applied block 0: it is dropped and requests a
         // catch-up, which now reads block 0 from history and reaches the latest block.
-        facility.sendBlockVerification(new VerificationNotification(
-                true,
-                null,
-                1L,
-                Bytes.fromHex("aabb"),
-                buildBlock(1L, 1L, hashes.afterBlock0()),
-                BlockSource.PUBLISHER));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(
+                1L, Bytes.fromHex("aabb"), buildBlock(1L, 1L, hashes.afterBlock0()), BlockSource.PUBLISHER));
         awaitCatchUpFinished(plugin);
         assertThat(plugin.isReady()).isTrue();
         assertThat(plugin.isApplyHalted()).isFalse();

@@ -66,11 +66,21 @@ public interface BlockMessagingFacility extends BlockNodePlugin {
     void unregisterBlockItemHandler(final BlockItemHandler handler);
 
     /**
-     * Use this method to send block verification notifications to all registered handlers.
+     * Use this method to send block verification notifications, the blocks that failed verification, to all
+     * registered block notification handlers. Blocks that passed verification are sent with {@link #sendVerifiedBlock}.
      *
      * @param notification the block verification notification to send
      */
-    void sendBlockVerification(final VerificationNotification notification);
+    void sendFailedBlockVerification(final VerificationNotification notification);
+
+    /**
+     * Use this method to send a block that passed verification to all handlers registered with
+     * {@link #registerVerifiedBlockHandler}. If those handlers are too slow, it will apply back pressure to this
+     * caller, by this call taking a long time to return. Several threads may call this method at the same time.
+     *
+     * @param event the verified block to send
+     */
+    void sendVerifiedBlock(final VerifiedBlockEvent event);
 
     /**
      * Use this method to send block persisted notifications to all registered handlers.
@@ -159,6 +169,28 @@ public interface BlockMessagingFacility extends BlockNodePlugin {
      * @param handler the unvalidated block handler to unregister
      */
     void unregisterUnvalidatedBlockHandler(BlockNotificationHandler handler);
+
+    /**
+     * Use this method to register a verified block handler. Verified blocks are whole blocks that passed
+     * verification, the blocks sent with {@link #sendVerifiedBlock}. The
+     * {@link VerifiedBlockHandler#handleVerifiedBlock} method of the handler will be called for every one of them, on
+     * its own thread. It can consume verified blocks at its own pace, if it is too slow then it will apply back
+     * pressure to the senders of verified blocks, never to the senders of block items or block notifications.
+     *
+     * @param handler             the verified block handler to register
+     * @param cpuIntensiveHandler hint to the service that this handler is CPU intensive vs IO intensive
+     * @param handlerName         the name of the handler, used for thread name and logging
+     */
+    void registerVerifiedBlockHandler(VerifiedBlockHandler handler, boolean cpuIntensiveHandler, String handlerName);
+
+    /**
+     * Use this method to dynamically unregister a verified block handler. The handler will no longer be called when
+     * new verified blocks arrive. You only need to unregister handlers if they need to be unregistered before the
+     * service is shutdown. Shutting down the service will unregister all handlers.
+     *
+     * @param handler the verified block handler to unregister
+     */
+    void unregisterVerifiedBlockHandler(VerifiedBlockHandler handler);
 
     /**
      * Use this method to send a TSS data update notification to all registered application notification handlers.

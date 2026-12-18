@@ -35,7 +35,7 @@ import org.hiero.block.node.base.CompressionType;
 import org.hiero.block.node.base.s3.S3Client;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
-import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
@@ -110,10 +110,10 @@ class ExpandedCloudStoragePluginIntegrationTest
                 .getFirst();
     }
 
-    /// Builds a {@link VerificationNotification} that reports {@code success=true} for the
-    /// given block number and payload — the normal path that triggers an upload.
-    private VerificationNotification verifiedNotification(final long blockNumber, final BlockUnparsed block) {
-        return new VerificationNotification(true, null, blockNumber, Bytes.EMPTY, block, BlockSource.UNKNOWN);
+    /// Builds a {@link VerifiedBlockEvent} for the given block number and payload: the
+    /// normal path that triggers an upload.
+    private VerifiedBlockEvent verifiedBlock(final long blockNumber, final BlockUnparsed block) {
+        return new VerifiedBlockEvent(blockNumber, Bytes.EMPTY, block, BlockSource.UNKNOWN);
     }
 
     // ---- Tests --------------------------------------------------------------
@@ -135,7 +135,7 @@ class ExpandedCloudStoragePluginIntegrationTest
 
         final List<TestBlock> blocks = TestBlockBuilder.generateBlocksInRange(100L, 104L, START_TIME, ONE_DAY);
         for (final TestBlock block : blocks) {
-            plugin.handleVerification(verifiedNotification(block.number(), block.blockUnparsed()));
+            plugin.handleVerifiedBlock(verifiedBlock(block.number(), block.blockUnparsed()));
         }
         awaitNotifications(5);
 
@@ -166,7 +166,7 @@ class ExpandedCloudStoragePluginIntegrationTest
                         "cloud.storage.expanded.secretKey", SECRET_KEY));
 
         final TestBlock block = testBlock(200L);
-        plugin.handleVerification(verifiedNotification(200L, block.blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(200L, block.blockUnparsed()));
         awaitNotifications(1);
 
         final String padded = String.format("%019d", 200L);
@@ -198,7 +198,7 @@ class ExpandedCloudStoragePluginIntegrationTest
                         "cloud.storage.expanded.secretKey", SECRET_KEY));
 
         final TestBlock block = testBlock(300L);
-        plugin.handleVerification(verifiedNotification(300L, block.blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(300L, block.blockUnparsed()));
         awaitNotifications(1);
 
         final String padded = String.format("%019d", 300L);
@@ -227,7 +227,7 @@ class ExpandedCloudStoragePluginIntegrationTest
 
         final long blockNumber = 400L;
         final TestBlock block = testBlock(blockNumber);
-        plugin.handleVerification(verifiedNotification(blockNumber, block.blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(blockNumber, block.blockUnparsed()));
         awaitNotifications(1);
 
         // Build the expected S3 key
@@ -277,7 +277,7 @@ class ExpandedCloudStoragePluginIntegrationTest
                         "cloud.storage.expanded.accessKey", "WRONG_KEY",
                         "cloud.storage.expanded.secretKey", "WRONG_SECRET"));
 
-        plugin.handleVerification(verifiedNotification(500L, testBlock(500L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(500L, testBlock(500L).blockUnparsed()));
         awaitNotifications(1);
 
         final List<PersistedNotification> notifications = blockMessaging.getSentPersistedNotifications();
@@ -304,7 +304,7 @@ class ExpandedCloudStoragePluginIntegrationTest
 
         final List<TestBlock> blocks = TestBlockBuilder.generateBlocksInRange(600L, 649L, START_TIME, ONE_DAY);
         for (final TestBlock block : blocks) {
-            plugin.handleVerification(verifiedNotification(block.number(), block.blockUnparsed()));
+            plugin.handleVerifiedBlock(verifiedBlock(block.number(), block.blockUnparsed()));
         }
         awaitNotifications(50);
 
@@ -330,7 +330,7 @@ class ExpandedCloudStoragePluginIntegrationTest
                         "cloud.storage.expanded.accessKey", ACCESS_KEY,
                         "cloud.storage.expanded.secretKey", SECRET_KEY));
 
-        plugin.handleVerification(verifiedNotification(700L, testBlock(700L).blockUnparsed()));
+        plugin.handleVerifiedBlock(verifiedBlock(700L, testBlock(700L).blockUnparsed()));
         awaitNotifications(1);
 
         assertEquals(

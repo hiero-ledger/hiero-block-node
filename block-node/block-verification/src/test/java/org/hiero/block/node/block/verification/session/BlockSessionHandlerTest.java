@@ -1046,30 +1046,21 @@ class BlockSessionHandlerTest {
     /// Asserts that a notification reports a cancelled complete block of either source.
     private static void assertCancelledCompleteBlock(final VerificationNotification notification) {
         assertThat(notification)
-                .returns(false, VerificationNotification::success)
-                .returns(FailureInfo.standard(FailureType.CANCELLED), VerificationNotification::failureInfo)
-                .returns(null, VerificationNotification::block)
-                .returns(null, VerificationNotification::blockHash);
+                .returns(FailureInfo.standard(FailureType.CANCELLED), VerificationNotification::failureInfo);
     }
 
     /// Asserts that a notification reports a cancelled complete publisher block.
     private static void assertCancelledPublisherBlock(final VerificationNotification notification) {
         assertThat(notification)
-                .returns(false, VerificationNotification::success)
                 .returns(FailureInfo.standard(FailureType.CANCELLED), VerificationNotification::failureInfo)
-                .returns(BlockSource.PUBLISHER, VerificationNotification::source)
-                .returns(null, VerificationNotification::block)
-                .returns(null, VerificationNotification::blockHash);
+                .returns(BlockSource.PUBLISHER, VerificationNotification::source);
     }
 
     /// Asserts that a notification reports a cancelled complete backfilled block.
     private static void assertCancelledBackfilledBlock(final VerificationNotification notification) {
         assertThat(notification)
-                .returns(false, VerificationNotification::success)
                 .returns(FailureInfo.standard(FailureType.CANCELLED), VerificationNotification::failureInfo)
-                .returns(BlockSource.BACKFILL, VerificationNotification::source)
-                .returns(null, VerificationNotification::block)
-                .returns(null, VerificationNotification::blockHash);
+                .returns(BlockSource.BACKFILL, VerificationNotification::source);
     }
 
     /// The notifications sent so far.

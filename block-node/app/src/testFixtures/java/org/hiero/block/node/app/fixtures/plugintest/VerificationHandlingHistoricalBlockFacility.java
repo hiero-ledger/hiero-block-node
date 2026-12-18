@@ -8,14 +8,14 @@ import org.hiero.block.node.app.fixtures.blocks.BlockUtils;
 import org.hiero.block.node.app.fixtures.blocks.MinimalBlockAccessor;
 import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.ServiceBuilder;
-import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
-import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockHandler;
 import org.hiero.block.node.spi.historicalblocks.BlockAccessor;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
 import org.hiero.block.node.spi.historicalblocks.HistoricalBlockFacility;
 
-public class VerificationHandlingHistoricalBlockFacility implements HistoricalBlockFacility, BlockNotificationHandler {
+public class VerificationHandlingHistoricalBlockFacility implements HistoricalBlockFacility, VerifiedBlockHandler {
     private final SimpleBlockRangeSet availableBlocks = new SimpleBlockRangeSet();
     private final ConcurrentNavigableMap<Long, Block> blockStorage = new ConcurrentSkipListMap<>();
     private BlockNodeContext context;
@@ -32,23 +32,21 @@ public class VerificationHandlingHistoricalBlockFacility implements HistoricalBl
 
     @Override
     public void start() {
-        context.blockMessaging().registerBlockNotificationHandler(this, true, name());
+        context.blockMessaging().registerVerifiedBlockHandler(this, true, name());
     }
 
     @Override
     public void stop() {
-        context.blockMessaging().unregisterBlockNotificationHandler(this);
+        context.blockMessaging().unregisterVerifiedBlockHandler(this);
     }
 
     @Override
-    public void handleVerification(final VerificationNotification notification) {
-        if (notification.success()) {
-            blockStorage.put(notification.blockNumber(), BlockUtils.toBlock(notification.block()));
-            availableBlocks.add(notification.blockNumber());
-            context.blockMessaging()
-                    .sendBlockPersisted(new PersistedNotification(
-                            notification.blockNumber(), true, 2_000, notification.source(), notification.blockHash()));
-        }
+    public void handleVerifiedBlock(final VerifiedBlockEvent event) {
+        blockStorage.put(event.blockNumber(), BlockUtils.toBlock(event.block()));
+        availableBlocks.add(event.blockNumber());
+        context.blockMessaging()
+                .sendBlockPersisted(
+                        new PersistedNotification(event.blockNumber(), true, 2_000, event.source(), event.blockHash()));
     }
 
     @Override

@@ -134,7 +134,7 @@ plugins:
 
 > **Note:** All [Tier 2](./glossary.md#tier-2-block-node) Block Nodes should drop `stream-publisher` from `plugins.names`. The presence of `stream-publisher` is the main difference between a Tier 1 and a Tier 2 deployment.
 >
-> **Upgrading to 0.46.0:** `facility-app-state` is now required. If you set your own `plugins.names`, add `facility-app-state` before upgrading, or the node fails at startup with `No ApplicationStateFacility provided`. If you roll back to an earlier version, remove it again, since earlier versions do not publish that plugin.
+> **Upgrading to 0.45.0:** `facility-app-state` is now required. If you set your own `plugins.names`, add `facility-app-state` before upgrading, or the node fails at startup with `No ApplicationStateFacility provided`. If you roll back to an earlier version, remove it again, since earlier versions do not publish that plugin.
 
 To change which plugins load, edit the list. Adding a name causes that plugin to be downloaded and loaded on the next pod start. Removing a name skips it on the next start, but the previously-installed JAR remains in the plugins folder unless the folder is cleared between runs (for example, by recreating the PVC or the volume backing the plugins directory). Operators do not need to rebuild the Block Node image — the chart resolves plugins from configured sources at pod start.
 
@@ -312,8 +312,9 @@ for the JSON schema.
 | ENV Variable                                 | Description                                                                                                                                                |  Default |
 |:---------------------------------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------|---------:|
 | MESSAGING_BLOCK_ITEM_QUEUE_SIZE              | Max messages in block item queue. Each batch ~100 items. Must be power of 2.                                                                               |      512 |
-| MESSAGING_BLOCK_NOTIFICATION_QUEUE_SIZE      | Max block notifications queued. Each may hold a full block in memory. Must be power of 2.                                                                  |       32 |
+| MESSAGING_BLOCK_NOTIFICATION_QUEUE_SIZE      | Max block notifications queued. Notifications are small; whole blocks travel on their own queues. Must be power of 2.                                      |       32 |
 | MESSAGING_UNVALIDATED_BLOCK_QUEUE_SIZE       | Max backfilled blocks queued for verification. Each is a full block. Must be power of 2.                                                                   |       32 |
+| MESSAGING_VERIFIED_BLOCK_QUEUE_SIZE          | Max verified blocks queued for storage and state plugins. Each is a full block. When full, verification waits. Must be power of 2.                         |       32 |
 | MESSAGING_WAIT_STRATEGY                      | How ring handlers wait once caught up: `BLOCKING`, `PHASED_BACKOFF` (yield, then block), or `SLEEPING` (old behavior, burns CPU when idle; rollback only). | BLOCKING |
 | MESSAGING_WAIT_STRATEGY_YIELD_TIMEOUT_MICROS | How long a `PHASED_BACKOFF` handler yields after its last message before blocking, in microseconds. Must not be negative.                                  |     1000 |
 
@@ -520,11 +521,19 @@ bucket is reachable.
 > Consensus Node buffers fill.
 
 Each Consensus Node uploads to its own folder, named after its node ID, and the plugin reads the node
-IDs from the current roster. Each block file is uploaded with a single PUT, so a block file found in
-the bucket is complete. Object keys follow the expanded layout under the `block` folder of the node
-folder, `{prefix}/{nodeId}/block/AAAA/BBBB/CCCC/DDDD/EEE.blk.zstd`:
+IDs from the current roster or, on a network without a TSS roster, from the address book. Each block
+file is uploaded with a single PUT, so a block file found in the bucket is complete. Object keys
+follow the expanded layout under the `block` folder of the node folder,
+`{prefix}/{nodeId}/block/AAAA/BBBB/CCCC/DDDD/EEE.blk.zstd`:
 
 | Prefix                 | Node | Block number | Block file                                                      |
 |:-----------------------|:-----|:-------------|:----------------------------------------------------------------|
 | `testnet-202611011200` | 3    | 108 273 182  | `testnet-202611011200/3/block/0000/0000/0010/8273/182.blk.zstd` |
 | `mainnet`              | 3    | 1            | `mainnet/3/block/0000/0000/0000/0000/001.blk.zstd`              |
+
+When the copy of a block in the source node's folder is missing or unusable, the plugin takes that
+block from the other node folders, in random order. A copy that fails verification is replaced once
+by a copy from another folder. A storage fault, an error response, or a block download still not
+finished after the plugin has waited up to three times `CLOUD_STORAGE_DOWNLOAD_REQUEST_TIMEOUT_MS`
+for that block (fallbacks included) ends the pull, and the next poll starts again from the last
+stored block.

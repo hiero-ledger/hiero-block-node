@@ -207,7 +207,7 @@ Each record file will have multiple accompanying signature files for each node t
 
 The V6 record file format has a header int version followed by protobuf data.
 
-- V6 HIP Spec https://hips.hedera.com/hip/hip-435
+- V6 HIP Spec https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-435.md
 
 ### **Diagram**
 

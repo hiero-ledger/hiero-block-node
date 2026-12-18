@@ -6,14 +6,15 @@ package org.hiero.block.node.spi.blockmessaging;
  */
 public interface BlockNotificationHandler extends GatingHandler {
     /**
-     * Handle a block verification notification.
+     * Handle a block verification notification: a block that failed verification. Blocks that passed verification
+     * are only delivered to {@link VerifiedBlockHandler}s.
      * <p>
      * This is always called on a messaging thread.
      * Each registered notification handler will have its own platform thread.
      *
      * @param notification the block verification notification to handle
      */
-    default void handleVerification(final VerificationNotification notification) {}
+    default void handleFailedVerification(final VerificationNotification notification) {}
 
     /**
      * Handle a block persisted notification.

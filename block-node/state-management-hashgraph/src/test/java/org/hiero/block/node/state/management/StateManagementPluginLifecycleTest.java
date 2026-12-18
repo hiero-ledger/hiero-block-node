@@ -28,7 +28,7 @@ import org.hiero.block.node.app.fixtures.plugintest.RecordingServiceBuilder;
 import org.hiero.block.node.app.fixtures.plugintest.TestBlockMessagingFacility;
 import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
-import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.hiero.block.node.spi.health.HealthFacility;
 import org.hiero.metrics.core.MetricRegistry;
 import org.junit.jupiter.api.Test;
@@ -49,8 +49,7 @@ class StateManagementPluginLifecycleTest {
                         .blockHeader(Bytes.fromHex("ffffffff")) // not a valid BlockHeader proto
                         .build())
                 .build();
-        facility.sendBlockVerification(
-                new VerificationNotification(true, null, 1L, Bytes.fromHex("aabb"), corrupt, BlockSource.PUBLISHER));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(1L, Bytes.fromHex("aabb"), corrupt, BlockSource.PUBLISHER));
 
         assertThat(plugin.attested().state()).isNull();
         plugin.stop();
@@ -181,8 +180,8 @@ class StateManagementPluginLifecycleTest {
         // The restored state becomes state 2 (hashingImmutable) too — block 6's footer must
         // carry the same root hash to be accepted, proving restore seeded real state content,
         // not just the block number.
-        facility.sendBlockVerification(new VerificationNotification(
-                true, null, 6L, Bytes.fromHex("aabb"), buildBlock(6L, 60L, rootHash), BlockSource.PUBLISHER));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(
+                6L, Bytes.fromHex("aabb"), buildBlock(6L, 60L, rootHash), BlockSource.PUBLISHER));
         assertThat(plugin.isApplyHalted()).isFalse();
 
         plugin.stop();
@@ -258,8 +257,7 @@ class StateManagementPluginLifecycleTest {
                                         .build()))
                                 .build())
                 .build();
-        facility.sendBlockVerification(
-                new VerificationNotification(true, null, 0L, Bytes.fromHex("aabb"), badBlock, BlockSource.PUBLISHER));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(0L, Bytes.fromHex("aabb"), badBlock, BlockSource.PUBLISHER));
 
         assertThat(plugin.isApplyHalted()).isTrue();
         assertThat(plugin.attested().state()).isNull();
@@ -273,8 +271,8 @@ class StateManagementPluginLifecycleTest {
 
         // Block 0's footer must carry the real (computed) empty-state hash, not just any
         // empty/zero placeholder — an arbitrary wrong hash must still be rejected at genesis.
-        facility.sendBlockVerification(new VerificationNotification(
-                true, null, 0L, Bytes.fromHex("aabb"), buildBlock(0L, 0L, Bytes.EMPTY), BlockSource.PUBLISHER));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(
+                0L, Bytes.fromHex("aabb"), buildBlock(0L, 0L, Bytes.EMPTY), BlockSource.PUBLISHER));
 
         assertThat(plugin.isApplyHalted()).isTrue();
         assertThat(plugin.hashMismatchTotal()).isEqualTo(1L);
@@ -293,9 +291,7 @@ class StateManagementPluginLifecycleTest {
             // A 48-byte (SHA-384-sized) start hash against this build's 32-byte (SHA-256)
             // genesis hash: a digest algorithm mismatch, not state divergence — the log must
             // say so rather than reading as corruption.
-            facility.sendBlockVerification(new VerificationNotification(
-                    true,
-                    null,
+            facility.sendVerifiedBlock(new VerifiedBlockEvent(
                     0L,
                     Bytes.fromHex("aabb"),
                     buildBlock(0L, 0L, Bytes.fromHex("ab".repeat(48))),
@@ -321,9 +317,7 @@ class StateManagementPluginLifecycleTest {
         try {
             // No snapshot and the first block is 7: its footer hashes pre-block state this node
             // never had, so it halts as a missing seed and is not counted as a hash mismatch.
-            facility.sendBlockVerification(new VerificationNotification(
-                    true,
-                    null,
+            facility.sendVerifiedBlock(new VerifiedBlockEvent(
                     7L,
                     Bytes.fromHex("aabb"),
                     buildBlock(7L, 7L, Bytes.fromHex("ab".repeat(32))),
@@ -426,16 +420,9 @@ class StateManagementPluginLifecycleTest {
 
         // Apply genesis block 0 (staged), then deliver block 1 whose footer start hash does
         // not match post-0 — a hash mismatch that halts apply.
-        facility.sendBlockVerification(new VerificationNotification(
-                true,
-                null,
-                0L,
-                Bytes.fromHex("aabb"),
-                buildBlock(0L, 0L, plugin.stagedStateRootHash()),
-                BlockSource.PUBLISHER));
-        facility.sendBlockVerification(new VerificationNotification(
-                true,
-                null,
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(
+                0L, Bytes.fromHex("aabb"), buildBlock(0L, 0L, plugin.stagedStateRootHash()), BlockSource.PUBLISHER));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(
                 1L,
                 Bytes.fromHex("aabb"),
                 buildBlock(1L, 10L, Bytes.fromHex("deadbeef".repeat(12))),
@@ -459,16 +446,9 @@ class StateManagementPluginLifecycleTest {
 
         // Halt apply via a hash mismatch: apply genesis block 0, then deliver block 1 with a
         // footer start hash that does not match post-0.
-        facility.sendBlockVerification(new VerificationNotification(
-                true,
-                null,
-                0L,
-                Bytes.fromHex("aabb"),
-                buildBlock(0L, 0L, plugin.stagedStateRootHash()),
-                BlockSource.PUBLISHER));
-        facility.sendBlockVerification(new VerificationNotification(
-                true,
-                null,
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(
+                0L, Bytes.fromHex("aabb"), buildBlock(0L, 0L, plugin.stagedStateRootHash()), BlockSource.PUBLISHER));
+        facility.sendVerifiedBlock(new VerifiedBlockEvent(
                 1L,
                 Bytes.fromHex("aabb"),
                 buildBlock(1L, 10L, Bytes.fromHex("deadbeef".repeat(12))),
@@ -480,9 +460,7 @@ class StateManagementPluginLifecycleTest {
         // Blocks delivered after the halt (a valid chain continuation and a gap) are dropped:
         // nothing is applied, nothing is counted, nothing is held.
         for (long blockNumber = 2L; blockNumber <= 101L; blockNumber++) {
-            facility.sendBlockVerification(new VerificationNotification(
-                    true,
-                    null,
+            facility.sendVerifiedBlock(new VerifiedBlockEvent(
                     blockNumber,
                     Bytes.fromHex("aabb"),
                     buildBlock(blockNumber, blockNumber * 10L, stagedAtHalt),
@@ -600,13 +578,8 @@ class StateManagementPluginLifecycleTest {
             final long first,
             final long count) {
         for (long n = first; n < first + count; n++) {
-            facility.sendBlockVerification(new VerificationNotification(
-                    true,
-                    null,
-                    n,
-                    Bytes.fromHex("aabb"),
-                    buildBlock(n, n, plugin.stagedStateRootHash()),
-                    BlockSource.PUBLISHER));
+            facility.sendVerifiedBlock(new VerifiedBlockEvent(
+                    n, Bytes.fromHex("aabb"), buildBlock(n, n, plugin.stagedStateRootHash()), BlockSource.PUBLISHER));
         }
     }
 

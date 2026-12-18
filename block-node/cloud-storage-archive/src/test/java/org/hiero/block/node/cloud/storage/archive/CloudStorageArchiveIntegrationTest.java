@@ -38,7 +38,7 @@ import org.hiero.block.node.app.fixtures.plugintest.TestHealthFacility;
 import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.ServiceLoaderFunction;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
-import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.hiero.metrics.core.MetricRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -309,8 +309,8 @@ class CloudStorageArchiveIntegrationTest {
 
     private void sendVerification(final PluginContext pc, final TestBlock block) {
         pc.messaging()
-                .sendBlockVerification(new VerificationNotification(
-                        true, null, block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
+                .sendVerifiedBlock(new VerifiedBlockEvent(
+                        block.number(), Bytes.EMPTY, block.blockUnparsed(), BlockSource.PUBLISHER));
     }
 
     private void sendVerifications(final PluginContext pc, final List<TestBlock> blocks) {

@@ -92,7 +92,7 @@ Connect with `-plaintext` for all public endpoints - TLS is terminated upstream 
 | `82.223.201.227`  | 1    |
 
 Additional mainnet operators are being onboarded; the list will grow as more come online. With
-[HIP-1137](https://hips.hedera.com/hip/hip-1137) live, the full roster is queryable
+[HIP-1137](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1137.md) live, the full roster is queryable
 on-chain via the Mirror Node REST API at `/api/v1/network/registered-nodes`.
 
 No API key or authentication token is required for the public endpoints listed above.
