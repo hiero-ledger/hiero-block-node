@@ -100,8 +100,8 @@ revert - do not run DEBUG globally in production. Example: for a verification pr
 #### 1.2 Prometheus metrics & monitoring
 
 The Block Node exposes a rich set of Prometheus metrics on `/metrics`
-(default port 16007). Key Grafana dashboards are available in the official
-[Hiero Block Node `dashboards/` folder.](https://github.com/hiero-ledger/hiero-block-node/tree/main/charts/block-node-server/dashboards)
+(default port 16007). Grafana dashboards for these metrics ship with the Helm chart. See
+[Monitoring with the Block Node Grafana Dashboards](./operations/monitoring-with-grafana-dashboards.md).
 
 All metrics are prefixed with `blocknode`
 (for example, `blocknode_publisher_block_items_received_total`).

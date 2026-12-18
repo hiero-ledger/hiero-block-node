@@ -46,6 +46,8 @@ Example `scrape_configs` snippet:
             static_configs:
               - targets: ['bn‑01.example.com:16007']   # change port if customised
 
+To view these metrics in Grafana, use the dashboards that ship with the Helm chart. See [Monitoring with the Block Node Grafana Dashboards](./operations/monitoring-with-grafana-dashboards.md).
+
 ---
 
 ## Metrics by Plugin

@@ -362,29 +362,31 @@ plugins:
 
 ### Enable Prometheus + Grafana Stack
 
-By default the stack includes a chart dependency that includes a prometheus + grafana + node-exporter stack, also adds provisioned dashboards (see [dashboards/README.md](dashboards/README.md))
+The chart includes an optional prometheus + grafana + node-exporter stack, which also adds provisioned dashboards (see [dashboards/README.md](dashboards/README.md)):
 - **Block-Node dashboards:** to monitor the Hiero Block Node metrics: an overview, full-history and performance views, and one dashboard per plugin.
 - **Node Exporter Full:** to monitor the node-exporter metrics, system metrics at the K8 cluster/node level.
 - **Kubernetes View Pods:** to monitor the kubernetes pods metrics, system metrics at the container level.
 
-If you prefer to use your own prometheus+grafana stack, you can disable the stack by setting the following values:
+The stack is off by default. Turn it on with [`values-overrides/enable-observability.yaml`](values-overrides/enable-observability.yaml), which also turns on Loki and Promtail, or set:
 
 ```yaml
 kubepromstack:
-  enabled: false
+  enabled: true
 ```
+
+For the operator steps, see [Monitoring with the Block Node Grafana Dashboards](../../docs/block-node/operations/monitoring-with-grafana-dashboards.md).
 
 ### Enable Loki + Promtail
 
-By default the stack includes chart dependencies for a loki + promtail stack, to collect logs from the Hiero Block Node and the K8 cluster.
-If you prefer to use your own loki+promtail stack, you can disable the stack by setting the following values:
+The chart includes optional dependencies for a loki + promtail stack, to collect logs from the Hiero Block Node and the K8 cluster.
+They are off by default. `values-overrides/enable-observability.yaml` turns them on, or set:
 
 ```yaml
 loki:
-  enabled: false
+  enabled: true
 
 promtail:
-  enabled: false
+  enabled: true
 ```
 
 ### Expose via LoadBalancer
