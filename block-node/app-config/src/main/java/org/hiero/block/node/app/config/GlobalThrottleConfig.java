@@ -41,7 +41,7 @@ public record GlobalThrottleConfig(
         @Loggable @ConfigProperty(defaultValue = "500") @Min(1)
         int getTssDataMaxConcurrent,
 
-        @Loggable @ConfigProperty(defaultValue = "40") @Min(1)
+        @Loggable @ConfigProperty(defaultValue = "8") @Min(1)
         int getBlockMaxConcurrent,
 
         @Loggable @ConfigProperty(defaultValue = "200") @Min(1)

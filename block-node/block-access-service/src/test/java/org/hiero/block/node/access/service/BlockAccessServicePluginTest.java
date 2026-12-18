@@ -232,7 +232,7 @@ public class BlockAccessServicePluginTest
     @Test
     @DisplayName("ThrottleSpec reports the default getBlock ceiling and unary permit hold limit")
     void concurrencyLimitsReportGetBlockDefaults() {
-        assertEquals(Map.of("getBlock", new ConcurrencyLimit(40, 60)), plugin.concurrencyLimits());
+        assertEquals(Map.of("getBlock", new ConcurrencyLimit(8, 60)), plugin.concurrencyLimits());
     }
 
     @Test

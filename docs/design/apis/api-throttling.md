@@ -209,7 +209,7 @@ subscriber catching up on historical blocks read from the same block storage. A 
 leave that shared resource unprotected against combined load from both call paths.
 
 Component B is a single, bounded pool of permits guarding every read against block storage
-(`blockReadBulkhead.permits`, default 50):
+(`blockReadBulkhead.permits`, default 10):
 
 - `getBlock` acquires a permit without waiting. If none is available, the call fails with `RESOURCE_EXHAUSTED`, since
   this is a single request-response exchange from the client's point of view.
@@ -219,7 +219,7 @@ Component B is a single, bounded pool of permits guarding every read against blo
   permit in that time tries again on its next pass instead of failing. This wait is internal scheduling for
   already-admitted work and never affects Component A.
 
-The `getBlock` ceiling (default 40) is deliberately below the bulkhead size (default 50), so `getBlock` alone can never
+The `getBlock` ceiling (default 8) is deliberately below the bulkhead size (default 10), so `getBlock` alone can never
 take every read permit away from subscriber catch-up. An operator who changes either value should keep that ordering.
 
 The pool covers every read, including recent blocks: a `getBlock` call for a live block acquires and releases a permit
@@ -351,19 +351,20 @@ sequenceDiagram
 ## Configuration
 
 The node-wide limits are in `throttle.global`; the configuration keys and environment variables are in the
-[configuration reference](../../block-node/configuration.md#throttle-configuration). Every default below is an operator
-decision, not a measured limit, and each is provisional until the load test tracked in
-[#3534](https://github.com/hiero-ledger/hiero-block-node/issues/3534) validates or replaces it.
+[configuration reference](../../block-node/configuration.md#throttle-configuration). The read limits below are sized for
+half a Tier 1 mainnet server (12 cores, 10 Gbps) at 10,000 TPS, from the benchmarks in
+[Tuning admission control](../../block-node/operations/tuning-admission-control.md#benchmarks), which also shows how to
+size them for other hardware.
 
-| Method                 |    Ceiling | Hold limit | Sized for                                                                                                                      |
-|:-----------------------|-----------:|-----------:|:-------------------------------------------------------------------------------------------------------------------------------|
-| `serverStatus`         |      1,000 |       60 s | Consensus node status polling. The call reads in-memory state, so the ceiling is a safety net rather than a capacity estimate. |
-| `serverStatusDetail`   |      1,000 |       60 s | Mirror Node and operator detail checks, on the same reasoning as `serverStatus`.                                               |
-| `getAddressBook`       |        100 |       60 s | Roster bootstrap. A client fetches the roster at startup or when it changes, and the data changes rarely.                      |
-| `getTssData`           |        500 |       60 s | Roster bootstrap, as `getAddressBook`.                                                                                         |
-| `getBlock`             |         40 |       60 s | Single-block lookups, live or historical. Below the 50 bulkhead permits, so `getBlock` alone cannot take the whole read pool.  |
-| `subscribeBlockStream` |        200 |      never | Long-lived streams, one per Mirror Node importer or other consumer, plus short block node to block node backfill sessions.     |
-| Block read bulkhead    | 50 permits |        n/a | Shared by `getBlock` and subscriber catch-up. Not yet measured against target storage.                                         |
+| Method                 |    Ceiling | Hold limit | Sized for                                                                                                                                                                                                                                                                                                                                       |
+|:-----------------------|-----------:|-----------:|:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `serverStatus`         |      1,000 |       60 s | Consensus node status polling. The call reads in-memory state, so the ceiling is a safety net rather than a capacity estimate.                                                                                                                                                                                                                  |
+| `serverStatusDetail`   |      1,000 |       60 s | Mirror Node and operator detail checks, on the same reasoning as `serverStatus`.                                                                                                                                                                                                                                                                |
+| `getAddressBook`       |        100 |       60 s | Roster bootstrap. A client fetches the roster at startup or when it changes, and the data changes rarely.                                                                                                                                                                                                                                       |
+| `getTssData`           |        500 |       60 s | Roster bootstrap, as `getAddressBook`.                                                                                                                                                                                                                                                                                                          |
+| `getBlock`             |          8 |       60 s | Single-block lookups, live or historical. Measured: with 10K TPS blocks (8.9 MB), throughput stops growing at 8 concurrent calls (about 40 calls/s on half a Tier 1 server's CPU); more calls only wait longer. Below the 10 bulkhead permits, so `getBlock` alone cannot take the whole read pool.                                             |
+| `subscribeBlockStream` |        200 |      never | Long-lived streams, one per Mirror Node importer or other consumer, plus short block node to block node backfill sessions. Not yet reduced: at 10K TPS a live subscriber costs about 0.2 cores, so half a Tier 1 server serves about 35 by CPU. The default stays until it is compared with production subscriber counts; see the tuning guide. |
+| Block read bulkhead    | 10 permits |        n/a | Shared by `getBlock` and subscriber catch-up: the `getBlock` ceiling plus 2 permits that catch-up always has.                                                                                                                                                                                                                                   |
 
 The unary methods share one hold limit, `throttle.global.unaryMaxPermitHoldSeconds`. `subscriber.throttleEnabled`
 turns the subscriber's ceiling off (see [Configuration ownership](#configuration-ownership)). `publishBlockStream`

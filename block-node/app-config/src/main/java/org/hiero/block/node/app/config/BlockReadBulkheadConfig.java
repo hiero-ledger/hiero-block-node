@@ -13,5 +13,5 @@ import org.hiero.block.node.base.Loggable;
 /// @param permits the fixed size of the bulkhead's permit pool
 @ConfigData("blockReadBulkhead")
 public record BlockReadBulkheadConfig(
-        @Loggable @ConfigProperty(defaultValue = "50") @Min(1) @Max(1_000)
+        @Loggable @ConfigProperty(defaultValue = "10") @Min(1) @Max(1_000)
         int permits) {}
