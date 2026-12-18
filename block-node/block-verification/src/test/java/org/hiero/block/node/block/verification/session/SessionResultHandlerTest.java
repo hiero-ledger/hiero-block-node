@@ -77,6 +77,7 @@ class SessionResultHandlerTest {
                 sessionResultMetrics,
                 badBlockDumper,
                 lastVerifiedBlock,
+                new LastVerifiedBlockSignal(),
                 recentlyVerifiedBlocks,
                 BLOCK_NUMBER,
                 BlockSource.PUBLISHER,
