@@ -100,14 +100,16 @@ Observes the messaging system that connects the publisher with subscribers and t
 |  Type   |                          Name                           |                              Description                               |
 |---------|---------------------------------------------------------|------------------------------------------------------------------------|
 | Counter | `messaging_block_items_received`                        | Incoming block items seen by the mediator                              |
-| Counter | `messaging_block_verification_notifications`            | Notifications issued after verification                                |
+| Counter | `messaging_block_verification_notifications`            | Notifications issued after a failed verification                       |
 | Counter | `messaging_block_persisted_notifications`               | Notifications issued after persistence                                 |
 | Gauge   | `messaging_no_of_item_listeners`                        | Active item listeners                                                  |
 | Gauge   | `messaging_no_of_notification_listeners`                | Active notification listeners                                          |
 | Gauge   | `messaging_item_queue_percent_used`                     | Percent of item queue utilised                                         |
 | Gauge   | `messaging_notification_queue_percent_used`             | Percent of notification queue utilised                                 |
 | Gauge   | `messaging_unvalidated_block_queue_percent_used`        | Percent of unvalidated block queue utilised                            |
-| Counter | `messaging_block_backfilled_notifications`              | Notifications issued after backfilling blocks                          |
+| Gauge   | `messaging_verified_block_queue_percent_used`           | Percent of verified block queue utilised                               |
+| Counter | `messaging_block_backfilled_notifications`              | Notifications issued for unvalidated blocks (backfill, cloud storage)  |
+| Counter | `messaging_verified_block_events`                       | Verified blocks sent                                                   |
 | Counter | `messaging_newest_block_known_to_network_notifications` | Notifications issued for newest block known to network                 |
 | Counter | `messaging_next_expected_publisher_block_notifications` | Notifications issued after a publisher was told this node is behind it |
 | Counter | `messaging_publisher_status_update_notifications`       | Notifications issued for publisher status updates                      |
@@ -279,7 +281,7 @@ Observes the server status API that provides information about the node.
 ### Throttle
 
 **Plugin:** `server-status [block-node-server-status]`
-Per-client and node-wide throttling of the `serverStatus` and `serverStatusDetail` methods. See [Throttle Configuration](./configuration.md#throttle-configuration).
+Per-client and node-wide throttling of the `serverStatus`, `serverStatusDetail`, `getAddressBook` and `getTssData` methods. See [Throttle Configuration](./configuration.md#throttle-configuration).
 
 |  Type   |               Name                |                                                                                   Description                                                                                    |
 |---------|-----------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -324,6 +326,30 @@ Tracks the count and byte data size regarding single block uploads
 | Gauge   | `cloud_expanded_pending_retry_blocks`  | Current count of blocks buffered in memory and awaiting a background retry upload.                                                                                |
 | Counter | `cloud_expanded_retry_success`         | Blocks recovered by a later background retry after an initial upload failure.                                                                                     |
 | Counter | `cloud_expanded_retry_exhausted`       | Blocks dropped after exhausting all retry attempts, evicted from the retry buffer to make room for a newer failure, or still buffered when the plugin shuts down. |
+
+---
+
+### cloud-storage-download
+
+**Plugin:** `cloud-storage-download`
+Tracks the blocks recovered from the bucket the Consensus Nodes upload blocks to. See
+[Cloud Storage Download Plugin Configuration](./configuration.md#cloud-storage-download-plugin-configuration).
+
+|  Type   |          Name           |                                  Description                                  |
+|---------|-------------------------|-------------------------------------------------------------------------------|
+| Counter | `cloud_download_blocks` | Blocks of a pull range by outcome, one increment per block, labeled `result`. |
+
+|     `result`     |                                         The block                                         |
+|------------------|-------------------------------------------------------------------------------------------|
+| `persisted`      | Was persisted from its bucket copy.                                                       |
+| `already_stored` | Was stored by another source (publisher or backfill), before download or during the wait. |
+
+`cloud_download_blocks{result="persisted"}` is the recovery signal: any increase means streaming from
+the Consensus Nodes fell behind and the bucket filled the gap. Each pull also logs one INFO line when
+it starts and one when it ends, with the range, the counts and the duration.
+
+> **Note:** This counter is registered without a `_total` suffix; Prometheus appends `_total` at
+> scrape time (for example `cloud_download_blocks_total{result="persisted"}`).
 
 ---
 

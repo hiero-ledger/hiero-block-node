@@ -25,6 +25,18 @@ function probe_chart_values {
   timeout "${PROBE_TIMEOUT_SECONDS}" helm show values "${CHART_REF}" --version "$1" 2>/dev/null
 }
 
+# Prints the chart's default plugin profile (plugin-profile-lfh.yaml), which supplies the plugin list
+# when values.yaml leaves plugins.names null; helm show values does not include values-overrides/.
+function probe_chart_default_profile {
+  local dir rc
+  dir=$(mktemp -d) || return 1
+  timeout "${PROBE_TIMEOUT_SECONDS}" helm pull "${CHART_REF}" --version "$1" --untar --untardir "${dir}" > /dev/null 2>&1 \
+    && cat "${dir}/block-node-server/values-overrides/plugin-profile-lfh.yaml" 2> /dev/null
+  rc=$?
+  rm -rf "${dir}"
+  return "${rc}"
+}
+
 function probe_maven_jar {
   local name="$1" version="$2"
   curl -sfI --max-time "${PROBE_TIMEOUT_SECONDS}" -o /dev/null "${MAVEN_BASE}/${name}/${version}/${name}-${version}.jar"
@@ -38,6 +50,10 @@ function find_missing_bn_artifacts {
     return 0
   fi
   names=$(printf '%s\n' "${values}" | sed -n 's/^  names: *"\(.*\)"$/\1/p' | head -1)
+  if [[ -z "${names}" ]]; then
+    # plugins.names is null in newer charts: the default list comes from the lfh profile file.
+    names=$(probe_chart_default_profile "${version}" | sed -n 's/^  names: *"\(.*\)"$/\1/p' | head -1)
+  fi
   if [[ -z "${names}" ]]; then
     echo "plugins.names in chart ${CHART_REF}:${version}"
     return 0

@@ -9,7 +9,6 @@ import static java.lang.System.Logger.Level.WARNING;
 import static java.nio.file.FileVisitResult.CONTINUE;
 import static org.hiero.block.node.base.ParseHelper.standardParse;
 import static org.hiero.block.node.blocks.files.recent.RecentBlockPath.BLOCK_FILE_EXTENSION;
-import static org.hiero.block.node.spi.blockmessaging.BlockSource.UNKNOWN;
 
 import com.hedera.hapi.block.stream.output.BlockHeader;
 import com.hedera.pbj.runtime.ParseException;
@@ -40,10 +39,10 @@ import org.hiero.block.node.base.ranges.ConcurrentBlockRangeSet;
 import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.ServiceBuilder;
 import org.hiero.block.node.spi.blockmessaging.BlockMessagingFacility;
-import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
-import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockHandler;
 import org.hiero.block.node.spi.historicalblocks.BlockAccessor;
 import org.hiero.block.node.spi.historicalblocks.BlockProviderPlugin;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
@@ -65,7 +64,7 @@ import org.hiero.metrics.core.MetricRegistry;
  *     by one thread at a time and before any listeners are called. The reading methods block() and latestBlockNumber()
  *     need to be handled in a thread safe way. As they can be called on any thread. So any state accessed needs to be
  *     final or thread safe data structures.</li>
- *     <li><b>BlockNotificationHandler methods</b> - These are always called on the same single dedicated thread for
+ *     <li><b>VerifiedBlockHandler methods</b> - These are always called on the same single dedicated thread for
  *     this handler.</li>
  *     <li><b>BlockItemHandler methods</b> - These are always called on the same single dedicated thread for this
  *     handler.It should do all work on that thread and block it till work is done. By doing that it will provide back
@@ -83,7 +82,7 @@ import org.hiero.metrics.core.MetricRegistry;
  * format so they are ready to just be moved to the live directory when they are verified. The compression type is
  * configured and can be changed at any time. The compression level is also configured and can be changed at any time.
  */
-public final class BlockFileRecentPlugin implements BlockProviderPlugin, BlockNotificationHandler {
+public final class BlockFileRecentPlugin implements BlockProviderPlugin, VerifiedBlockHandler {
     /** Metric key for the number of blocks written to the recent tier */
     public static final MetricKey<LongCounter> METRIC_FILES_RECENT_BLOCKS_WRITTEN =
             MetricKey.of("files_recent_blocks_written", LongCounter.class).addCategory(METRICS_CATEGORY);
@@ -175,8 +174,8 @@ public final class BlockFileRecentPlugin implements BlockProviderPlugin, BlockNo
             LOGGER.log(ERROR, "Could not create root directory", e);
             context.serverHealth().shutdown(name(), "Could not create root directory");
         }
-        // we want to listen to block notifications and to know when blocks are verified
-        context.blockMessaging().registerBlockNotificationHandler(this, false, "BlocksFilesRecent");
+        // we want to know when blocks are verified
+        context.blockMessaging().registerVerifiedBlockHandler(this, false, "BlocksFilesRecent");
         // scan file system to find the oldest and newest blocks
         // TODO this can be way for efficient, very brute force at the moment
         getAllBlockNumbers(liveRootPath, config.compression()).forEach(blockNumber -> {
@@ -302,59 +301,52 @@ public final class BlockFileRecentPlugin implements BlockProviderPlugin, BlockNo
         return availableBlocks;
     }
 
-    // ==== BlockNotificationHandler Methods ===========================================================================
+    // ==== VerifiedBlockHandler Methods ===============================================================================
 
     /**
      * {@inheritDoc}
      * <p>
-     * This method is called when a block verification notification is received. It is called on the block notification
-     * thread.
+     * This method is called when a verified block is received. It is called on the verified block thread.
      */
     @Override
-    public void handleVerification(VerificationNotification notification) {
+    public void handleVerifiedBlock(final VerifiedBlockEvent event) {
         try {
             final long startTime = System.nanoTime();
-            LOGGER.log(DEBUG, "Persistence Handle verification started for block {0}", notification.blockNumber());
-            if (notification != null && notification.success()) {
-                // write the block to the live path and send notification of block persisted
-                writeBlockToLivePath(
-                        notification.block(),
-                        notification.blockNumber(),
-                        notification.source(),
-                        notification.blockHash());
-                // we do a round of retention only if the retention threshold is set to
-                // a positive value, otherwise we do not run it
-                if (blockRetentionThreshold > 0L) {
-                    // after writing the block, we need to trigger the retention policy
-                    // calculate excess
-                    final long excess = availableBlocks.size() - blockRetentionThreshold;
-                    final long firstBlockToDelete = availableBlocks.min();
-                    // determine how many blocks to delete, up to the retention round limit
-                    final long blocksToDelete = Math.min(excess, RETENTION_ROUND_LIMIT);
-                    // delete the blocks from the lowest block number up to calculated max
-                    // gaps will be retried on subsequent retention runs, which are very
-                    // frequent
-                    final long lastBlockToDelete = firstBlockToDelete + blocksToDelete;
-                    // report each contiguous run of blocks actually removed to the application state facility
-                    // in one call, rather than once per block. Blocks whose deletion failed stay available.
-                    long runStart = -1;
-                    for (long i = firstBlockToDelete; i < lastBlockToDelete; i++) {
-                        final boolean wasAvailable = availableBlocks.contains(i);
-                        delete(i);
-                        if (wasAvailable && !availableBlocks.contains(i)) {
-                            if (runStart < 0) {
-                                runStart = i;
-                            }
-                        } else if (runStart >= 0) {
-                            context.applicationStateFacility()
-                                    .removeAvailableBlockRange(this, new BlockRange(runStart, i - 1));
-                            runStart = -1;
+            LOGGER.log(DEBUG, "Persistence Handle verification started for block {0}", event.blockNumber());
+            // write the block to the live path and send notification of block persisted
+            writeBlockToLivePath(event.block(), event.blockNumber(), event.source(), event.blockHash());
+            // we do a round of retention only if the retention threshold is set to
+            // a positive value, otherwise we do not run it
+            if (blockRetentionThreshold > 0L) {
+                // after writing the block, we need to trigger the retention policy
+                // calculate excess
+                final long excess = availableBlocks.size() - blockRetentionThreshold;
+                final long firstBlockToDelete = availableBlocks.min();
+                // determine how many blocks to delete, up to the retention round limit
+                final long blocksToDelete = Math.min(excess, RETENTION_ROUND_LIMIT);
+                // delete the blocks from the lowest block number up to calculated max
+                // gaps will be retried on subsequent retention runs, which are very
+                // frequent
+                final long lastBlockToDelete = firstBlockToDelete + blocksToDelete;
+                // report each contiguous run of blocks actually removed to the application state facility
+                // in one call, rather than once per block. Blocks whose deletion failed stay available.
+                long runStart = -1;
+                for (long i = firstBlockToDelete; i < lastBlockToDelete; i++) {
+                    final boolean wasAvailable = availableBlocks.contains(i);
+                    delete(i);
+                    if (wasAvailable && !availableBlocks.contains(i)) {
+                        if (runStart < 0) {
+                            runStart = i;
                         }
-                    }
-                    if (runStart >= 0) {
+                    } else if (runStart >= 0) {
                         context.applicationStateFacility()
-                                .removeAvailableBlockRange(this, new BlockRange(runStart, lastBlockToDelete - 1));
+                                .removeAvailableBlockRange(this, new BlockRange(runStart, i - 1));
+                        runStart = -1;
                     }
+                }
+                if (runStart >= 0) {
+                    context.applicationStateFacility()
+                            .removeAvailableBlockRange(this, new BlockRange(runStart, lastBlockToDelete - 1));
                 }
             }
             final long totalTime = System.nanoTime() - startTime;
@@ -362,10 +354,10 @@ public final class BlockFileRecentPlugin implements BlockProviderPlugin, BlockNo
             LOGGER.log(
                     TRACE,
                     "Persistence Handle verification finished for block {0,number,#}, and it took {1,number,#} ns to complete",
-                    notification.blockNumber(),
+                    event.blockNumber(),
                     totalTime);
         } catch (final RuntimeException e) {
-            final String message = "Failed to handle verification notification due to %s".formatted(e);
+            final String message = "Failed to handle verified block due to %s".formatted(e);
             LOGGER.log(WARNING, message, e);
         }
     }
@@ -380,8 +372,7 @@ public final class BlockFileRecentPlugin implements BlockProviderPlugin, BlockNo
      */
     private void writeBlockToLivePath(
             final BlockUnparsed block, final long blockNumber, final BlockSource source, final Bytes blockHash) {
-        final BlockSource effectiveSource = source == null ? UNKNOWN : source;
-        if (block != null && block.blockItems() != null && !block.blockItems().isEmpty()) {
+        if (block.blockItems() != null && !block.blockItems().isEmpty()) {
             if (block.blockItems().getFirst().hasBlockHeader()) {
                 final BlockHeader header = getBlockHeader(block);
                 final long headerNumber = header == null ? -1 : header.number();
@@ -391,27 +382,27 @@ public final class BlockFileRecentPlugin implements BlockProviderPlugin, BlockNo
                             "Block number mismatch between notification {0} and block header {1}, not writing block",
                             blockNumber,
                             headerNumber);
-                    sendBlockNotification(blockNumber, false, effectiveSource, Bytes.EMPTY);
+                    sendBlockNotification(blockNumber, false, source, Bytes.EMPTY);
                 } else {
                     final Path verifiedBlockPath = RecentBlockPath.computeBlockPath(config, blockNumber)
                             .path();
                     try {
                         final boolean success = createDirectoryOrFail(verifiedBlockPath)
                                 && writeBlockOrFail(block, blockNumber, verifiedBlockPath);
-                        sendBlockNotification(blockNumber, success, effectiveSource, success ? blockHash : Bytes.EMPTY);
+                        sendBlockNotification(blockNumber, success, source, success ? blockHash : Bytes.EMPTY);
                     } catch (final RuntimeException e) {
                         final String message = "Failed to persist block %d due to %s".formatted(blockNumber, e);
                         LOGGER.log(WARNING, message, e);
-                        sendBlockNotification(blockNumber, false, effectiveSource, Bytes.EMPTY);
+                        sendBlockNotification(blockNumber, false, source, Bytes.EMPTY);
                     }
                 }
             } else {
                 LOGGER.log(INFO, "Block {0} has no block header, cannot write to live path", blockNumber);
-                sendBlockNotification(blockNumber, false, effectiveSource, Bytes.EMPTY);
+                sendBlockNotification(blockNumber, false, source, Bytes.EMPTY);
             }
         } else {
-            LOGGER.log(WARNING, "Block {0} is null or has no block items, cannot write to live path", blockNumber);
-            sendBlockNotification(blockNumber, false, effectiveSource, Bytes.EMPTY);
+            LOGGER.log(WARNING, "Block {0} has no block items, cannot write to live path", blockNumber);
+            sendBlockNotification(blockNumber, false, source, Bytes.EMPTY);
         }
     }
 

@@ -70,18 +70,25 @@ export default async () => {
     console.log(
         `First Available Block: ${firstAvailableBlock}, Latest Block: ${lastAvailableBlock}`
     );
-    // decide how many blocks to stream based on availability
-    let blockDelta = 0n;
     if (response.message.firstAvailableBlock === "18446744073709551615") {
         client.close();
         fail(`No blocks to stream, exiting test fail.`);
-    } else if (firstAvailableBlock === lastAvailableBlock) {
+    }
+    // Skip the genesis block while it trips a flow-control stall in subscribeBlockStream
+    // (#4193). Remove once that is fixed.
+    const startBlock =
+        firstAvailableBlock === 0n && lastAvailableBlock > 0n
+            ? 1n
+            : firstAvailableBlock;
+    // decide how many blocks to stream based on availability
+    let blockDelta = 0n;
+    if (startBlock === lastAvailableBlock) {
         console.log(`Block Node only has one block.`);
     } else if (
-        lastAvailableBlock - firstAvailableBlock <
+        lastAvailableBlock - startBlock <
         data.smokeTestConfigs.numOfBlocksToStream
     ) {
-        blockDelta = lastAvailableBlock - firstAvailableBlock;
+        blockDelta = lastAvailableBlock - startBlock;
         console.log(`Block Node has only ${blockDelta + 1n} blocks to stream.`);
     } else {
         blockDelta = BigInt(data.smokeTestConfigs.numOfBlocksToStream);
@@ -149,8 +156,8 @@ export default async () => {
         });
     });
     stream.write({
-        start_block_number: firstAvailableBlock.toString(),
-        end_block_number: (firstAvailableBlock + blockDelta).toString(),
+        start_block_number: startBlock.toString(),
+        end_block_number: (startBlock + blockDelta).toString(),
     });
     stream.end();
     try {

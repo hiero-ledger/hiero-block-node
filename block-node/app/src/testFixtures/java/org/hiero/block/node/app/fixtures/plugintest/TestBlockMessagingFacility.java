@@ -14,7 +14,6 @@ import java.util.concurrent.RejectedExecutionException;
 import org.hiero.block.node.spi.blockmessaging.AddressBookHistoryNotification;
 import org.hiero.block.node.spi.blockmessaging.ApplicationStateNotificationHandler;
 import org.hiero.block.node.spi.blockmessaging.AvailableBlocksNotification;
-import org.hiero.block.node.spi.blockmessaging.BackfilledBlockNotification;
 import org.hiero.block.node.spi.blockmessaging.BlockItemHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockItems;
 import org.hiero.block.node.spi.blockmessaging.BlockMessagingFacility;
@@ -26,7 +25,10 @@ import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
 import org.hiero.block.node.spi.blockmessaging.PublisherStatusUpdateNotification;
 import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
+import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockHandler;
 
 /**
  * A test implementation of the {@link BlockMessagingFacility} interface.
@@ -52,6 +54,9 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
     /** set of unvalidated block handlers */
     private final Set<BlockNotificationHandler> unvalidatedBlockHandlers =
             new ConcurrentSkipListSet<>(Comparator.comparingInt(Object::hashCode));
+    /** set of verified block handlers */
+    private final Set<VerifiedBlockHandler> verifiedBlockHandlers =
+            new ConcurrentSkipListSet<>(Comparator.comparingInt(Object::hashCode));
     /** set of application state notification handlers */
     private final Set<ApplicationStateNotificationHandler> applicationStateNotificationHandlers =
             new ConcurrentSkipListSet<>(Comparator.comparingInt(Object::hashCode));
@@ -68,9 +73,11 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
     private final List<BlockItems> sentBlockBlockItems = new CopyOnWriteArrayList<>();
     /** list of all sent block verification notifications */
     private final List<VerificationNotification> sentVerificationNotifications = new CopyOnWriteArrayList<>();
+    /** list of all sent verified blocks */
+    private final List<VerifiedBlockEvent> sentVerifiedBlocks = new CopyOnWriteArrayList<>();
     /** list of all sent block persistence notifications */
     private final List<PersistedNotification> sentPersistedNotifications = new CopyOnWriteArrayList<>();
-    /** List of all sent backfilled block notifications */
+    /** List of all sent newest block known to network notifications */
     private final List<NewestBlockKnownToNetworkNotification> sentNewestBlockKnownToNetworkNotifications =
             new CopyOnWriteArrayList<>();
     /** List of all sent next expected publisher block notifications */
@@ -130,6 +137,43 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
     }
 
     /**
+     * Get all verified blocks sent to the block messaging facility.
+     *
+     * @return the list of sent verified blocks
+     */
+    public List<VerifiedBlockEvent> getSentVerifiedBlocks() {
+        return sentVerifiedBlocks;
+    }
+
+    /**
+     * Get all verified blocks sent to the block messaging facility.
+     * Await for at least a given number of verified blocks to arrive.
+     *
+     * @param awaitVerifiedBlocks the number of verified blocks to wait for
+     * @return the list of sent verified blocks
+     */
+    public List<VerifiedBlockEvent> getSentVerifiedBlocks(final long awaitVerifiedBlocks) {
+        return getSentVerifiedBlocks(awaitVerifiedBlocks, Duration.ofNanos(NOTIFICATION_AWAIT_TIMEOUT));
+    }
+
+    /**
+     * Get all verified blocks sent to the block messaging facility.
+     * Await for at least a given number of verified blocks to arrive, for at most the given time.
+     * Meant for blocks whose verification is slow, such as a chain of TSS signed blocks.
+     *
+     * @param awaitVerifiedBlocks the number of verified blocks to wait for
+     * @param timeout the longest time to wait
+     * @return the list of sent verified blocks
+     */
+    public List<VerifiedBlockEvent> getSentVerifiedBlocks(final long awaitVerifiedBlocks, final Duration timeout) {
+        final long deadline = System.nanoTime() + timeout.toNanos();
+        while (sentVerifiedBlocks.size() < awaitVerifiedBlocks && System.nanoTime() < deadline) {
+            parkNanos(1_000_000L);
+        }
+        return sentVerifiedBlocks;
+    }
+
+    /**
      * Get all block persistence notifications sent to the block messaging facility.
      *
      * @return the list of sent block persistence notifications
@@ -139,9 +183,9 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
     }
 
     /**
-     * Get all backfilled block notifications sent to the block messaging facility.
+     * Get all newest block known to network notifications sent to the block messaging facility.
      *
-     * @return the list of sent backfilled block notifications
+     * @return the list of sent newest block known to network notifications
      */
     public List<NewestBlockKnownToNetworkNotification> getSentNewestBlockKnownToNetworkNotifications() {
         return sentNewestBlockKnownToNetworkNotifications;
@@ -181,6 +225,15 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
      */
     public int getBlockNotificationHandlerCount() {
         return blockNotificationHandlers.size();
+    }
+
+    /**
+     * Get the number of registered verified block handlers.
+     *
+     * @return the number of registered verified block handlers
+     */
+    public int getVerifiedBlockHandlerCount() {
+        return verifiedBlockHandlers.size();
     }
 
     /**
@@ -330,11 +383,26 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
      * {@inheritDoc}
      */
     @Override
-    public void sendBlockVerification(final VerificationNotification notification) {
+    public void sendFailedBlockVerification(final VerificationNotification notification) {
         logNotification(notification);
         sentVerificationNotifications.add(notification);
         for (final BlockNotificationHandler handler : blockNotificationHandlers) {
-            handler.handleVerification(notification);
+            handler.handleFailedVerification(notification);
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * As in production, verified blocks only reach the handlers registered with
+     * {@link #registerVerifiedBlockHandler}.
+     */
+    @Override
+    public void sendVerifiedBlock(final VerifiedBlockEvent event) {
+        logNotification(event);
+        sentVerifiedBlocks.add(event);
+        for (final VerifiedBlockHandler handler : verifiedBlockHandlers) {
+            handler.handleVerifiedBlock(event);
         }
     }
 
@@ -354,10 +422,10 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
      * {@inheritDoc}
      */
     @Override
-    public void sendBackfilledBlockNotification(final BackfilledBlockNotification notification) {
+    public void sendUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
         logNotification(notification);
         for (final BlockNotificationHandler handler : unvalidatedBlockHandlers) {
-            handler.handleBackfilled(notification);
+            handler.handleUnvalidatedBlock(notification);
         }
     }
 
@@ -426,6 +494,23 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
      * {@inheritDoc}
      */
     @Override
+    public void registerVerifiedBlockHandler(
+            final VerifiedBlockHandler handler, final boolean cpuIntensiveHandler, final String handlerName) {
+        verifiedBlockHandlers.add(handler);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public void unregisterVerifiedBlockHandler(final VerifiedBlockHandler handler) {
+        verifiedBlockHandlers.remove(handler);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
     public void sendTssDataUpdate(final TssDataNotification notification) {
         sentTssDataNotifications.add(notification);
         for (final ApplicationStateNotificationHandler handler : applicationStateNotificationHandlers) {
@@ -487,19 +572,26 @@ public class TestBlockMessagingFacility implements BlockMessagingFacility {
 
     private void logNotification(final Record notification) {
         switch (notification) {
-            case BackfilledBlockNotification backfilled ->
+            case UnvalidatedBlockNotification unvalidated ->
                 LOGGER.log(
                         Level.TRACE,
-                        "Sending block notification: BackfilledBlockNotification[blockNumber={0}]",
-                        backfilled.blockNumber());
+                        "Sending block notification: UnvalidatedBlockNotification[blockNumber={0}, source={1}]",
+                        unvalidated.blockNumber(),
+                        unvalidated.source());
             case VerificationNotification verification ->
                 LOGGER.log(
                         Level.TRACE,
-                        "Sending block notification: VerificationNotification[success={0}, blockNumber={1}, blockHash={2}, source={3}]",
-                        verification.success(),
+                        "Sending block notification: VerificationNotification[failureInfo={0}, blockNumber={1}, source={2}]",
+                        verification.failureInfo(),
                         verification.blockNumber(),
-                        verification.blockHash(),
                         verification.source());
+            case VerifiedBlockEvent verified ->
+                LOGGER.log(
+                        Level.TRACE,
+                        "Sending verified block: VerifiedBlockEvent[blockNumber={0}, blockHash={1}, source={2}]",
+                        verified.blockNumber(),
+                        verified.blockHash(),
+                        verified.source());
             case PersistedNotification persisted ->
                 LOGGER.log(
                         Level.TRACE,

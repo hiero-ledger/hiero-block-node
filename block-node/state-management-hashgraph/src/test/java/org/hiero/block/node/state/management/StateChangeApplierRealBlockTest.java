@@ -10,14 +10,10 @@ import com.swirlds.merkledb.config.MerkleDbConfig;
 import com.swirlds.state.merkle.VirtualMapState;
 import com.swirlds.state.merkle.VirtualMapStateLifecycleManager;
 import com.swirlds.virtualmap.config.VirtualMapConfig;
-import edu.umd.cs.findbugs.annotations.NonNull;
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Path;
-import java.util.zip.GZIPInputStream;
 import org.hiero.base.file.FileSystemManager;
 import org.hiero.block.internal.BlockUnparsed;
-import org.hiero.block.node.app.fixtures.TestUtils;
+import org.hiero.block.node.app.fixtures.blocks.ResourceTestBlockBuilder.StateProof;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -31,8 +27,8 @@ class StateChangeApplierRealBlockTest {
 
     @Test
     void appliedBlockRootHashMatchesNextBlocksFooter(@TempDir final Path tmp) throws Exception {
-        final BlockUnparsed block0 = loadBlock("CN_11_12_TSS_SCHNORR/0.blk.gz");
-        final BlockUnparsed block1 = loadBlock("CN_11_12_TSS_SCHNORR/1.blk.gz");
+        final BlockUnparsed block0 = StateProof.BLOCK_0.loadBlock();
+        final BlockUnparsed block1 = StateProof.BLOCK_1.loadBlock();
         final Bytes block1StartHash = StateChangeApplier.extractStartOfBlockStateRootHash(block1);
         assertThat(block1StartHash).isNotNull();
 
@@ -56,15 +52,5 @@ class StateChangeApplierRealBlockTest {
         assertThat(computedHash)
                 .as("root hash after applying block 0's state_changes must match block 1's footer")
                 .isEqualTo(block1StartHash);
-    }
-
-    @NonNull
-    private static BlockUnparsed loadBlock(@NonNull final String resourceName) throws IOException {
-        try (final InputStream stream = TestUtils.class.getModule().getResourceAsStream("test-blocks/" + resourceName);
-                final GZIPInputStream gzipInputStream = new GZIPInputStream(stream)) {
-            return BlockUnparsed.PROTOBUF.parse(Bytes.wrap(gzipInputStream.readAllBytes()));
-        } catch (final Exception e) {
-            throw new IOException("Failed to load/parse test block resource " + resourceName, e);
-        }
     }
 }

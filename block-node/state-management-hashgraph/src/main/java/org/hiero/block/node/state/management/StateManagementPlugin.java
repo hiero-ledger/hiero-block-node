@@ -29,8 +29,8 @@ import org.hiero.block.node.spi.ApplicationStateFacility;
 import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.BlockNodePlugin;
 import org.hiero.block.node.spi.ServiceBuilder;
-import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
-import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockHandler;
 import org.hiero.block.node.spi.historicalblocks.BlockAccessor;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
 import org.hiero.block.node.spi.historicalblocks.HistoricalBlockFacility;
@@ -44,7 +44,7 @@ import org.hiero.metrics.core.MetricRegistry;
 /// `VirtualMapStateLifecycleManager`-managed state.
 ///
 /// See `docs/design/state/live-state.md` for the full design.
-public final class StateManagementPlugin implements BlockNodePlugin, BlockNotificationHandler {
+public final class StateManagementPlugin implements BlockNodePlugin, VerifiedBlockHandler {
 
     private static final System.Logger LOGGER = System.getLogger(StateManagementPlugin.class.getName());
 
@@ -275,7 +275,7 @@ public final class StateManagementPlugin implements BlockNodePlugin, BlockNotifi
             return;
         }
         loadPersistedState();
-        context.blockMessaging().registerBlockNotificationHandler(this, true, name());
+        context.blockMessaging().registerVerifiedBlockHandler(this, true, name());
 
         // Catch up from history. Needed because an idle node (no live blocks) would otherwise
         // never become ready. The thread stays up for later catch-ups, see `requestCatchUp`.
@@ -290,7 +290,7 @@ public final class StateManagementPlugin implements BlockNodePlugin, BlockNotifi
         stateIsCaughtUp.set(false);
         if (context != null) {
             try {
-                context.blockMessaging().unregisterBlockNotificationHandler(this);
+                context.blockMessaging().unregisterVerifiedBlockHandler(this);
             } catch (final RuntimeException ignored) {
                 // facility may already be torn down — non-fatal.
             }
@@ -305,19 +305,19 @@ public final class StateManagementPlugin implements BlockNodePlugin, BlockNotifi
         }
     }
 
-    /// Applies a verified block inline on the notification thread when it is the next expected
-    /// one. Holds no block data between notifications: a stale block is dropped, and a block ahead
+    /// Applies a verified block inline on the verified block thread when it is the next expected
+    /// one. Holds no block data between verified blocks: a stale block is dropped, and a block ahead
     /// of the next expected one is dropped too and triggers a catch-up on the catch-up thread, so
-    /// this thread never reads history. The next notification retries if history was not ready.
+    /// this thread never reads history. The next verified block retries if history was not ready.
     ///
     /// {@inheritDoc}
     @Override
-    public void handleVerification(@NonNull final VerificationNotification notification) {
+    public void handleVerifiedBlock(final VerifiedBlockEvent event) {
         // A halt is terminal: restart re-derives state from the snapshot and history.
-        if (!notification.success() || notification.block() == null || applyHalted.get()) {
+        if (applyHalted.get()) {
             return;
         }
-        final long blockNumber = notification.blockNumber();
+        final long blockNumber = event.blockNumber();
         final long lastApplied = lastAppliedBlock;
         if (lastApplied >= 0L && blockNumber <= lastApplied) {
             return; // a resend or backfill-sourced verification of an already applied block
@@ -343,7 +343,7 @@ public final class StateManagementPlugin implements BlockNodePlugin, BlockNotifi
                 requestCatchUp();
                 return;
             }
-            if (applyGuarded(notification.block(), blockNumber) && !refreshReady(historic)) {
+            if (applyGuarded(event.block(), blockNumber) && !refreshReady(historic)) {
                 // History holds blocks past this one (for example, this block filled a hole that
                 // had stalled catch-up): let the catch-up thread apply them.
                 requestCatchUp();
@@ -694,7 +694,7 @@ public final class StateManagementPlugin implements BlockNodePlugin, BlockNotifi
     /// time. Runs on the catch-up thread, at start-up and whenever a live block arrives ahead of the
     /// next expected one. Ready only if the sweep reached the latest available block and is not
     /// halted. A sweep that stops short leaves the plugin not ready: the next live block ahead of
-    /// the gap requests another one, see `handleVerification`.
+    /// the gap requests another one, see `handleVerifiedBlock`.
     void catchUpFromHistoricalBlocks() {
         boolean reachedTip = false;
         try {

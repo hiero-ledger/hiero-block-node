@@ -69,18 +69,19 @@ grants less than configured. On high-latency links, raise the `tcp_rmem` / `tcp_
 
 ### Application State Configuration
 
-| ENV Variable                                | Description                                                                                                                                                                                                                                                     |                              Default                              |
-|:--------------------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------|
-| APP_STATE_TSS_BOOTSTRAP_FILE_PATH           | Path where [TSS](./glossary.md#tss-hints) data (ledger ID and the informational current Roster) is persisted across restarts.                                                                                                                                   | /opt/hiero/block-node/application-state/tss-bootstrap-roster.json |
-| APP_STATE_RSA_BOOTSTRAP_FILE_PATH           | Path to the RSA bootstrap file - either a single `NodeAddressBook` (JSON) or a `RangedAddressBookHistory` (JSON); format is auto-detected at startup. See [RSA address book history vs. single-book file](#rsa-address-book-history-vs-single-book-file) below. | /opt/hiero/block-node/application-state/rsa-bootstrap-roster.json |
-| APP_STATE_BLOCK_RANGES_FILE_PATH            | Path where the set of available and stored block ranges is persisted. Written every 1,000 blocks received.                                                                                                                                                      | /opt/hiero/block-node/application-state/block-ranges.json         |
-| APP_STATE_KNOWN_PUBLISHERS_FILE_PATH        | Path where connections for known publishers are persisted. Read only on start.                                                                                                                                                                                  | /opt/hiero/block-node/application-state/known-publishers.json     |
-| APP_STATE_INBOUND_PARTNERS_FILE_PATH        | Path where connections for designated inbound partners are persisted. Read only on start.                                                                                                                                                                       | /opt/hiero/block-node/application-state/inbound-partners.json     |
-| APP_STATE_OUTBOUND_PARTNERS_FILE_PATH       | Path where connections for designated outbound partners are persisted. Read only on start.                                                                                                                                                                      | /opt/hiero/block-node/application-state/outbound-partners.json    |
-| APP_STATE_PUBLISHER_INBOUND_CATEGORY        | Name of the inbound category this block node uses for publisher connections, as defined by the provisioner.                                                                                                                                                     | publisher                                                         |
-| APP_STATE_ENABLE_NODE_STATE_CHANGE_TRACKING | Enable tracking of `Node` state changes to populate the current Node Store (address book data) for validating publishers and their endpoints.                                                                                                                   | false                                                             |
-| APP_STATE_UPDATE_SCAN_INTERVAL              | How often (ms) the application state facility checks whether stored block ranges need persisting. Minimum 100.                                                                                                                                                  | 500                                                               |
-| APP_STATE_UPDATE_INITIAL_DELAY              | Delay (ms) before the application state facility begins its first scan.                                                                                                                                                                                         | 0                                                                 |
+| ENV Variable                                | Description                                                                                                                                                                                                                                                                                                                                                                             |                              Default                              |
+|:--------------------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------|
+| APP_STATE_TSS_BOOTSTRAP_FILE_PATH           | Path where [TSS](./glossary.md#tss-hints) data (ledger ID and the informational current Roster) is persisted across restarts.                                                                                                                                                                                                                                                           | /opt/hiero/block-node/application-state/tss-bootstrap-roster.json |
+| APP_STATE_TSS_HISTORY_FILE_PATH             | Path where the history of the TSS data (every TSS data the node has installed, by the block it is valid from, as a JSON-encoded `RangedTssDataHistory`) is persisted across restarts. Returned by `getTssData` unless the request sets `exclude_history`. Only used together with the TSS bootstrap file: ignored when that file is missing, and entries of another ledger are dropped. | /opt/hiero/block-node/application-state/tss-history.json          |
+| APP_STATE_RSA_BOOTSTRAP_FILE_PATH           | Path to the RSA bootstrap file - either a single `NodeAddressBook` (JSON) or a `RangedAddressBookHistory` (JSON); format is auto-detected at startup. See [RSA address book history vs. single-book file](#rsa-address-book-history-vs-single-book-file) below.                                                                                                                         | /opt/hiero/block-node/application-state/rsa-bootstrap-roster.json |
+| APP_STATE_BLOCK_RANGES_FILE_PATH            | Path where the set of available and stored block ranges is persisted. Written every 1,000 blocks received.                                                                                                                                                                                                                                                                              | /opt/hiero/block-node/application-state/block-ranges.json         |
+| APP_STATE_KNOWN_PUBLISHERS_FILE_PATH        | Path where connections for known publishers are persisted. Read only on start.                                                                                                                                                                                                                                                                                                          | /opt/hiero/block-node/application-state/known-publishers.json     |
+| APP_STATE_INBOUND_PARTNERS_FILE_PATH        | Path where connections for designated inbound partners are persisted. Read only on start.                                                                                                                                                                                                                                                                                               | /opt/hiero/block-node/application-state/inbound-partners.json     |
+| APP_STATE_OUTBOUND_PARTNERS_FILE_PATH       | Path where connections for designated outbound partners are persisted. Read only on start.                                                                                                                                                                                                                                                                                              | /opt/hiero/block-node/application-state/outbound-partners.json    |
+| APP_STATE_PUBLISHER_INBOUND_CATEGORY        | Name of the inbound category this block node uses for publisher connections, as defined by the provisioner.                                                                                                                                                                                                                                                                             | publisher                                                         |
+| APP_STATE_ENABLE_NODE_STATE_CHANGE_TRACKING | Enable tracking of `Node` state changes to populate the current Node Store (address book data) for validating publishers and their endpoints.                                                                                                                                                                                                                                           | false                                                             |
+| APP_STATE_UPDATE_SCAN_INTERVAL              | How often (ms) the application state facility checks whether stored block ranges need persisting. Minimum 100.                                                                                                                                                                                                                                                                          | 500                                                               |
+| APP_STATE_UPDATE_INITIAL_DELAY              | Delay (ms) before the application state facility begins its first scan.                                                                                                                                                                                                                                                                                                                 | 0                                                                 |
 
 Stored blocks are all blocks reported as persisted by any plugin. Block availability is tracked
 by the application state facility from the ranges each block provider plugin reports, at startup
@@ -133,7 +134,7 @@ plugins:
 
 > **Note:** All [Tier 2](./glossary.md#tier-2-block-node) Block Nodes should drop `stream-publisher` from `plugins.names`. The presence of `stream-publisher` is the main difference between a Tier 1 and a Tier 2 deployment.
 >
-> **Upgrading to 0.46.0:** `facility-app-state` is now required. If you set your own `plugins.names`, add `facility-app-state` before upgrading, or the node fails at startup with `No ApplicationStateFacility provided`. If you roll back to an earlier version, remove it again, since earlier versions do not publish that plugin.
+> **Upgrading to 0.45.0:** `facility-app-state` is now required. If you set your own `plugins.names`, add `facility-app-state` before upgrading, or the node fails at startup with `No ApplicationStateFacility provided`. If you roll back to an earlier version, remove it again, since earlier versions do not publish that plugin.
 
 To change which plugins load, edit the list. Adding a name causes that plugin to be downloaded and loaded on the next pod start. Removing a name skips it on the next start, but the previously-installed JAR remains in the plugins folder unless the folder is cleared between runs (for example, by recreating the PVC or the volume backing the plugins directory). Operators do not need to rebuild the Block Node image — the chart resolves plugins from configured sources at pod start.
 
@@ -311,8 +312,9 @@ for the JSON schema.
 | ENV Variable                                 | Description                                                                                                                                                |  Default |
 |:---------------------------------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------|---------:|
 | MESSAGING_BLOCK_ITEM_QUEUE_SIZE              | Max messages in block item queue. Each batch ~100 items. Must be power of 2.                                                                               |      512 |
-| MESSAGING_BLOCK_NOTIFICATION_QUEUE_SIZE      | Max block notifications queued. Each may hold a full block in memory. Must be power of 2.                                                                  |       32 |
+| MESSAGING_BLOCK_NOTIFICATION_QUEUE_SIZE      | Max block notifications queued. Notifications are small; whole blocks travel on their own queues. Must be power of 2.                                      |       32 |
 | MESSAGING_UNVALIDATED_BLOCK_QUEUE_SIZE       | Max backfilled blocks queued for verification. Each is a full block. Must be power of 2.                                                                   |       32 |
+| MESSAGING_VERIFIED_BLOCK_QUEUE_SIZE          | Max verified blocks queued for storage and state plugins. Each is a full block. When full, verification waits. Must be power of 2.                         |       32 |
 | MESSAGING_WAIT_STRATEGY                      | How ring handlers wait once caught up: `BLOCKING`, `PHASED_BACKOFF` (yield, then block), or `SLEEPING` (old behavior, burns CPU when idle; rollback only). | BLOCKING |
 | MESSAGING_WAIT_STRATEGY_YIELD_TIMEOUT_MICROS | How long a `PHASED_BACKOFF` handler yields after its last message before blocking, in microseconds. Must not be negative.                                  |     1000 |
 
@@ -480,3 +482,50 @@ Object keys follow the format `{prefix}/AAAA/BBBB/CCCC/DDDD/EEE.blk.zstd`, where
 | 1            | `blocks/0000/0000/0000/0000/001.blk.zstd` |
 | 1 234 567    | `blocks/0000/0000/0000/1234/567.blk.zstd` |
 | 108 273 182  | `blocks/0000/0000/0010/8273/182.blk.zstd` |
+
+### Cloud Storage Download Plugin Configuration
+
+Recovers missing blocks from the bucket the Consensus Nodes upload blocks to, when this
+[Tier 1](./glossary.md#tier-1-block-node) Block Node falls behind. Every poll interval the plugin
+checks whether the bucket holds the block `aheadThresholdBlocks` after the last stored block. If it
+does, the plugin downloads the missing blocks and submits them, in order, to the same verification and
+persistence path backfill uses. It only reads from the bucket, so read-only credentials are enough.
+
+The plugin is turned on by adding `cloud-storage-download` to `plugins.names` and setting the five
+required settings below; it has no switch of its own. If any of them is blank, the plugin logs a
+WARNING naming each blank setting (never its value) and stays idle, and the Block Node starts as
+usual. A numeric setting below its minimum stops the Block Node at startup with an error that names
+the setting. Whether the bucket is reachable is not checked at startup: wrong credentials, a missing
+bucket or an unreachable endpoint fail each probe with a WARNING, and the plugin recovers once the
+bucket is reachable.
+
+| ENV Variable                                   | Description                                                                                                                                     | Default |
+|:-----------------------------------------------|:------------------------------------------------------------------------------------------------------------------------------------------------|--------:|
+| CLOUD_STORAGE_DOWNLOAD_ENDPOINT_URL            | S3-compatible endpoint URL. Required.                                                                                                           |      "" |
+| CLOUD_STORAGE_DOWNLOAD_REGION_NAME             | AWS / S3-compatible region name. Required.                                                                                                      |      "" |
+| CLOUD_STORAGE_DOWNLOAD_BUCKET_NAME             | Name of the bucket the Consensus Nodes upload blocks to. Required.                                                                              |      "" |
+| CLOUD_STORAGE_DOWNLOAD_ACCESS_KEY              | Read-only access key (an HMAC key for GCS; not logged). Required.                                                                               |      "" |
+| CLOUD_STORAGE_DOWNLOAD_SECRET_KEY              | Read-only secret key (not logged). Required.                                                                                                    |      "" |
+| CLOUD_STORAGE_DOWNLOAD_OBJECT_KEY_PREFIX       | Network folder of the bucket, e.g. `mainnet` or `testnet-202611011200` (network name and last reset time). Update it after every network reset. |      "" |
+| CLOUD_STORAGE_DOWNLOAD_POLL_INTERVAL_MS        | Time between two checks of the bucket, in milliseconds. Minimum 1.                                                                              |   10000 |
+| CLOUD_STORAGE_DOWNLOAD_AHEAD_THRESHOLD_BLOCKS  | How many blocks the bucket must be ahead of the last stored block before the plugin pulls. Minimum 1; keep it below the CN buffer limit.        |      10 |
+| CLOUD_STORAGE_DOWNLOAD_DOWNLOAD_WINDOW         | Number of blocks downloaded in parallel before being submitted in order. Minimum 1.                                                             |      10 |
+| CLOUD_STORAGE_DOWNLOAD_PERSIST_WAIT_TIMEOUT_MS | How long to wait for one submitted block to be persisted before ending the pull, in milliseconds. Minimum 1.                                    |   90000 |
+| CLOUD_STORAGE_DOWNLOAD_REQUEST_TIMEOUT_MS      | Timeout for the response of one bucket request, in milliseconds. Minimum 1.                                                                     |   10000 |
+
+> **Note:** The defaults of `CLOUD_STORAGE_DOWNLOAD_AHEAD_THRESHOLD_BLOCKS` and
+> `CLOUD_STORAGE_DOWNLOAD_POLL_INTERVAL_MS` are a starting point, to be refined per network. A
+> threshold below 10 is too aggressive: the plugin would act before the Consensus Nodes and the
+> publish protocol have had time to recover on their own. Keep the poll interval below
+> `(CN buffer limit - threshold) x block time`, so the plugin notices the node is behind before the
+> Consensus Node buffers fill.
+
+Each Consensus Node uploads to its own folder, named after its node ID, and the plugin reads the node
+IDs from the current roster. Each block file is uploaded with a single PUT, so a block file found in
+the bucket is complete. Object keys follow the expanded layout under the `block` folder of the node
+folder, `{prefix}/{nodeId}/block/AAAA/BBBB/CCCC/DDDD/EEE.blk.zstd`:
+
+| Prefix                 | Node | Block number | Block file                                                      |
+|:-----------------------|:-----|:-------------|:----------------------------------------------------------------|
+| `testnet-202611011200` | 3    | 108 273 182  | `testnet-202611011200/3/block/0000/0000/0010/8273/182.blk.zstd` |
+| `mainnet`              | 3    | 1            | `mainnet/3/block/0000/0000/0000/0000/001.blk.zstd`              |

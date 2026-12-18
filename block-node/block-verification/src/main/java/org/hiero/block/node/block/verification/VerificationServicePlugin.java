@@ -29,7 +29,6 @@ import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.BlockNodePlugin;
 import org.hiero.block.node.spi.ServiceBuilder;
 import org.hiero.block.node.spi.blockmessaging.ApplicationStateNotificationHandler;
-import org.hiero.block.node.spi.blockmessaging.BackfilledBlockNotification;
 import org.hiero.block.node.spi.blockmessaging.BlockItemHandler;
 import org.hiero.block.node.spi.blockmessaging.BlockItems;
 import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
@@ -37,6 +36,7 @@ import org.hiero.block.node.spi.blockmessaging.BlockSource;
 import org.hiero.block.node.spi.blockmessaging.PersistedNotification;
 import org.hiero.block.node.spi.blockmessaging.StoredBlocksNotification;
 import org.hiero.block.node.spi.blockmessaging.TssDataNotification;
+import org.hiero.block.node.spi.blockmessaging.UnvalidatedBlockNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
 import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureInfo;
 
@@ -44,15 +44,14 @@ import org.hiero.block.node.spi.blockmessaging.VerificationNotification.FailureI
 ///
 /// This plugin handles the verification of blocks received by any source.
 /// The plugin is an unvalidated block handler and listens for
-/// [BackfilledBlockNotification], this is one of the places data is received
+/// [UnvalidatedBlockNotification], this is one of the places data is received
 /// from. It is also a live items handler and listens for [BlockItems], another
 /// place data is received from. The plugin also listens for application state
 /// updates.
 ///
 /// This plugin is effectively the implementation of the verification component
 /// design as specified in the design documentation.
-public final class VerificationServicePlugin
-        implements BlockNodePlugin, BlockItemHandler, BlockNotificationHandler, ApplicationStateNotificationHandler {
+public final class VerificationServicePlugin implements BlockNodePlugin, BlockItemHandler, BlockNotificationHandler {
     /// Logger for the plugin.
     private static final System.Logger LOGGER = System.getLogger(VerificationServicePlugin.class.getName());
     /// The value a block header must declare for the block to be admitted: `SHA2_256`, the
@@ -84,6 +83,12 @@ public final class VerificationServicePlugin
     private VerificationOutbox outbox;
     /// Dumps failing block bytes to disk for diagnostics.
     private BadBlockDumper badBlockDumper;
+    /// Receives application-state notifications for this plugin. A separate object, because a handler's
+    /// `isGating()` decides every registration it is used for: if this plugin implemented
+    /// [ApplicationStateNotificationHandler], whose default is non-gating, its block item and block notification
+    /// registrations would lose back pressure too, and the publisher could overwrite ring slots verification has
+    /// not read yet.
+    private final ApplicationStateNotificationHandler applicationStateHandler = new VerificationAsfHandler(this);
 
     /// Constructor.
     public VerificationServicePlugin() {
@@ -122,7 +127,7 @@ public final class VerificationServicePlugin
                 badBlockDumper,
                 activeSessions,
                 outbox);
-        context.blockMessaging().registerApplicationStateNotificationHandler(this, false, name());
+        context.blockMessaging().registerApplicationStateNotificationHandler(applicationStateHandler, false, name());
     }
 
     /// Uncaught exception handler method handle for verification pool.
@@ -179,13 +184,15 @@ public final class VerificationServicePlugin
         context.blockMessaging().unregisterBlockItemHandler(this);
         context.blockMessaging().unregisterUnvalidatedBlockHandler(this);
         context.blockMessaging().unregisterBlockNotificationHandler(this);
-        context.blockMessaging().unregisterApplicationStateNotificationHandler(this);
+        context.blockMessaging().unregisterApplicationStateNotificationHandler(applicationStateHandler);
         // immediately shutdown the executor
         executor.shutdownNow();
         badBlockDumper.stop();
     }
 
-    @Override
+    /// Take the TSS data from an application-state update.
+    ///
+    /// @param notification the TSS data update
     public void handleTssDataUpdate(final TssDataNotification notification) {
         try {
             verificationDataProvider.safeUpdateTssData(notification.tssData(), false);
@@ -194,7 +201,9 @@ public final class VerificationServicePlugin
         }
     }
 
-    @Override
+    /// Take the stored block range from an application-state update.
+    ///
+    /// @param notification the stored blocks update
     public void handleStoredBlocksUpdate(final StoredBlocksNotification notification) {
         try {
             updateLastVerifiedBlock(notification.storedBlocks());
@@ -253,41 +262,63 @@ public final class VerificationServicePlugin
             }
         } catch (final RuntimeException e) {
             LOGGER.log(INFO, "Failed to handle live block items in verification ", e);
-            final long blockNumber = blockItems != null ? blockItems.blockNumber() : -1L;
+            final long blockNumber = blockItems != null ? blockItems.blockNumber() : UNKNOWN_BLOCK_NUMBER;
             safeSendNotification(blockNumber, source, SessionFailureType.UNKNOWN_ERROR);
         }
     }
 
     /// {@inheritDoc}
     /// ---
-    /// This is where we receive blocks from backfill.
+    /// This is where we receive blocks from backfill and from cloud storage.
     /// We will always receive a complete block, one per notification.
     /// We can safely wrap the block as [BlockItems] which is both the start
     /// and the end of the block. We then propagate the block to the session
-    /// handler.
+    /// handler. Only the sources allowed on the unvalidated block ring buffer
+    /// are verified, a notification from any other source is dropped without
+    /// any notification.
     ///
-    /// @param notification the [BackfilledBlockNotification] received as an
+    /// @param notification the [UnvalidatedBlockNotification] received as an
     ///     event.
     @Override
-    public void handleBackfilled(final BackfilledBlockNotification notification) {
-        final BlockSource source = BlockSource.BACKFILL;
-        try {
-            if (notification != null
-                    && notification.blockNumber() >= 0L
-                    && notification.block() != null
-                    && notification.block().blockItems() != null
-                    && !notification.block().blockItems().isEmpty()) {
+    public void handleUnvalidatedBlock(final UnvalidatedBlockNotification notification) {
+        if (notification == null
+                || notification.blockNumber() < 0L
+                || notification.block() == null
+                || notification.block().blockItems() == null
+                || notification.block().blockItems().isEmpty()
+                || notification.source() == null) {
+            LOGGER.log(INFO, "Received invalid unvalidated block notification: {0}", notification);
+        } else if (!isAllowedOnUnvalidatedRing(notification.source())) {
+            LOGGER.log(
+                    WARNING,
+                    "Rejected unvalidated block {0} with unsupported source {1}",
+                    notification.blockNumber(),
+                    notification.source());
+        } else {
+            final BlockSource source = notification.source();
+            try {
                 final BlockItems blockItems =
                         new BlockItems(notification.block().blockItems(), notification.blockNumber(), true, true);
                 validateAndProcess(blockItems, source);
-            } else {
-                LOGGER.log(INFO, "Received invalid backfill notification: {0}", notification);
+            } catch (final RuntimeException e) {
+                LOGGER.log(INFO, "Failed to handle unvalidated block notification in verification ", e);
+                safeSendNotification(notification.blockNumber(), source, SessionFailureType.UNKNOWN_ERROR);
             }
-        } catch (final RuntimeException e) {
-            LOGGER.log(INFO, "Failed to handle backfill notification in verification ", e);
-            final long blockNumber = notification != null ? notification.blockNumber() : -1L;
-            safeSendNotification(blockNumber, source, SessionFailureType.UNKNOWN_ERROR);
         }
+    }
+
+    /// Whether blocks from the given source are accepted on the unvalidated
+    /// block ring buffer. This is separate from the sources the session handler
+    /// supports: here we only decide what this ring buffer lets through. A new
+    /// source must be added here explicitly before its blocks are verified.
+    ///
+    /// @param source the source of an unvalidated block
+    /// @return true if blocks from the source are accepted on this ring buffer
+    private static boolean isAllowedOnUnvalidatedRing(final BlockSource source) {
+        return switch (source) {
+            case BACKFILL, CLOUD_STORAGE -> true;
+            case null, default -> false;
+        };
     }
 
     /// {@inheritDoc}
@@ -324,7 +355,7 @@ public final class VerificationServicePlugin
     private void safeSendNotification(
             final long blockNumber, final BlockSource blockSource, final SessionFailureType sessionFailureType) {
         final VerificationNotification notification = new VerificationNotification(
-                false, FailureInfo.standard(sessionFailureType.asFailureType()), blockNumber, null, null, blockSource);
+                FailureInfo.standard(sessionFailureType.asFailureType()), blockNumber, blockSource);
         outbox.send(notification);
     }
 
@@ -398,6 +429,24 @@ public final class VerificationServicePlugin
             return InetAddress.getLocalHost().getHostName();
         } catch (final UnknownHostException e) {
             return "unknown";
+        }
+    }
+
+    private class VerificationAsfHandler implements ApplicationStateNotificationHandler {
+        private final VerificationServicePlugin owner;
+
+        private VerificationAsfHandler(VerificationServicePlugin owner) {
+            this.owner = owner;
+        }
+
+        @Override
+        public void handleTssDataUpdate(final TssDataNotification notification) {
+            owner.handleTssDataUpdate(notification);
+        }
+
+        @Override
+        public void handleStoredBlocksUpdate(final StoredBlocksNotification notification) {
+            owner.handleStoredBlocksUpdate(notification);
         }
     }
 }

@@ -2,7 +2,6 @@
 package org.hiero.block.node.cloud.storage.archive;
 
 import static java.lang.System.Logger.Level.DEBUG;
-import static java.lang.System.Logger.Level.INFO;
 import static java.lang.System.Logger.Level.TRACE;
 import static java.lang.System.Logger.Level.WARNING;
 import static java.util.Objects.requireNonNull;
@@ -27,8 +26,8 @@ import java.util.concurrent.LinkedBlockingQueue;
 import org.hiero.block.node.spi.BlockNodeContext;
 import org.hiero.block.node.spi.BlockNodePlugin;
 import org.hiero.block.node.spi.ServiceBuilder;
-import org.hiero.block.node.spi.blockmessaging.BlockNotificationHandler;
-import org.hiero.block.node.spi.blockmessaging.VerificationNotification;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
+import org.hiero.block.node.spi.blockmessaging.VerifiedBlockHandler;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
 import org.hiero.metrics.LongCounter;
 import org.hiero.metrics.core.MetricKey;
@@ -36,7 +35,7 @@ import org.hiero.metrics.core.MetricRegistry;
 
 /// A block node plugin that stores verified blocks in cloud storage aggregated into `tar` archives.
 ///
-/// On each [org.hiero.block.node.spi.blockmessaging.VerificationNotification], the block is
+/// On each [VerifiedBlockEvent], the block is
 /// serialised into a tar entry and fed through a [BlockingQueue] to the active [BlockUploadTask],
 /// which accumulates bytes in memory and flushes fixed-size parts to S3-compatible storage via a
 /// multipart upload.  No local staging occurs.  A
@@ -57,7 +56,7 @@ import org.hiero.metrics.core.MetricRegistry;
 /// [StartupRecoveryTask] scans both regular `.tar` keys and the `tmp/`
 /// directory, rebuilding the temporary-archive tracker from `.meta` companion files, and returns
 /// the full [RecoveryResult] including any durable temporary archives.
-public class CloudStorageArchivePlugin implements BlockNodePlugin, BlockNotificationHandler {
+public class CloudStorageArchivePlugin implements BlockNodePlugin, VerifiedBlockHandler {
 
     /// The logger for this class.
     private static final System.Logger LOGGER = System.getLogger(CloudStorageArchivePlugin.class.getName());
@@ -95,7 +94,7 @@ public class CloudStorageArchivePlugin implements BlockNodePlugin, BlockNotifica
     private MetricsHolder metricsHolder;
 
     /// The [Future] for the currently active [BlockUploadTask], or `null` when no upload is
-    /// in progress.  Checked on every [handleVerification] call via [Future#isDone()] to detect
+    /// in progress.  Checked on every [handleVerifiedBlock] call via [Future#isDone()] to detect
     /// completion and surface any exception before starting the next task.  Canceled (with
     /// interruption) by [stop()] to abort a mid-batch upload.
     Future<UploadResult> currentUploadFuture = null;
@@ -143,7 +142,7 @@ public class CloudStorageArchivePlugin implements BlockNodePlugin, BlockNotifica
 
     /// Completed temporary archive entries keyed by [TempArchiveEntry#firstBlock()].
     /// Rebuilt from S3 meta files during startup recovery and updated as temp uploads complete.
-    /// Accessed only from the notification handler thread.
+    /// Accessed only from the verified block handler thread.
     final NavigableMap<Long, TempArchiveEntry> tempArchiveTracker = new ConcurrentSkipListMap<>();
 
     /// Live queues for streaming temp archive segments, one per aligned group.
@@ -152,17 +151,17 @@ public class CloudStorageArchivePlugin implements BlockNodePlugin, BlockNotifica
     /// buffer fills.  When the segment is closed (gap or last block of group), the
     /// `TempArchiveUploadTask.SEGMENT_END` sentinel is placed in the queue so the task
     /// can finalise the upload.  Keyed by aligned groupStart.
-    /// Accessed only from the notification handler thread.
+    /// Accessed only from the verified block handler thread.
     final Map<Long, BlockingQueue<BlockWithSource>> tempGroupActiveQueues = new ConcurrentHashMap<>();
 
     /// Tracks the next expected block number per group for contiguous-run gap detection.
     /// Keyed by aligned groupStart.
-    /// Accessed only from the notification handler thread.
+    /// Accessed only from the verified block handler thread.
     final Map<Long, Long> tempGroupNextExpected = new ConcurrentHashMap<>();
 
     /// The first block of the currently active (streaming) temp segment per group.
     /// Set by [startNewTempSegment]; cleared by [closeActiveTempSegment].
-    /// Accessed only from the notification handler thread.
+    /// Accessed only from the verified block handler thread.
     final Map<Long, Long> tempGroupActiveSegmentFirstBlock = new ConcurrentHashMap<>();
 
     /// Last block number successfully queued to each in-flight temp segment, keyed by the
@@ -170,31 +169,31 @@ public class CloudStorageArchivePlugin implements BlockNodePlugin, BlockNotifica
     /// Removed when the segment's future completes and moves to [tempArchiveTracker].
     /// Used by [isBlockCoveredByAnyTempSegment] to distinguish true duplicates from late-arriving
     /// blocks that fell into an abandoned gap between two temp segments.
-    /// Accessed only from the notification handler thread.
+    /// Accessed only from the verified block handler thread.
     final NavigableMap<Long, Long> tempSegmentLastBlock = new ConcurrentSkipListMap<>();
 
     /// In-flight temp archive upload futures keyed by the firstBlock of the uploaded segment.
-    /// Accessed only from the notification handler thread.
+    /// Accessed only from the verified block handler thread.
     final ConcurrentSkipListMap<Long, Future<TempArchiveEntry>> tempUploadFutures = new ConcurrentSkipListMap<>();
 
     /// Blocks that could not be routed to a temp archive because
     /// [CloudStorageArchiveConfig#maxConcurrentTempArchives()] was already reached.
     /// Drained in block-number order whenever a slot frees up.
-    /// Accessed only from the notification handler thread.
+    /// Accessed only from the verified block handler thread.
     final ConcurrentSkipListMap<Long, BlockWithSource> tempOverflowStash = new ConcurrentSkipListMap<>();
 
     /// Resumed temp archives deferred at startup because [CloudStorageArchiveConfig#maxConcurrentTempArchives()]
     /// was already reached. Drained in order whenever a temp upload slot frees up.
-    /// Accessed only from the notification handler thread.
+    /// Accessed only from the verified block handler thread.
     final Deque<TempArchiveResumeState> pendingResumedArchives = new ArrayDeque<>();
 
     /// Groups whose temp archives fully cover `[groupStart, groupStart+groupSize)`, queued for
     /// consolidation.  Keyed by groupStart.
-    /// Accessed only from the notification handler thread.
+    /// Accessed only from the verified block handler thread.
     final ConcurrentSkipListMap<Long, List<TempArchiveEntry>> pendingConsolidations = new ConcurrentSkipListMap<>();
 
     /// In-flight consolidation task futures keyed by groupStart.
-    /// Accessed only from the notification handler thread.
+    /// Accessed only from the verified block handler thread.
     final ConcurrentHashMap<Long, Future<UploadResult>> consolidationFutures = new ConcurrentHashMap<>();
 
     /// {@inheritDoc}
@@ -222,33 +221,29 @@ public class CloudStorageArchivePlugin implements BlockNodePlugin, BlockNotifica
         virtualThreadExecutor = context.threadPoolManager().getVirtualThreadExecutor();
         if (configValid) {
             recoveryFuture = virtualThreadExecutor.submit(new StartupRecoveryTask(config));
-            // register to listen to block notifications if config is valid
-            context.blockMessaging().registerBlockNotificationHandler(this, false, "Cloud Storage Archive");
+            // register to receive verified blocks if config is valid
+            context.blockMessaging().registerVerifiedBlockHandler(this, false, "Cloud Storage Archive");
         }
         LOGGER.log(TRACE, "Cloud storage archive plugin started");
     }
 
     /// {@inheritDoc}
     @Override
-    public void handleVerification(VerificationNotification notification) {
-        if (notification != null && notification.success() && notification.block() != null) {
-            // If the task was cancelled (i.e. stop() was called), do not start a new task or process
-            // the current block since the plugin is shutting down.
-            if (!checkCompletedUpload()) {
-                checkAndDrainTempUploadResults();
-                drainPendingResumedArchives();
-                drainOverflowStash();
-                checkAndDrainConsolidations();
-                // While recovery is running, stash every block.  routeVerifiedBlock() sends
-                // it directly to blocksStash without any extra logic.
-                completeRecoveryIfReady();
-                final long blockNumber = notification.blockNumber();
-                // Route the verified block into the regular or temp pipeline, or stash it
-                // while recovery is in progress.
-                routeVerifiedBlock(blockNumber, notification);
-            }
-        } else {
-            logInvalidOrFailedNotification(notification);
+    public void handleVerifiedBlock(final VerifiedBlockEvent event) {
+        // If the task was cancelled (i.e. stop() was called), do not start a new task or process
+        // the current block since the plugin is shutting down.
+        if (!checkCompletedUpload()) {
+            checkAndDrainTempUploadResults();
+            drainPendingResumedArchives();
+            drainOverflowStash();
+            checkAndDrainConsolidations();
+            // While recovery is running, stash every block.  routeVerifiedBlock() sends
+            // it directly to blocksStash without any extra logic.
+            completeRecoveryIfReady();
+            final long blockNumber = event.blockNumber();
+            // Route the verified block into the regular or temp pipeline, or stash it
+            // while recovery is in progress.
+            routeVerifiedBlock(blockNumber, event);
         }
     }
 
@@ -470,7 +465,7 @@ public class CloudStorageArchivePlugin implements BlockNodePlugin, BlockNotifica
     /// resumes any hanging temp archive uploads found resumable.
     ///
     /// When the result is a fresh start, no upload task is created and the next call to
-    /// [handleVerification] will fall through to [tryStartNewUploadTask] as normal.
+    /// [handleVerifiedBlock] will fall through to [tryStartNewUploadTask] as normal.
     private void completeRecoveryIfReady() {
         if (recoveryFuture != null && recoveryFuture.isDone()) {
             final FutureOutcome<RecoveryResult> outcome = awaitOutcome(recoveryFuture);
@@ -622,18 +617,6 @@ public class CloudStorageArchivePlugin implements BlockNodePlugin, BlockNotifica
         }
     }
 
-    /// Logs an INFO message explaining why the given `notification` was ignored.  Called only
-    /// when the notification is `null`, carries a failed verification, or has a `null` block.
-    private void logInvalidOrFailedNotification(VerificationNotification notification) {
-        if (notification == null) {
-            LOGGER.log(INFO, "Received null verification notification, ignoring");
-        } else if (!notification.success()) {
-            LOGGER.log(INFO, "Received failed verification notification, ignoring");
-        } else {
-            LOGGER.log(INFO, "Received verification notification with null block, ignoring");
-        }
-    }
-
     /// Starts a new regular [BlockUploadTask] for the group containing `blockNumber`, unless the
     /// group already has pre-existing temporary archive data (which means [ConsolidationTask]
     /// handles it exclusively).
@@ -752,8 +735,8 @@ public class CloudStorageArchivePlugin implements BlockNodePlugin, BlockNotifica
     /// non-aligned first arrival is ambiguous -- out-of-order genesis vs. a live deployment whose
     /// earlier blocks are gone -- so it's treated as a gap like any other, letting the existing
     /// buffer/temp-archive logic resolve it instead of guessing from the block number alone.
-    private void routeVerifiedBlock(long blockNumber, VerificationNotification notification) {
-        final BlockWithSource blockWithSource = new BlockWithSource(notification.block(), notification.source());
+    private void routeVerifiedBlock(long blockNumber, VerifiedBlockEvent event) {
+        final BlockWithSource blockWithSource = new BlockWithSource(event.block(), event.source());
         if (recoveryFuture != null) {
             // Stash until recovery completes so we don't race with the recovery result.
             blocksStash.put(blockNumber, blockWithSource);
@@ -1074,7 +1057,7 @@ public class CloudStorageArchivePlugin implements BlockNodePlugin, BlockNotifica
     @Override
     public void stop() {
         if (configValid) {
-            context.blockMessaging().unregisterBlockNotificationHandler(this);
+            context.blockMessaging().unregisterVerifiedBlockHandler(this);
         }
         // Cancelling with true interrupts the virtual thread, causing blockQueue.take() to throw
         // InterruptedException inside BlockUploadTask.call()

@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
-import com.hedera.pbj.runtime.io.buffer.Bytes;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -114,15 +113,36 @@ class BackfillPluginHelperTest {
         }
 
         @Test
-        @DisplayName("handleVerification ignores non-BACKFILL notifications without error")
-        void handleVerificationIgnoresNonBackfillSource() {
+        @DisplayName("handleFailedVerification ignores non-BACKFILL notifications without error")
+        void handleFailedVerificationIgnoresNonBackfillSource() {
             final BackfillPlugin plugin = new BackfillPlugin();
-            // Create a verification notification with PUBLISHER source
-            VerificationNotification notification =
-                    new VerificationNotification(true, null, 100L, Bytes.wrap("hash"), null, BlockSource.PUBLISHER);
+            // Create a verification failure with PUBLISHER source
+            VerificationNotification notification = new VerificationNotification(
+                    VerificationNotification.FailureInfo.standard(VerificationNotification.FailureType.BAD_BLOCK_PROOF),
+                    100L,
+                    BlockSource.PUBLISHER);
 
             // Should not throw - does nothing for non-BACKFILL source
-            assertDoesNotThrow(() -> plugin.handleVerification(notification));
+            assertDoesNotThrow(() -> plugin.handleFailedVerification(notification));
+        }
+
+        @Test
+        @DisplayName("Persisted and verification notifications from cloud storage are ignored")
+        void cloudStorageNotificationsIgnored() {
+            // Not initialized, so the metrics holder is null: touching any backfill counter
+            // or re-queuing a gap would throw.
+            final BackfillPlugin plugin = new BackfillPlugin();
+            final PersistedNotification persistedOk =
+                    new PersistedNotification(100L, true, 10, BlockSource.CLOUD_STORAGE);
+            final PersistedNotification persistedFailed =
+                    new PersistedNotification(101L, false, 10, BlockSource.CLOUD_STORAGE);
+            final VerificationNotification verificationFailed = new VerificationNotification(
+                    VerificationNotification.FailureInfo.standard(VerificationNotification.FailureType.BAD_BLOCK_PROOF),
+                    102L,
+                    BlockSource.CLOUD_STORAGE);
+            assertDoesNotThrow(() -> plugin.handlePersisted(persistedOk));
+            assertDoesNotThrow(() -> plugin.handlePersisted(persistedFailed));
+            assertDoesNotThrow(() -> plugin.handleFailedVerification(verificationFailed));
         }
 
         @Test

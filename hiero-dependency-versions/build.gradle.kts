@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 dependencies {
     api(platform("io.netty:netty-bom:4.2.20.Final"))
-    api(platform("com.google.cloud:libraries-bom:26.86.0"))
+    api(platform("com.google.cloud:libraries-bom:26.94.0"))
 }
 
 dependencies.constraints {
     val daggerVersion = "2.60.1"
     val grpcIoVersion = "1.85.1"
-    val hederaCryptographyVersion = "3.28.0"
+    val hederaCryptographyVersion = "3.29.1"
     val helidonVersion = "4.5.6"
     val pbjVersion = pluginVersions.version("com.hedera.pbj.pbj-compiler")
     val protobufVersion = "4.35.1"
@@ -19,14 +19,14 @@ dependencies.constraints {
     val s3MockVersion = "4.11.0"
     val jUnitVersion = "6.1.3"
 
-    api("com.github.luben:zstd-jni:1.5.7-24") { because("com.github.luben.zstd_jni") }
+    api("com.github.luben:zstd-jni:1.5.7-25") { because("com.github.luben.zstd_jni") }
     api("com.github.spotbugs:spotbugs-annotations:4.10.4") {
         because("com.github.spotbugs.annotations")
     }
     api("com.google.auto.service:auto-service-annotations:1.1.1") {
         because("com.google.auto.service")
     }
-    api("com.google.guava:guava:33.7.2-jre") { because("com.google.common") }
+    api("com.google.guava:guava:33.8.0-jre") { because("com.google.common") }
     api("com.google.protobuf:protobuf-java-util:$protobufVersion") {
         because("com.google.protobuf.util")
     }
@@ -78,7 +78,7 @@ dependencies.constraints {
         because("org.hiero.consensus.concurrent")
     }
     // Non-modular jars pulled in transitively by swirlds-state-impl / virtualmap.
-    api("net.java.dev.jna:jna:5.19.0") { because("com.sun.jna") }
+    api("net.java.dev.jna:jna:5.19.1") { because("com.sun.jna") }
     api("io.prometheus:simpleclient:0.16.0") { because("simpleclient") }
     api("io.prometheus:simpleclient_common:0.16.0") { because("simpleclient.common") }
     api("io.prometheus:simpleclient_httpserver:0.16.0") { because("simpleclient.httpserver") }
