@@ -12,6 +12,7 @@
 8. [Metrics](#metrics)
 9. [Exceptions](#exceptions)
 10. [Acceptance Tests](#acceptance-tests)
+11. [Acceptance Evidence](#acceptance-evidence)
 
 ## Purpose
 
@@ -162,7 +163,23 @@ then released reactively: when the plugin next writes to the dead pipeline and t
 idle session limit (`subscriber.idleSessionTimeoutSeconds`) closes the session, or, if neither happens, when the
 connection's own `idleConnectionTimeoutMinutes` reaper closes the socket. The accounted total never exceeds the
 ceiling, but a phantom permit reduces the capacity available to real clients while it is held. Tracked in
-[#3825](https://github.com/hiero-ledger/hiero-block-node/issues/3825).
+[#3825](https://github.com/hiero-ledger/hiero-block-node/issues/3825); the upstream issue is
+[pbj#977](https://github.com/hashgraph/pbj/issues/977), with a fix proposed in
+[pbj#1064](https://github.com/hashgraph/pbj/pull/1064).
+
+How long a phantom permit is held depends on what the cancelled session was waiting for:
+
+| The cancelled subscription was               | Its permit is released                                                                                  |
+|:---------------------------------------------|:--------------------------------------------------------------------------------------------------------|
+| live, at the newest block                    | at the next block, when the write fails: one block interval                                             |
+| waiting for a future start block             | when that block arrives or the idle session limit ends it, whichever is first (at most the limit + 10%) |
+| catching up while every read permit is taken | when it next gets a read permit and writes                                                              |
+| on a node that receives no new blocks        | by the idle session limit, within the limit + 10%                                                       |
+
+The bound end to end is tested (`cancelledIdleSubscriptionReleasedWithinIdleLimit`). The risk is lost capacity, not a
+new attack: a client that wants to hold slots can already keep subscriptions open, and a phantom permit holds no read,
+CPU or send buffer, only its slot. The levers are the idle session limit, `subscriber.maximumFutureRequest` (how far
+ahead a subscription may wait) and connection limits at the edge.
 
 **Reaping leaked unary permits.** A unary call whose completion signal never arrives (for example, its connection
 dropped mid-request) would hold its permit forever. Unary methods therefore have a permit hold limit
@@ -187,9 +204,18 @@ The subscriber logs a WARNING at startup if throttling is on and the idle sessio
 what bounds the last row.
 
 **One ceiling per method, whatever the request asks for.** `getBlock` and `subscribeBlockStream` each have one ceiling
-for every call, live or historical. A historical read costs more than a live one, but that cost is the storage read,
-which Component B already bounds for every caller. A subscription is admitted once, by its open, so one that starts
-500,000 blocks back takes one permit like one that starts at the tip.
+for every call, live or historical. A subscription is admitted once, by its open, so one that starts 500,000 blocks back
+takes one permit like one that starts at the tip.
+
+**Accepted trade-off: a ceiling counts calls, not their cost.** Measured, a read is CPU-bound, not storage-bound: the
+node decompresses the block, re-encodes it and, for most clients, gzip-compresses it, and the call keeps about one core
+busy until it is sent. Component B bounds only the storage read. So the `getBlock` ceiling is sized as the number of
+cores the node can spend on reads, and it bounds that work. A live subscription is cheap, about 2% of a half Tier 1
+server's CPU at 10,000 TPS, but a subscription catching up streams stored blocks as fast as its client reads and keeps
+about one core busy, and the subscription ceiling counts both the same. Many subscriptions catching up at once can
+therefore slow ingest, up to one core per session catching up, never more sessions than the ceiling. The levers are a
+lower subscription ceiling on nodes that serve many catch-up clients, and catch-up connection limits at the edge; see
+[Tuning admission control](../../block-node/operations/tuning-admission-control.md#limits-and-their-bounds).
 
 **Node-wide ceilings and HTTP/2 `maxConcurrentStreams`.** `server.http2.maxConcurrentStreams` (default 100) limits the
 concurrent streams on one HTTP/2 connection, not on the node, so it is independent of the node-wide ceilings: the
@@ -251,6 +277,10 @@ from it (`publishBlockStream`):
 - **No per-client state.** Memory is bounded by the number of in-flight calls, never by the number of clients.
 - **`publishBlockStream` carries zero added cost.** It is exempt, so no decorator, counter or allocation is added to
   the ingest path.
+- **Measured.** An admitted call adds 107 ns and 80 bytes of allocation, a refused call 676 ns
+  (`ThrottledServiceInterfaceBenchmark`, one thread). Each gate looks up its call counters once, at construction, so
+  the call path builds no metric labels. Under contention from many threads, the one shared counter per method admits
+  about 3.6 million calls per second, far above any rate the node serves.
 
 ### Extensibility
 
@@ -356,15 +386,15 @@ half a Tier 1 mainnet server (12 cores, 10 Gbps) at 10,000 TPS, from the benchma
 [Tuning admission control](../../block-node/operations/tuning-admission-control.md#benchmarks), which also shows how to
 size them for other hardware.
 
-| Method                 |    Ceiling | Hold limit | Sized for                                                                                                                                                                                                                                                                                                                                       |
-|:-----------------------|-----------:|-----------:|:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `serverStatus`         |      1,000 |       60 s | Consensus node status polling. The call reads in-memory state, so the ceiling is a safety net rather than a capacity estimate.                                                                                                                                                                                                                  |
-| `serverStatusDetail`   |      1,000 |       60 s | Mirror Node and operator detail checks, on the same reasoning as `serverStatus`.                                                                                                                                                                                                                                                                |
-| `getAddressBook`       |        100 |       60 s | Roster bootstrap. A client fetches the roster at startup or when it changes, and the data changes rarely.                                                                                                                                                                                                                                       |
-| `getTssData`           |        500 |       60 s | Roster bootstrap, as `getAddressBook`.                                                                                                                                                                                                                                                                                                          |
-| `getBlock`             |          8 |       60 s | Single-block lookups, live or historical. Measured: with 10K TPS blocks (8.9 MB), throughput stops growing at 8 concurrent calls (about 40 calls/s on half a Tier 1 server's CPU); more calls only wait longer. Below the 10 bulkhead permits, so `getBlock` alone cannot take the whole read pool.                                             |
-| `subscribeBlockStream` |        200 |      never | Long-lived streams, one per Mirror Node importer or other consumer, plus short block node to block node backfill sessions. Not yet reduced: at 10K TPS a live subscriber costs about 0.2 cores, so half a Tier 1 server serves about 35 by CPU. The default stays until it is compared with production subscriber counts; see the tuning guide. |
-| Block read bulkhead    | 10 permits |        n/a | Shared by `getBlock` and subscriber catch-up: the `getBlock` ceiling plus 2 permits that catch-up always has.                                                                                                                                                                                                                                   |
+| Method                 |    Ceiling | Hold limit | Sized for                                                                                                                                                                                                                                                                                                                                                           |
+|:-----------------------|-----------:|-----------:|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `serverStatus`         |      1,000 |       60 s | Consensus node status polling. The call reads in-memory state, so the ceiling is a safety net rather than a capacity estimate.                                                                                                                                                                                                                                      |
+| `serverStatusDetail`   |      1,000 |       60 s | Mirror Node and operator detail checks, on the same reasoning as `serverStatus`.                                                                                                                                                                                                                                                                                    |
+| `getAddressBook`       |        100 |       60 s | Roster bootstrap. A client fetches the roster at startup or when it changes, and the data changes rarely.                                                                                                                                                                                                                                                           |
+| `getTssData`           |        500 |       60 s | Roster bootstrap, as `getAddressBook`.                                                                                                                                                                                                                                                                                                                              |
+| `getBlock`             |          8 |       60 s | Single-block lookups, live or historical. Measured: with 10K TPS blocks (8.9 MB), throughput stops growing at 8 concurrent calls (about 40 calls/s on half a Tier 1 server's CPU); more calls only wait longer. Below the 10 bulkhead permits, so `getBlock` alone cannot take the whole read pool.                                                                 |
+| `subscribeBlockStream` |        200 |      never | Long-lived streams, one per Mirror Node importer or other consumer, plus short block node to block node backfill sessions. Not yet reduced: at 10K TPS a live subscriber costs about 2% of a half Tier 1 server's CPU, so it serves about 35 within 70% of its CPU. The default stays until it is compared with production subscriber counts; see the tuning guide. |
+| Block read bulkhead    | 10 permits |        n/a | Shared by `getBlock` and subscriber catch-up: the `getBlock` ceiling plus 2 permits that catch-up always has.                                                                                                                                                                                                                                                       |
 
 The unary methods share one hold limit, `throttle.global.unaryMaxPermitHoldSeconds`. `subscriber.throttleEnabled`
 turns the subscriber's ceiling off (see [Configuration ownership](#configuration-ownership)). `publishBlockStream`
@@ -427,3 +457,25 @@ session tries again and the client sees no status.
     no meaningful regression on throttled APIs and zero measurable overhead on `publishBlockStream`.
 11. A removed per-client setting that is still set, as a property or an environment variable, is reported in one
     WARNING at startup.
+
+## Acceptance Evidence
+
+Unit tests run in each module's `test` task; end-to-end tests (`*ApiTests`, `BlockNodeThrottleTests`) run a fully wired
+node in `tools-and-tests/suites`. The benchmarks are in
+[Tuning admission control](../../block-node/operations/tuning-admission-control.md#benchmarks), measured locally with
+`tools-and-tests/scripts/throttle-bench`; repeating them on a deployed network after merge is tracked in
+[#3534](https://github.com/hiero-ledger/hiero-block-node/issues/3534).
+
+| Test | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |                 Result                 |
+|:----:|:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|:--------------------------------------:|
+|  1   | `GlobalConcurrencyGateTest.admitsUpToCeilingThenRejects`, `ThrottledServiceInterfaceTest.callOverCeilingIsRejectedWithResourceExhausted`; end to end, `SubscriberThrottleApiTests.nodeWideCeilingRefusesSecondSubscription` and `BlockAccessThrottleApiTests.secondCallRefusedWhileOneIsHeld`                                                                                                                                                                                                                                                                                                                        |                   ✅                    |
+|  2   | `ThrottledServiceInterfaceTest.eachMethodHasItsOwnCeiling`, `ServerStatusServicePluginTest.ceilingsAreIndependentPerMethod`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |                   ✅                    |
+|  3   | `ThrottledServiceInterfaceTest.concurrentAdmissionsNeverExceedCeiling`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |                   ✅                    |
+|  4   | `SubscriberServicePluginThrottleTest.historicalSharesTheCeilingWithLive`; end to end, `SubscriberThrottleApiTests.historicalSharesTheCeilingWithLive`                                                                                                                                                                                                                                                                                                                                                                                                                                                                |                   ✅                    |
+|  5   | Unary: `ThrottledServiceInterfaceTest` (completion, error released once, throwing `open()`), `BlockAccessServicePluginThrottleTest.bulkheadRejectionReleasesAdmissionPermit`; end to end, `BlockAccessThrottleApiTests.heldCallReleasesPermitOnCompletion` and `BlockNodeThrottleTests`. Streaming: `SubscriberServicePluginThrottleTest` (completion, deadline, client reset, failed send released once, idle close, stop); end to end, `SubscriberThrottleApiTests` (completion, deadline, cancel, and a cancelled idle subscription released within the bound in [Component A](#component-a-node-wide-admission)) |                   ✅                    |
+|  6   | `GlobalConcurrencyGateTest.reapsOnlyPermitsPastHoldLimit`, `zeroHoldNeverReaps`, `completionAfterReapIsNoOp`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |                   ✅                    |
+|  7   | `SubscriberServicePluginThrottleTest.churnReleasesEverything` (1,000 cycles); end to end, `SubscriberThrottleApiTests.churnReleasesEverything` (200)                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |                   ✅                    |
+|  8   | `BlockReadBulkheadTest`, `BlockAccessServicePluginTest.getBlockRejectedWhenBulkheadExhausted`, `SubscriberServicePluginTest.testHistoricalReadRetriesWhenBulkheadExhausted`; benchmark: under the read storm a 2-permit bulkhead was never more than full and refused reads on both paths                                                                                                                                                                                                                                                                                                                            |                   ✅                    |
+|  9   | `ServiceBuilderImplTest.registerGrpcService_throttleExempt_registersRawServiceWithoutWrapping` (publishing is never wrapped); benchmark: blocks kept arriving at the published rate with no stall and near-quiet ingest time under a `getBlock` storm at the defaults, and under the full read storm with ceilings sized for the machine. A storm of many subscriptions catching up at the default subscription ceiling slows ingest without stalling it: the trade-off in [Component A](#component-a-node-wide-admission)                                                                                           | ✅ with ceilings sized for the hardware |
+|  10  | `ThrottledServiceInterfaceBenchmark`: 107 ns and 80 bytes per admitted call; publishing is exempt, so it carries no added code. Benchmark: admitted `getBlock` and `serverStatus` calls are faster under the storm with admission control on than off                                                                                                                                                                                                                                                                                                                                                                |                   ✅                    |
+|  11  | `RemovedThrottleKeysTest.logsOneWarningWhenRemovedSettingIsSet`; benchmark: a node started with `THROTTLE_SERVERSTATUS_RATE_PER_SECOND=50` logs exactly one WARNING                                                                                                                                                                                                                                                                                                                                                                                                                                                  |                   ✅                    |
