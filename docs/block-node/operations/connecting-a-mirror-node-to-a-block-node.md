@@ -8,7 +8,7 @@ For the rationale, subscription model, status codes, and the gap / reconnection 
 
 A Mirror Node opens a long-lived gRPC server-streaming call to each Block Node's `BlockStreamSubscribeService.subscribeBlockStream` RPC. The Block Node streams `SubscribeStreamResponse` messages containing block items, terminates each block with an `end_of_block` marker, and closes the stream with a single terminal `status` message.
 
-The Mirror Node ships with built-in multi-Block-Node support: configure one or more Block Nodes under `hiero.mirror.importer.block.nodes[]` and the Mirror Node selects between them by priority and measured latency, failing over automatically if a node becomes inactive.
+The Mirror Node ships with built-in multi-Block-Node support: it discovers Tier 1 Block Nodes registered on-chain and also uses any Block Nodes you list under `hiero.mirror.importer.block.nodes[]`, then selects between them by priority and measured latency, failing over automatically if a node becomes inactive.
 
 This guide shows how to:
 
@@ -54,16 +54,21 @@ The table below summarises the Mirror-Node-side technical requirements. For Bloc
 
 Configure the Mirror Node via `application.yml` (or equivalent Spring property source). All keys live under the `hiero.mirror.importer.block.*` namespace. See the [Mirror Node Configuration Reference](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/docs/configuration.md) for the full table.
 
-#### Required
+#### Block stream source
 
-|                 Property                 | Default |                                                             Set to                                                              |
-|------------------------------------------|---------|---------------------------------------------------------------------------------------------------------------------------------|
-| `hiero.mirror.importer.block.enabled`    | `false` | `true` - master switch for the block-stream source.                                                                             |
-| `hiero.mirror.importer.block.sourceType` | `AUTO`  | `BLOCK_NODE` to subscribe exclusively, or `AUTO` to try Block Node first and fall back to record-file ingestion if unavailable. |
+|                     Property                      | Default |                                                                                 Set to                                                                                  |
+|---------------------------------------------------|---------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `hiero.mirror.importer.block.enabled`             | `false` | Leave `false` until the network has cut over to block streams; the Mirror Node switches to the block stream at the cutover on its own. Set to `true` after the cutover. |
+| `hiero.mirror.importer.downloader.record.enabled` | `true`  | `false` when you set `block.enabled` to `true`. The Mirror Node does not start with both enabled.                                                                       |
+| `hiero.mirror.importer.block.sourceType`          | `AUTO`  | `BLOCK_NODE` to subscribe exclusively, or `AUTO` to try Block Node first and fall back to block-stream files in cloud storage if unavailable.                           |
+
+Until the network reaches the cutover HAPI version (`cutover.hapiVersion`), the Mirror Node reads only record files and does not subscribe to Block Nodes. From then on, it checks Block Nodes for block-stream data and switches when it appears. For the cutover itself, see [Migration cutover](#migration-cutover).
 
 #### Block Node endpoints
 
-Declare one entry under `hiero.mirror.importer.block.nodes[]` per target Block Node, and list that Block Node's gRPC endpoints under `endpoints[]`:
+By default, the Mirror Node discovers Block Nodes registered on-chain ([HIP-1137](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1137.md)) and merges them with any Block Nodes you list (`hiero.mirror.importer.block.autoDiscoveryEnabled`, default `true`). Discovery only picks up Block Nodes that register a publish endpoint ([Tier 1](../glossary.md#tier-1-block-node)), and gives them the default priority `0`. If a Block Node you list has the same endpoints (host, port, APIs, and TLS setting) as a discovered one, the discovered entry is used, so the priority you set for it does not apply. List a Block Node under `nodes[]` if discovery does not pick it up, for example a [Tier 2](../glossary.md#tier-2-block-node) Block Node you run yourself. Set `autoDiscoveryEnabled` to `false` to use only the Block Nodes you list.
+
+To list a Block Node, declare one entry under `hiero.mirror.importer.block.nodes[]` per target Block Node, and list that Block Node's gRPC endpoints under `endpoints[]`:
 
 |                           Property                            |           Default            |                                                                                  Effect                                                                                  |
 |---------------------------------------------------------------|------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -84,8 +89,6 @@ hiero:
   mirror:
     importer:
       block:
-        enabled: true
-        sourceType: BLOCK_NODE
         nodes:
           - priority: 0
             endpoints:
@@ -108,27 +111,13 @@ hiero:
 > **Note:** Set `requiresTls: true` on an endpoint only if a TLS-terminating proxy or load balancer sits
 > in front of the Block Node. The Block Node itself serves plaintext.
 
-#### Selection and readmit behaviour
+#### Selection and failover
 
-The Mirror Node will not block on a single unhealthy Block Node. Tune the readmit logic with:
-
-|                       Property                       |         Default         |                                                                                                                   Effect                                                                                                                   |
-|------------------------------------------------------|-------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `hiero.mirror.importer.block.scheduler.type`         | `PRIORITY_THEN_LATENCY` | Selection strategy: `LATENCY`, `PRIORITY`, or `PRIORITY_THEN_LATENCY`. The default picks by priority and uses measured latency as a tiebreaker.                                                                                            |
-| `hiero.mirror.importer.block.stream.maxAttempts`     | `3`                     | Consecutive failed attempts before a Block Node is marked inactive. Named `maxSubscribeAttempts` before Mirror Node v0.167.0. From v0.167.0, a Block Node that is unreachable or rejects the call is marked inactive on the first failure. |
-| `hiero.mirror.importer.block.stream.readmitDelay`    | `1m`                    | How long an inactive Block Node stays out before being retried.                                                                                                                                                                            |
-| `hiero.mirror.importer.block.stream.responseTimeout` | `400ms`                 | Timeout for the `serverStatusDetail` request to a Block Node's `STATUS` endpoint.                                                                                                                                                          |
+The Mirror Node picks a Block Node by priority, then by measured latency. It stops using a Block Node after repeated failures and retries it after a delay. To tune this, see the `hiero.mirror.importer.block.scheduler.*` and `hiero.mirror.importer.block.stream.*` properties in the [Mirror Node Configuration Reference](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/docs/configuration.md).
 
 #### Migration cutover
 
-During the records-to-block-streams cutover ([HIP-1193](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1193.md)), the Mirror Node can switch automatically from record-file ingestion to block-stream subscription as the network rolls forward:
-
-|                     Property                      |                                                      Default                                                       |                             Effect                              |
-|---------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------|
-| `hiero.mirror.importer.block.cutover.enabled`     | unset; network default is `true` for mainnet/testnet, `false` for others. When set, overrides the network default. | Enables the auto-switch.                                        |
-| `hiero.mirror.importer.block.cutover.hapiVersion` | `0.76.0`                                                                                                           | The HAPI version following which the final cutover will happen. |
-
-Cutover detection and handling are automatic in Mirror Node v0.155 and later; operators are not expected to set these properties under normal conditions.
+During the records-to-block-streams cutover ([HIP-1193](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1193.md)), the Mirror Node switches automatically from record-file ingestion to the block stream; operators are not expected to set the cutover properties under normal conditions. For the cutover dates, the minimum Mirror Node version, the cutover properties and their defaults, and the setting to persist after the cutover completes, see the Mirror Node [cutover guide](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/docs/cutover.md).
 
 ## Step-by-Step Guide
 
@@ -202,7 +191,7 @@ grpcurl -plaintext -emit-defaults \
 ### Step 2: Configure the Mirror Node and restart
 
 1. Edit the Mirror Node importer's `application.yml` (or equivalent override).
-2. Set the [required properties](#required) and add a `nodes[]` entry per Block Node, as shown in the example above.
+2. Add a `nodes[]` entry for each Block Node you want to list, as shown in the example above. If the network has already cut over to block streams, also set `block.enabled` to `true` and `downloader.record.enabled` to `false` (see [Block stream source](#block-stream-source)).
 3. Restart the importer.
 
 The Mirror Node selects an active Block Node by `scheduler.type` (default `PRIORITY_THEN_LATENCY`) and opens a `subscribeBlockStream` gRPC call against it. On failure, it tries the next eligible Block Node, marking failed nodes inactive after `maxAttempts` (`maxSubscribeAttempts` before Mirror Node v0.167.0) consecutive failures and readmitting them after `readmitDelay`.
@@ -230,7 +219,7 @@ grpcurl -plaintext \
 
 ### Step 4: Handle disconnects and gaps
 
-The Block Node closes the stream when the finite range is fully served, when the connection reaches the Block Node's connection lifetime limit, when an internal error occurs, or when the client disconnects. The Mirror Node handles reconnection automatically: it will retry against the highest-priority reachable Block Node, governed by `maxAttempts` (`maxSubscribeAttempts` before Mirror Node v0.167.0) and `readmitDelay`.
+The Block Node closes the stream when the finite range is fully served, when the session has sent nothing for the Block Node's idle session limit (about 30 minutes by default, ending with `SUCCESS`; see [Subscriber Plugin Configuration](../configuration.md#subscriber-plugin-configuration)), when an internal error occurs, or when the client disconnects. The Mirror Node handles reconnection automatically: it will retry against the highest-priority reachable Block Node, governed by `maxAttempts` (`maxSubscribeAttempts` before Mirror Node v0.167.0) and `readmitDelay`.
 
 Two operator-visible patterns are worth knowing:
 
@@ -264,6 +253,8 @@ When a session ends with `SUCCESS`, it logs at `TRACE` level:
 ```
 Subscriber session <clientId> completed successfully.
 ```
+
+A session closed by the idle session limit also ends with `SUCCESS`, but it logs `Closing idle session for client <clientId>` at `DEBUG` level instead and is counted in the `subscriber_idle_sessions_closed` [metric](../metrics.md).
 
 Enable `TRACE` for the `org.hiero.block.node.stream.subscriber` logger if you want positive confirmation per session.
 
@@ -308,13 +299,14 @@ grpcurl -plaintext -d '{}' \
 | Immediate close with `INVALID_START_BLOCK_NUMBER (4)`                                        | `start_block_number` exceeds `last_available_block + subscriber.maximumFutureRequest`.                             | Wait for the Block Node to advance, or reduce `start_block_number`.                                                                                                                                                                                                                                                      |
 | Immediate close with `INVALID_END_BLOCK_NUMBER (5)`                                          | `end_block_number < start_block_number`.                                                                           | Set `end_block_number >= start_block_number`, or use `18446744073709551615` for an indefinite stream.                                                                                                                                                                                                                    |
 | Repeated terminal `ERROR (3)` from a single Block Node                                       | Block Node internal failure.                                                                                       | Check that Block Node's logs at `INFO` for `failed due to ...`; review its health (CPU, memory, disk). The Mirror Node will mark this node inactive after `maxAttempts` (`maxSubscribeAttempts` before Mirror Node v0.167.0).                                                                                            |
+| Importer fails to start with `Cannot enable both block source and record downloader`         | `block.enabled` and `downloader.record.enabled` are both `true`.                                                   | Set `hiero.mirror.importer.downloader.record.enabled` to `false`, or leave `block.enabled` at `false` until the network has cut over. See [Block stream source](#block-stream-source).                                                                                                                                   |
 | All configured Block Nodes marked inactive                                                   | Network reachability problem, or all Block Nodes simultaneously unhealthy.                                         | Verify host/port for each `nodes[]` entry; check that `requiresTls` matches the actual termination setup; inspect each Block Node's metrics endpoint.                                                                                                                                                                    |
 | `blocknode_subscriber_open_connections` does not increment after Mirror Node connects        | Connection is not reaching the Block Node.                                                                         | Re-check firewall rules; verify the Mirror Node is connecting to the correct host and port.                                                                                                                                                                                                                              |
 | **Gap in `end_of_block.block_number` after going live**                                      | The live block stream experienced interruptions or errors and blocks were received out of order or were resent.    | The Mirror Node will reconnect to backfill from history.                                                                                                                                                                                                                                                                 |
 | Stream stalls with no new `block_items` after going live                                     | Block Node has not received new blocks from Consensus Nodes.                                                       | Check `blocknode_publisher_open_connections` and Consensus Node logs; this is a publisher-side issue, not a subscriber one. See [Block Node Troubleshooting](../troubleshooting.md#block-node-not-receiving-new-blocks).                                                                                                 |
 | High latency between block production and Mirror Node receipt                                | Live queue is polled at up to `MAX_LIVE_POLL_DELAY = 500 ms`.                                                      | This is the worst-case poll latency in the current implementation.                                                                                                                                                                                                                                                       |
 | Session fails shortly after reconnect with `NOT_AVAILABLE (6)`                               | Mirror Node reconnected before the Block Node re-indexed the requested range after a restart.                      | Add a short delay and re-query `serverStatus` before each reconnect (already handled by the Mirror Node's readmit logic via `readmitDelay`).                                                                                                                                                                             |
-| Cutover does not switch to block-stream source                                               | `hiero.mirror.importer.block.cutover.enabled` is `false`, or the network has not reached `cutover.hapiVersion`.    | Set `cutover.enabled=true`; confirm the network HAPI version meets `cutover.hapiVersion`.                                                                                                                                                                                                                                |
+| Cutover does not switch to block-stream source                                               | `hiero.mirror.importer.block.cutover.enabled` is `false`, or the network has not reached `cutover.hapiVersion`.    | Check the Mirror Node version and cutover settings against the Mirror Node [cutover guide](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/docs/cutover.md).                                                                                                                                                 |
 
 ## Related documentation
 
