@@ -143,7 +143,9 @@ export async function catchUpLoop(blockRange) {
         discardResponseMessage: true,
     });
     const finished = new Promise((resolve) => {
-        stream.on("error", (error) => resolve(`${error.code}: ${error.message}`));
+        stream.on("error", (error) =>
+            resolve(`${error.code}: ${error.message}`)
+        );
         stream.on("end", () => resolve(""));
     });
     stream.write({
