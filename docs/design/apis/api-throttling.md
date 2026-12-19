@@ -50,6 +50,8 @@ concurrent-read overload regardless of which API triggered the read.
 - **Fully adaptive, self-tuning limits.** A closed-loop controller that discovers sustainable throughput is a possible
   future evolution if static limits prove insufficient, but it is materially more complex to build and operate. Load
   testing ([#3534](https://github.com/hiero-ledger/hiero-block-node/issues/3534)) sets the static defaults first.
+  [Read ceilings that follow the ingest rate](api-throttling-ingest-rate.md) measures what each read costs as the
+  ingest rate changes, and designs a subscription ceiling that follows it.
 - **Priority-aware throttling.** Giving some clients precedence over others needs a trustworthy client identity, which
   the node does not have.
 
