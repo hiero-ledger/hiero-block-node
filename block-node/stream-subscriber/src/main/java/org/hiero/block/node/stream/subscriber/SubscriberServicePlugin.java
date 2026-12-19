@@ -6,7 +6,6 @@ import static java.util.Objects.requireNonNull;
 import com.hedera.pbj.runtime.grpc.GrpcException;
 import com.hedera.pbj.runtime.grpc.Pipeline;
 import com.hedera.pbj.runtime.grpc.Pipelines;
-import com.hedera.pbj.runtime.grpc.Pipelines.ServerStreamingMethod;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.lang.System.Logger;
@@ -57,6 +56,9 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
     /** Metric key for the number of subscriber sessions closed for exceeding the idle session limit */
     public static final MetricKey<LongCounter> METRIC_SUBSCRIBER_IDLE_SESSIONS_CLOSED =
             MetricKey.of("subscriber_idle_sessions_closed", LongCounter.class).addCategory(METRICS_CATEGORY);
+    /** Metric key for the number of subscriber sessions ended by their call's cancel or deadline */
+    public static final MetricKey<LongCounter> METRIC_SUBSCRIBER_CANCELLED_SESSIONS =
+            MetricKey.of("subscriber_cancelled_sessions", LongCounter.class).addCategory(METRICS_CATEGORY);
 
     /** The logger for this class. */
     private final Logger LOGGER = System.getLogger(getClass().getName());
@@ -108,15 +110,19 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
         LOGGER.log(Level.DEBUG, "Real Plugin Open called");
         final BlockStreamSubscribeServiceMethod subscriberServiceMethod = (BlockStreamSubscribeServiceMethod) method;
         return switch (subscriberServiceMethod) {
-            case subscribeBlockStream ->
+            case subscribeBlockStream -> {
                 // subscribeBlockStream is server streaming end point, so the client sends a single request, and the
                 // server sends many responses
-                Pipelines.<SubscribeStreamRequest, SubscribeStreamResponseUnparsed>serverStreaming()
-                        .mapRequest(SubscribeStreamRequest.PROTOBUF::parse)
-                        .method(clientHandler)
-                        .mapResponse(SubscribeStreamResponseUnparsed.PROTOBUF::toBytes)
-                        .respondTo(responses)
-                        .build();
+                final SubscribeCall call = new SubscribeCall(clientHandler);
+                final Pipeline<? super Bytes> requests =
+                        Pipelines.<SubscribeStreamRequest, SubscribeStreamResponseUnparsed>serverStreaming()
+                                .mapRequest(SubscribeStreamRequest.PROTOBUF::parse)
+                                .method(call)
+                                .mapResponse(SubscribeStreamResponseUnparsed.PROTOBUF::toBytes)
+                                .respondTo(responses)
+                                .build();
+                yield call.endSessionWithCall(requests);
+            }
         };
     }
 
@@ -137,8 +143,7 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
     /**
      * Handler for block stream subscription requests from clients. Handles creation of session, assigning a clientId and managing futures.
      */
-    static class SubscribeBlockStreamHandler
-            implements ServerStreamingMethod<SubscribeStreamRequest, SubscribeStreamResponseUnparsed> {
+    static class SubscribeBlockStreamHandler {
         private final Logger LOGGER = System.getLogger(getClass().getName());
         /** Count of active sessions, because LongGauge doesn't support increment/decrement */
         private final AtomicLong sessionCount = new AtomicLong(0L);
@@ -155,6 +160,8 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
         private final LongCounter.Measurement subscriberErrorsCounter;
         /** Counter for sessions closed for exceeding the idle session limit */
         private final LongCounter.Measurement idleSessionsClosedCounter;
+        /** Counter for sessions ended because their call was cancelled or its deadline passed */
+        private final LongCounter.Measurement cancelledSessionsCounter;
         /** Gauge for number of subscribers */
         private final LongGauge.Measurement numberOfSubscribers;
 
@@ -183,6 +190,12 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
             idleSessionsClosedCounter = metricRegistry
                     .register(LongCounter.builder(METRIC_SUBSCRIBER_IDLE_SESSIONS_CLOSED)
                             .setDescription("Subscriber sessions closed for exceeding the idle session limit"))
+                    .getOrCreateNotLabeled();
+            cancelledSessionsCounter = metricRegistry
+                    .register(
+                            LongCounter.builder(METRIC_SUBSCRIBER_CANCELLED_SESSIONS)
+                                    .setDescription(
+                                            "Subscriber sessions ended because their call was cancelled or its deadline passed"))
                     .getOrCreateNotLabeled();
             reaperExecutor = context.threadPoolManager()
                     .createVirtualThreadScheduledExecutor(
@@ -256,10 +269,18 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
             }
         }
 
-        @Override
-        public void apply(
+        /**
+         * Start a session for one subscribe request, and wait until it is ready.
+         *
+         * @param request the subscribe request
+         * @param responsePipeline the pipeline for the call's responses
+         * @param call the call the request belongs to; its end from the client side ends the session
+         * @throws InterruptedException if interrupted while waiting for the session to start
+         */
+        void apply(
                 @NonNull final SubscribeStreamRequest request,
-                @NonNull final Pipeline<? super SubscribeStreamResponseUnparsed> responsePipeline)
+                @NonNull final Pipeline<? super SubscribeStreamResponseUnparsed> responsePipeline,
+                @NonNull final SubscribeCall call)
                 throws InterruptedException {
             final long clientId = nextClientId.getAndIncrement();
             final CountDownLatch sessionReadyLatch = new CountDownLatch(1);
@@ -275,9 +296,16 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
                 // Register before submitting, so the reaper can never reap it before it's tracked.
                 sessions.put(clientId, blockStreamSession);
                 numberOfSubscribers.set(sessionCount.incrementAndGet());
+                call.attach(blockStreamSession);
                 streams.submit(blockStreamSession);
                 // Wait for the session to start
-                sessionReadyLatch.await();
+                try {
+                    sessionReadyLatch.await();
+                } catch (final InterruptedException e) {
+                    // PBJ fails the call when this throws, so the session must not keep serving it.
+                    blockStreamSession.cancel();
+                    throw e;
+                }
             } else {
                 failStreamRequest(responsePipeline);
             }
@@ -320,6 +348,9 @@ public class SubscriberServicePlugin implements BlockNodePlugin, BlockStreamSubs
                     subscriberErrorsCounter.increment();
                 } else if (completedSession.closedForIdle()) {
                     idleSessionsClosedCounter.increment();
+                } else if (completedSession.cancelled()) {
+                    LOGGER.log(Level.DEBUG, "Subscriber session {0} ended because its call ended", clientId);
+                    cancelledSessionsCounter.increment();
                 } else {
                     // Otherwise, log that the session completed successfully.
                     LOGGER.log(Level.TRACE, "Subscriber session %(,d completed successfully.".formatted(clientId));
