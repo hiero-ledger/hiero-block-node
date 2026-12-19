@@ -101,9 +101,9 @@ import org.hiero.block.tools.records.model.parsed.ValidationException;
 import org.hiero.block.tools.records.model.unparsed.InMemoryFile;
 import org.hiero.block.tools.records.model.unparsed.UnparsedRecordBlock;
 import org.hiero.block.tools.utils.ConcurrentTarZstdWriter;
+import org.hiero.block.tools.utils.DownloadManagerFactory;
 import org.hiero.block.tools.utils.Gzip;
 import org.hiero.block.tools.utils.gcp.ConcurrentDownloadManager;
-import org.hiero.block.tools.utils.gcp.DownloadManagerFactory;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 

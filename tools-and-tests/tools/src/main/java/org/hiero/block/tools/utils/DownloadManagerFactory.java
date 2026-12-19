@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-package org.hiero.block.tools.utils.gcp;
+package org.hiero.block.tools.utils;
 
 import com.google.cloud.storage.Storage;
 import com.google.cloud.storage.StorageOptions;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 import org.hiero.block.tools.days.download.DownloadConstants;
 import org.hiero.block.tools.records.model.unparsed.InMemoryFile;
+import org.hiero.block.tools.utils.gcp.ConcurrentDownloadManager;
+import org.hiero.block.tools.utils.gcp.ConcurrentDownloadManagerVirtualThreadsV3;
 import org.hiero.block.tools.utils.s3.ConcurrentDownloadManagerS3;
 
 /**
@@ -27,31 +30,48 @@ public final class DownloadManagerFactory {
      * @return the manager; closing it also releases the underlying storage client
      */
     public static ConcurrentDownloadManager create(final int initialConcurrency, final int maxConcurrency) {
-        final ConcurrentDownloadManager manager;
-        if (ConcurrentDownloadManagerS3.configuredInEnvironment()) {
-            manager = ConcurrentDownloadManagerS3.fromEnvironment(maxConcurrency);
-        } else {
-            // HTTP transport for stability
-            final Storage storage = StorageOptions.http()
-                    .setProjectId(DownloadConstants.GCP_PROJECT_ID)
-                    .build()
-                    .getService();
-            manager = new StorageOwningManager(
-                    ConcurrentDownloadManagerVirtualThreadsV3.newBuilder(storage)
-                            .setInitialConcurrency(initialConcurrency)
-                            .setMaxConcurrency(maxConcurrency)
-                            .build(),
-                    storage);
-        }
-        return manager;
+        return select(
+                ConcurrentDownloadManagerS3.configuredInEnvironment(),
+                () -> ConcurrentDownloadManagerS3.fromEnvironment(maxConcurrency),
+                () -> googleCloudStorage(initialConcurrency, maxConcurrency));
+    }
+
+    /**
+     * Picks the manager to create, and creates only that one.
+     *
+     * @param s3Configured whether the environment selects S3-compatible access
+     * @param s3 creates the S3-compatible manager
+     * @param gcs creates the Google Cloud Storage manager
+     * @return the manager from {@code s3} when S3-compatible access is configured, otherwise from {@code gcs}
+     */
+    static ConcurrentDownloadManager select(
+            final boolean s3Configured,
+            final Supplier<ConcurrentDownloadManager> s3,
+            final Supplier<ConcurrentDownloadManager> gcs) {
+        return s3Configured ? s3.get() : gcs.get();
+    }
+
+    private static ConcurrentDownloadManager googleCloudStorage(
+            final int initialConcurrency, final int maxConcurrency) {
+        // HTTP transport for stability
+        final Storage storage = StorageOptions.http()
+                .setProjectId(DownloadConstants.GCP_PROJECT_ID)
+                .build()
+                .getService();
+        return new StorageOwningManager(
+                ConcurrentDownloadManagerVirtualThreadsV3.newBuilder(storage)
+                        .setInitialConcurrency(initialConcurrency)
+                        .setMaxConcurrency(maxConcurrency)
+                        .build(),
+                storage);
     }
 
     /** Closes the Google Cloud Storage client together with the manager that uses it. */
-    private static final class StorageOwningManager implements ConcurrentDownloadManager {
+    static final class StorageOwningManager implements ConcurrentDownloadManager {
         private final ConcurrentDownloadManager delegate;
         private final Storage storage;
 
-        private StorageOwningManager(final ConcurrentDownloadManager delegate, final Storage storage) {
+        StorageOwningManager(final ConcurrentDownloadManager delegate, final Storage storage) {
             this.delegate = delegate;
             this.storage = storage;
         }

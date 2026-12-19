@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.hedera.bucky.RetryPolicy;
 import com.hedera.bucky.S3ResponseException;
 import java.io.ByteArrayInputStream;
 import java.io.FileNotFoundException;
@@ -225,5 +226,13 @@ class ConcurrentDownloadManagerS3Test {
             cur = cur.getCause();
         }
         return cur;
+    }
+
+    @Test
+    @DisplayName("The client is told to make one attempt per request, so only this manager retries")
+    void clientPolicyHasASingleAttempt() {
+        final RetryPolicy policy = ConcurrentDownloadManagerS3.singleAttempt(12_345L);
+        assertEquals(1, policy.maxAttempts());
+        assertEquals(12_345L, policy.requestTimeoutMs());
     }
 }

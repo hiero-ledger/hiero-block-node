@@ -26,7 +26,8 @@ import org.hiero.block.tools.utils.gcp.ConcurrentDownloadManager;
  * <p>The manager reads from the single bucket its {@link S3Client} was created for, so the bucket name
  * passed to {@link #downloadAsync(String, String)} is ignored. The number of downloads in flight is bounded
  * by a fixed limit. A failed download is retried with exponential backoff when the failure is transient (a
- * network error, a throttling response or a server error). A missing object fails the future with a
+ * network error, a throttling response or a server error); this is the only layer of retries, because
+ * {@link #fromEnvironment(int)} turns off the retries of the client. A missing object fails the future with a
  * {@link FileNotFoundException} and is not retried.
  *
  * <p>The client's request timeout covers only the response headers, so each attempt also has a deadline
@@ -143,18 +144,30 @@ public final class ConcurrentDownloadManagerS3 implements ConcurrentDownloadMana
         System.out.println("[ConcurrentDownloadManagerS3] Using S3-compatible access with endpoint: " + endpoint);
         System.out.println("[ConcurrentDownloadManagerS3] Bucket: " + bucketName);
         try {
-            // without a request timeout a request that connects and then stalls never returns
-            final RetryPolicy retryPolicy = new RetryPolicy(
-                    RetryPolicy.DEFAULT.maxAttempts(),
-                    RetryPolicy.DEFAULT.baseDelayMs(),
-                    RetryPolicy.DEFAULT.maxDelayMs(),
-                    RetryPolicy.DEFAULT.totalTimeoutMs(),
-                    requestTimeoutMs);
+            final RetryPolicy retryPolicy = singleAttempt(requestTimeoutMs);
             return new ConcurrentDownloadManagerS3(
                     new S3Client(region, endpoint, bucketName, accessKey, secretKey, retryPolicy), maxConcurrency);
         } catch (final Exception e) {
             throw new IllegalStateException("Failed to create the S3 client", e);
         }
+    }
+
+    /**
+     * The client policy used by {@link #fromEnvironment(int)}: one attempt per request and a request timeout.
+     * This manager owns the retries, which also cover a failed read of the body that the client cannot see, so
+     * the client retrying as well would multiply the attempts. Without a request timeout a request that
+     * connects and then stalls never returns.
+     *
+     * @param requestTimeoutMs the timeout for the response of one request, in milliseconds
+     * @return the policy
+     */
+    static RetryPolicy singleAttempt(final long requestTimeoutMs) {
+        return new RetryPolicy(
+                1,
+                RetryPolicy.DEFAULT.baseDelayMs(),
+                RetryPolicy.DEFAULT.maxDelayMs(),
+                RetryPolicy.DEFAULT.totalTimeoutMs(),
+                requestTimeoutMs);
     }
 
     private static String required(final String name) {
