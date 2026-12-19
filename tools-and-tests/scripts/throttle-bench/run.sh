@@ -25,7 +25,11 @@
 #             with its arrival at every consumer (consumer logs), per burst: before, during and after.
 #
 # The local, capacity and burst modes also sample the node process's CPU, memory and traffic with ps and nettop,
-# which needs macOS; elsewhere those columns of the summary are n/a.
+# which needs macOS; elsewhere those columns of the summary are n/a. With NODE_IMAGE, the capacity and burst modes
+# run the node in a Docker container instead, NODE_CPUS can hold it to a few cores, and its CPU, memory and traffic
+# come from the container's cgroup (container_sampler.py). Build an image of this checkout with
+# ./gradlew :app:createDockerImage, or with the commands in block-node/app/docker/docker-build.sh for the full
+# target alone, under a tag of its own.
 #
 # Usage: tools-and-tests/scripts/throttle-bench/run.sh [local|remote|capacity|burst]
 #
@@ -50,6 +54,13 @@
 #                            (default 60; below BURST_START_BLOCK)
 #   BURST_TAIL_BLOCKS        burst mode: blocks recorded after the last burst, to see recovery (default 180)
 #   BURST_NODE_OVERRIDES     burst mode: NAME=value node settings, separated by spaces (default none)
+#   NODE_IMAGE               capacity and burst modes: run the node from this Docker image, with all plugins
+#                            (the full target), instead of with Gradle (default none)
+#   NODE_CPUS                with NODE_IMAGE: the cores the node may use, docker run --cpus (default: all)
+#   NODE_HEALTH_PORT         with NODE_IMAGE: the host port for the node's health endpoints (default 40993)
+#   CONSUMER_KIND            capacity and burst modes: "simulator", one simulator JVM per live consumer, or "light",
+#                            every consumer in one JVM that counts bytes without parsing blocks (LightConsumer.java),
+#                            so this machine can host many more (default simulator)
 #   WARMUP_BLOCKS            blocks published before the storm starts, so there is a range to read (default 120)
 #   CONFIG_LABEL             remote mode: name of the configuration under test (default remote)
 #   SIZED_OVERRIDES          local mode: NAME=value settings for the "sized" configuration, separated by spaces,
@@ -109,6 +120,13 @@ readonly NODE_PORT="${BLOCK_NODE_URL##*:}"
 METRICS_PORT="${BN_METRICS_URL##*:}"
 readonly METRICS_PORT="${METRICS_PORT%%/*}"
 readonly STARTUP_TIMEOUT_SECONDS=300
+readonly NODE_IMAGE="${NODE_IMAGE:-}"
+readonly NODE_CPUS="${NODE_CPUS:-}"
+readonly NODE_HEALTH_PORT="${NODE_HEALTH_PORT:-40993}"
+readonly NODE_CONTAINER="throttle-bench-node"
+# Where the node image keeps the newest blocks (files.recent.liveRootPath).
+readonly CONTAINER_LIVE_BLOCKS_DIR="/opt/hiero/block-node/data/live"
+readonly CONSUMER_KIND="${CONSUMER_KIND:-simulator}"
 # Where :app:runWithCleanStorage keeps the newest blocks.
 readonly LIVE_BLOCKS_DIR="${REPO_ROOT}/block-node/app/build/block-node-storage/files-live"
 
@@ -135,6 +153,8 @@ readonly SMALL_BULKHEAD=(
 )
 
 node_gradle_pid=""
+node_container_running=""
+node_log_pid=""
 publisher_gradle_pid=""
 scraper_pid=""
 sampler_pid=""
@@ -214,7 +234,11 @@ start_scraper() {
         done
     ) &
     scraper_pid=$!
-    if [[ -n "${node_pid}" ]]; then
+    if [[ -n "${node_container_running}" ]]; then
+        python3 "${SCRIPT_DIR}/container_sampler.py" "${NODE_CONTAINER}" "${SCRAPE_INTERVAL_SECONDS}" \
+            >>"${run_dir}/process.log" 2>/dev/null &
+        sampler_pid=$!
+    elif [[ -n "${node_pid}" ]]; then
         python3 "${SCRIPT_DIR}/process_sampler.py" "${node_pid}" "${SCRAPE_INTERVAL_SECONDS}" \
             >>"${run_dir}/process.log" 2>/dev/null &
         sampler_pid=$!
@@ -237,6 +261,10 @@ stop_scraper() {
 start_node() {
     local run_dir="$1"
     shift
+    if [[ -n "${NODE_IMAGE}" ]]; then
+        start_node_container "${run_dir}" "$@"
+        return
+    fi
     local state_dir="${run_dir}/node-state"
     mkdir -p "${state_dir}"
     [[ -z "$(listener_pid "${NODE_PORT}")" ]] || die "port ${NODE_PORT} is already in use"
@@ -268,8 +296,42 @@ start_node() {
 
 stop_node() {
     log "stopping the node"
+    if [[ -n "${node_container_running}" ]]; then
+        docker stop --time 10 "${NODE_CONTAINER}" >/dev/null 2>&1 || true
+        docker rm --force "${NODE_CONTAINER}" >/dev/null 2>&1 || true
+        [[ -z "${node_log_pid}" ]] || wait "${node_log_pid}" 2>/dev/null || true
+        node_container_running=""
+        node_log_pid=""
+        return
+    fi
     stop_listener "${NODE_PORT}" "${node_gradle_pid}"
     node_gradle_pid=""
+}
+
+# Starts the node from NODE_IMAGE, held to NODE_CPUS cores when set. Its storage is the container's own, so every run
+# starts clean, and its log streams to node.log. Docker's port forwarding listens as soon as the container starts,
+# so readiness comes from the node's health endpoint, not from a listener.
+start_node_container() {
+    local run_dir="$1"
+    shift
+    local deadline=$((SECONDS + STARTUP_TIMEOUT_SECONDS)) override
+    local -a options=(--detach --name "${NODE_CONTAINER}" --publish "${NODE_PORT}:40840"
+        --publish "${METRICS_PORT}:16007" --publish "${NODE_HEALTH_PORT}:40983")
+    [[ -z "${NODE_CPUS}" ]] || options+=(--cpus "${NODE_CPUS}")
+    for override in "$@"; do
+        options+=(--env "${override}")
+    done
+    [[ -z "$(listener_pid "${NODE_PORT}")" ]] || die "port ${NODE_PORT} is already in use"
+    log "starting the node from ${NODE_IMAGE}${NODE_CPUS:+ on ${NODE_CPUS} cores} ($*)"
+    docker rm --force "${NODE_CONTAINER}" >/dev/null 2>&1 || true
+    docker run "${options[@]}" "${NODE_IMAGE}" >/dev/null
+    node_container_running=true
+    docker logs --follow "${NODE_CONTAINER}" >"${run_dir}/node.log" 2>&1 &
+    node_log_pid=$!
+    until curl -fsS "http://localhost:${NODE_HEALTH_PORT}/healthz/readyz" >/dev/null 2>&1; do
+        ((SECONDS < deadline)) || die "the node container was not ready after ${STARTUP_TIMEOUT_SECONDS}s"
+        sleep 1
+    done
 }
 
 start_publisher() {
@@ -323,15 +385,34 @@ run_storm() {
 }
 
 # Mean size of the ten newest stored blocks, on disk (zstd) and on the wire (uncompressed).
+# Reads block file paths and keeps the 10 newest, up to block NEWEST when given. Files are named by zero-padded
+# block number, so sorted is block order.
+newest_block_files() {
+    sort | awk -v newest="$1" '{number = $0; sub(/.*\//, "", number); sub(/\..*/, "", number)}
+        newest == "" || number + 0 <= newest + 0' | tail -10
+}
+
+# Copies the 10 newest blocks the node container stored, up to block NEWEST when given, to DIR.
+copy_container_blocks() {
+    local dir="$1" newest="$2" path
+    mkdir -p "${dir}"
+    docker exec "${NODE_CONTAINER}" bash -c \
+        "shopt -s globstar nullglob; printf '%s\n' ${CONTAINER_LIVE_BLOCKS_DIR}/**/*.blk.zstd" |
+        newest_block_files "${newest}" |
+        while read -r path; do
+            docker cp "${NODE_CONTAINER}:${path}" "${dir}/" >/dev/null
+        done
+}
+
 measure_block_size() {
-    local run_dir="$1" newest="${2:-}" files
-    # Files are named by zero-padded block number, so sorted is block order. NEWEST, when given, is the last block
-    # to include.
-    files="$(find "${LIVE_BLOCKS_DIR}" -name '*.blk.zstd' 2>/dev/null | sort |
-        awk -v newest="${newest}" '{number = $0; sub(/.*\//, "", number); sub(/\..*/, "", number)}
-            newest == "" || number + 0 <= newest + 0' | tail -10)"
+    local run_dir="$1" newest="${2:-}" files blocks_dir="${LIVE_BLOCKS_DIR}"
+    if [[ -n "${node_container_running}" ]]; then
+        blocks_dir="${run_dir}/block-sample"
+        copy_container_blocks "${blocks_dir}" "${newest}"
+    fi
+    files="$(find "${blocks_dir}" -name '*.blk.zstd' 2>/dev/null | newest_block_files "${newest}")"
     if [[ -z "${files}" ]]; then
-        log "no stored blocks found under ${LIVE_BLOCKS_DIR}"
+        log "no stored blocks found under ${blocks_dir}"
         return
     fi
     # shellcheck disable=SC2086 # one path per word
@@ -342,6 +423,7 @@ measure_block_size() {
     } | tr -s ' \n' ' ' | awk '{printf "%.2f MB on disk, %.2f MB uncompressed (mean of %d blocks)\n", $1 / $3 / 1e6, $2 / $3 / 1e6, $3}' \
         >"${run_dir}/block-size.txt"
     log "block size: $(cat "${run_dir}/block-size.txt")"
+    [[ -z "${node_container_running}" ]] || rm -rf "${blocks_dir}"
 }
 
 # One full configuration locally: fresh node, publisher, warm-up, scraped storm, shutdown.
@@ -372,6 +454,14 @@ build_simulator() {
 # Starts `count` simulator consumers, each a live subscription from the newest block.
 start_consumers() {
     local run_dir="$1" count="$2" consumer
+    if [[ "${CONSUMER_KIND}" == light ]]; then
+        # A single-file program on the simulator's libraries, which hold grpc-java.
+        java -Xmx2g --class-path "$(dirname "$(dirname "${SIMULATOR}")")/lib/*" "${SCRIPT_DIR}/LightConsumer.java" \
+            "localhost:${NODE_PORT}" "${count}" "${run_dir}/consumer-${count}" \
+            >"${run_dir}/light-consumers-${count}.log" 2>&1 &
+        consumer_pids+=("$!")
+        return
+    fi
     for ((consumer = 1; consumer <= count; consumer++)); do
         BLOCK_STREAM_SIMULATOR_MODE=CONSUMER PROMETHEUS_ENDPOINT_ENABLED=false GRPC_PORT="${NODE_PORT}" \
             JAVA_OPTS="-Xmx512m" nice -n 10 "${SIMULATOR}" >"${run_dir}/consumer-${count}-${consumer}.log" 2>&1 &
@@ -494,7 +584,7 @@ cleanup() {
     stop_consumers
     stop_scraper
     [[ -z "${publisher_gradle_pid}" ]] || stop_publisher
-    [[ -z "${node_gradle_pid}" ]] || stop_node
+    [[ -z "${node_gradle_pid}" && -z "${node_container_running}" ]] || stop_node
 }
 
 # k6 loads the API protos from tools-and-tests/k6/k6-proto, which is not committed. Unpack them from the

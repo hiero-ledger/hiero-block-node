@@ -118,13 +118,14 @@ def read_k6_samples(path: Path) -> list:
 
 
 def read_process(path: Path) -> list:
-    """Returns [(epochMillis, cpuPercent, rssKb, bytesIn, bytesOut)]; traffic is None if not recorded."""
+    """Returns [(epochMillis, cpuPercent, rssKb, bytesIn, bytesOut)]; traffic is None if not recorded. A sixth
+    column, container_sampler.py's throttled %, is left out."""
     if not path.exists():
         return []
     rows = []
     for line in path.read_text().splitlines():
         fields = line.split()
-        if len(fields) == 5:
+        if len(fields) >= 5:
             rows.append((int(fields[0]), float(fields[1]), int(fields[2]), int(fields[3]), int(fields[4])))
         elif len(fields) == 3:
             rows.append((int(fields[0]), float(fields[1]), int(fields[2]), None, None))
