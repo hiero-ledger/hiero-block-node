@@ -40,6 +40,10 @@ Uses the prefix `generator` so all properties should start with `generator.`
 | `minTransactionsPerEvent` | The minimum number of transactions per event                                                                       |           `1` |
 | `maxTransactionsPerEvent` | The maximum number of transactions per event                                                                       |          `10` |
 | `transactionBodyBytes`    | In `CRAFT` mode, the size of each transaction's body, so crafted blocks can be as large as real ones; `0` is empty |           `0` |
+| `burstEventsPerBlock`     | In `CRAFT` mode, the events per block during a burst, to step the load up and back down; `0` is no burst           |           `0` |
+| `burstStartBlock`         | The number of the first block of the first burst                                                                   |           `0` |
+| `burstLengthBlocks`       | The number of blocks in each burst                                                                                 |           `0` |
+| `burstPeriodBlocks`       | The number of blocks from the start of one burst to the start of the next; `0` runs a single burst                 |           `0` |
 | `folderRootPath`          | If the generationMode is `DIR` this will be used as the source of the recording to stream to the Block-Node        |            `` |
 | `paddedLength`            | On the `BlockAsFileLargeDataSets` implementation, the length of the padded left zeroes `000001.blk.gz`             |          `36` |
 | `fileExtension`           | On the `BlockAsFileLargeDataSets` implementation, the extension of the files to be streamed                        |     `.blk.gz` |

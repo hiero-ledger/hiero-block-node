@@ -141,21 +141,24 @@ public class PublisherClientModeHandler implements SimulatorModeHandler {
 
             long elapsedTime = System.nanoTime() - startTime;
             long timeToDelay = secondsPerBlockNanos - elapsedTime;
+            // The block number lets a reader line each block's send up with its acknowledgement and its arrival
+            // at subscribers, e.g. the throttle-bench burst mode.
+            final long blockNumber = nextBlock.getItems(0).getBlockHeader().getNumber();
+            final long elapsed = elapsedTime / 1_000_000;
             if (timeToDelay > 0) {
-                final String message =
-                        "Streaming block took {0}ms. Delaying for {1}ms to maintain {2} milliseconds per block.";
-                final long elapsed = elapsedTime / 1_000_000;
+                final String message = "Streaming block {0,number,#} took {1}ms. Delaying for {2}ms to maintain {3}"
+                        + " milliseconds per block.";
                 final long delay = timeToDelay / 1_000_000;
-                LOGGER.log(INFO, message, elapsed, delay, millisecondsPerBlock);
+                LOGGER.log(INFO, message, blockNumber, elapsed, delay, millisecondsPerBlock);
                 Thread.sleep(timeToDelay / NANOS_PER_MILLI, (int) (timeToDelay % NANOS_PER_MILLI));
             } else {
                 LOGGER.log(
                         System.Logger.Level.WARNING,
-                        "Block Server is running behind. Streaming took: "
-                                + (elapsedTime / 1_000_000)
-                                + "ms - Longer than max expected of: "
-                                + millisecondsPerBlock
-                                + " milliseconds");
+                        "Block Server is running behind. Streaming block {0,number,#} took: {1}ms - Longer than max"
+                                + " expected of: {2} milliseconds",
+                        blockNumber,
+                        elapsed,
+                        millisecondsPerBlock);
             }
             nextBlock = blockStreamManager.getNextBlock();
         }

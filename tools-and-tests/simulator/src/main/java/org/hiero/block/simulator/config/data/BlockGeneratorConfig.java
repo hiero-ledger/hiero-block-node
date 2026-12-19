@@ -28,6 +28,12 @@ import org.hiero.block.simulator.config.types.GenerationMode;
  * @param realmNum the realm number of the crafted blocks
  * @param transactionBodyBytes the size of each crafted transaction's body, so crafted blocks can match the
  *     size of real blocks; {@code 0} leaves the body empty
+ * @param burstEventsPerBlock the number of events in each crafted block during a burst, so a run can step its
+ *     load up and back down; {@code 0} turns bursts off
+ * @param burstStartBlock the number of the first block of the first burst
+ * @param burstLengthBlocks the number of blocks in each burst
+ * @param burstPeriodBlocks the number of blocks from the start of one burst to the start of the next;
+ *     {@code 0} runs a single burst
  */
 // spotless:off
 @ConfigData("generator")
@@ -46,13 +52,18 @@ public record BlockGeneratorConfig(
         @Loggable @ConfigProperty(defaultValue = "false") boolean invalidBlockHash,
         @Loggable @ConfigProperty(defaultValue = "0") int shardNum,
         @Loggable @ConfigProperty(defaultValue = "0") int realmNum,
-        @Loggable @ConfigProperty(defaultValue = "0") @Min(0) int transactionBodyBytes) {
+        @Loggable @ConfigProperty(defaultValue = "0") @Min(0) int transactionBodyBytes,
+        @Loggable @ConfigProperty(defaultValue = "0") @Min(0) int burstEventsPerBlock,
+        @Loggable @ConfigProperty(defaultValue = "0") @Min(0) long burstStartBlock,
+        @Loggable @ConfigProperty(defaultValue = "0") @Min(0) int burstLengthBlocks,
+        @Loggable @ConfigProperty(defaultValue = "0") @Min(0) int burstPeriodBlocks) {
 // spotless:on
 
     /**
      * Constructs a new {@code BlockGeneratorConfig} instance with validation.
      *
-     * @throws IllegalArgumentException if the folder root path is not absolute or the folder does not exist
+     * @throws IllegalArgumentException if the folder root path is not absolute or the folder does not exist, or
+     *     if a burst is set without a length or with a period no longer than its length
      */
     public BlockGeneratorConfig {
         // Default generation mode is CRAFT.
@@ -79,6 +90,17 @@ public record BlockGeneratorConfig(
 
         if (endBlockNumber > -1 && endBlockNumber < startBlockNumber) {
             throw new IllegalArgumentException("endBlockNumber must be greater than or equal to startBlockNumber");
+        }
+
+        if (burstEventsPerBlock > 0) {
+            if (burstLengthBlocks < 1) {
+                throw new IllegalArgumentException(
+                        "burstLengthBlocks must be at least 1 when burstEventsPerBlock is set");
+            }
+            if (burstPeriodBlocks != 0 && burstPeriodBlocks <= burstLengthBlocks) {
+                throw new IllegalArgumentException(
+                        "burstPeriodBlocks must be 0, for a single burst, or longer than burstLengthBlocks");
+            }
         }
     }
 
@@ -109,6 +131,10 @@ public record BlockGeneratorConfig(
         private int shardNum = 0;
         private int realmNum = 0;
         private int transactionBodyBytes = 0;
+        private int burstEventsPerBlock = 0;
+        private long burstStartBlock = 0;
+        private int burstLengthBlocks = 0;
+        private int burstPeriodBlocks = 0;
 
         /**
          * Creates a new instance of the {@code Builder} class with default configuration values.
@@ -262,6 +288,50 @@ public record BlockGeneratorConfig(
         }
 
         /**
+         * Sets the number of events in each crafted block during a burst.
+         *
+         * @param burstEventsPerBlock the events per block in a burst, {@code 0} for no bursts
+         * @return this {@code Builder} instance
+         */
+        public Builder burstEventsPerBlock(int burstEventsPerBlock) {
+            this.burstEventsPerBlock = burstEventsPerBlock;
+            return this;
+        }
+
+        /**
+         * Sets the number of the first block of the first burst.
+         *
+         * @param burstStartBlock the first burst block
+         * @return this {@code Builder} instance
+         */
+        public Builder burstStartBlock(long burstStartBlock) {
+            this.burstStartBlock = burstStartBlock;
+            return this;
+        }
+
+        /**
+         * Sets the number of blocks in each burst.
+         *
+         * @param burstLengthBlocks the burst length in blocks
+         * @return this {@code Builder} instance
+         */
+        public Builder burstLengthBlocks(int burstLengthBlocks) {
+            this.burstLengthBlocks = burstLengthBlocks;
+            return this;
+        }
+
+        /**
+         * Sets the number of blocks from the start of one burst to the start of the next.
+         *
+         * @param burstPeriodBlocks the burst period in blocks, {@code 0} for a single burst
+         * @return this {@code Builder} instance
+         */
+        public Builder burstPeriodBlocks(int burstPeriodBlocks) {
+            this.burstPeriodBlocks = burstPeriodBlocks;
+            return this;
+        }
+
+        /**
          * Builds a new {@link BlockGeneratorConfig} instance with the configured values.
          *
          * @return a new {@code BlockGeneratorConfig}
@@ -281,7 +351,11 @@ public record BlockGeneratorConfig(
                     invalidBlockHash,
                     shardNum,
                     realmNum,
-                    transactionBodyBytes);
+                    transactionBodyBytes,
+                    burstEventsPerBlock,
+                    burstStartBlock,
+                    burstLengthBlocks,
+                    burstPeriodBlocks);
         }
     }
 }
