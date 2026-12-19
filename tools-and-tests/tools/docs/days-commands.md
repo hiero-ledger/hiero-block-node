@@ -552,3 +552,24 @@ gcloud auth login
 # Set your project for requester pays billing
 gcloud config set project YOUR_PROJECT_ID
 ```
+
+## S3-compatible storage
+
+`days download-days-v3` and `days live-sequential` can read the record files from any S3-compatible bucket
+(AWS S3, MinIO, the GCS S3 interoperability API and so on) instead of Google Cloud Storage. Set the HMAC
+credentials in the environment and the commands use the Bucky S3 client, the same rule the day listing uses:
+
+```bash
+export GCS_HMAC_ACCESS_ID="your-access-key"
+export GCS_HMAC_SECRET="your-secret-key"
+export GCS_BUCKET_NAME="your-bucket"
+# optional
+export GCS_ENDPOINT="https://s3.us-east-1.amazonaws.com"   # default: https://storage.googleapis.com
+export GCS_REGION="us-east-1"                              # default: us-east-1
+export GCS_REQUEST_TIMEOUT_MS="30000"                      # default: 30000, response timeout of one request
+```
+
+The bucket must hold the record files in the same layout as the Hedera record stream buckets. With these
+variables set the bucket name comes from `GCS_BUCKET_NAME`, not from the network configuration's
+`gcsBucketName`. A download that stalls while reading an object is closed after two minutes and retried, and transient errors are retried with backoff. Without them the commands use Google Cloud Storage as before. Other download commands still
+use Google Cloud Storage only.

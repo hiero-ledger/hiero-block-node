@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.block.tools.days.subcommands;
 
-import static org.hiero.block.tools.days.download.DownloadConstants.GCP_PROJECT_ID;
 import static org.hiero.block.tools.days.download.DownloadDayImplV2.downloadDay;
 import static org.hiero.block.tools.mirrornode.DayBlockInfo.loadDayBlockInfoMap;
 
-import com.google.cloud.storage.Storage;
-import com.google.cloud.storage.StorageOptions;
 import java.io.File;
 import java.nio.file.Path;
 import java.time.LocalDate;
@@ -15,8 +12,8 @@ import org.hiero.block.tools.config.NetworkConfig;
 import org.hiero.block.tools.metadata.MetadataFiles;
 import org.hiero.block.tools.mirrornode.BlockTimeReader;
 import org.hiero.block.tools.mirrornode.DayBlockInfo;
+import org.hiero.block.tools.utils.DownloadManagerFactory;
 import org.hiero.block.tools.utils.gcp.ConcurrentDownloadManager;
-import org.hiero.block.tools.utils.gcp.ConcurrentDownloadManagerVirtualThreadsV3;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
@@ -63,16 +60,8 @@ public class DownloadDaysV3 implements Runnable {
     @Override
     public void run() {
         try (BlockTimeReader blockTimeReader = BlockTimeReader.forCurrentNetwork();
-                // Use HTTP transport + platform threads for most stable operation
-                Storage storage = StorageOptions.http()
-                        .setProjectId(GCP_PROJECT_ID)
-                        .build()
-                        .getService();
-                ConcurrentDownloadManager downloadManager = ConcurrentDownloadManagerVirtualThreadsV3.newBuilder(
-                                storage)
-                        .setInitialConcurrency(64)
-                        .setMaxConcurrency(threads)
-                        .build()) {
+                // Google Cloud Storage, or any S3-compatible bucket when HMAC credentials are set
+                ConcurrentDownloadManager downloadManager = DownloadManagerFactory.create(64, threads)) {
             // Load day block info map
             final Map<LocalDate, DayBlockInfo> daysInfo = loadDayBlockInfoMap();
             final var days = LocalDate.of(fromYear, fromMonth, fromDay)

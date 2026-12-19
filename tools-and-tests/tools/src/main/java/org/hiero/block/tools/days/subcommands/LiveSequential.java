@@ -11,8 +11,6 @@ import static org.hiero.block.tools.days.downloadlive.ValidateDownloadLive.findS
 import static org.hiero.block.tools.days.downloadlive.ValidateDownloadLive.findSignatures;
 import static org.hiero.block.tools.utils.Md5Checker.checkMd5;
 
-import com.google.cloud.storage.Storage;
-import com.google.cloud.storage.StorageOptions;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
@@ -103,8 +101,9 @@ import org.hiero.block.tools.records.model.parsed.ValidationException;
 import org.hiero.block.tools.records.model.unparsed.InMemoryFile;
 import org.hiero.block.tools.records.model.unparsed.UnparsedRecordBlock;
 import org.hiero.block.tools.utils.ConcurrentTarZstdWriter;
+import org.hiero.block.tools.utils.DownloadManagerFactory;
 import org.hiero.block.tools.utils.Gzip;
-import org.hiero.block.tools.utils.gcp.ConcurrentDownloadManagerVirtualThreadsV3;
+import org.hiero.block.tools.utils.gcp.ConcurrentDownloadManager;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
@@ -338,16 +337,8 @@ public class LiveSequential implements Runnable {
             final AddressBookRegistry addressBookRegistry =
                     addressBookPath != null ? new AddressBookRegistry(addressBookPath) : new AddressBookRegistry();
 
-            // Use HTTP transport for stability
-            final Storage storage = StorageOptions.http()
-                    .setProjectId(DownloadConstants.GCP_PROJECT_ID)
-                    .build()
-                    .getService();
-
-            final ConcurrentDownloadManagerVirtualThreadsV3 downloadManager =
-                    ConcurrentDownloadManagerVirtualThreadsV3.newBuilder(storage)
-                            .setMaxConcurrency(64)
-                            .build();
+            // Google Cloud Storage, or any S3-compatible bucket when HMAC credentials are set
+            final ConcurrentDownloadManager downloadManager = DownloadManagerFactory.create(64, 64);
 
             final BlockTimeReader blockTimeReader = BlockTimeReader.forCurrentNetwork();
 
@@ -430,7 +421,11 @@ public class LiveSequential implements Runnable {
                     .addShutdownHook(new Thread(
                             () -> {
                                 System.out.println("[live-sequential] Shutdown requested...");
-                                downloadManager.close();
+                                try {
+                                    downloadManager.close();
+                                } catch (final IOException e) {
+                                    System.err.println("[live-sequential] Failed to close the download manager: " + e);
+                                }
                                 if (pushClient != null) {
                                     System.out.println("[live-sequential] Draining live-push client (queue="
                                             + pushClient.queueDepth() + " acked=" + pushClient.acked()
@@ -609,7 +604,7 @@ public class LiveSequential implements Runnable {
      */
     private void processBlocksSequentially(
             State initialState,
-            ConcurrentDownloadManagerVirtualThreadsV3 downloadManager,
+            ConcurrentDownloadManager downloadManager,
             BlockTimeReader initialBlockTimeReader,
             BlockingQueue<ValidatedBlock> queue,
             AtomicReference<Throwable> wrapError,
@@ -1426,7 +1421,7 @@ public class LiveSequential implements Runnable {
     private void fillPrefetchWindow(
             long nextBlockNumber,
             NetworkConfig netConfig,
-            ConcurrentDownloadManagerVirtualThreadsV3 downloadManager,
+            ConcurrentDownloadManager downloadManager,
             DownloadLoopState state,
             AddressBookRegistry addressBookRegistry) {
         while (state.prefetchWindow.size() < PREFETCH_WINDOW) {
@@ -1479,7 +1474,7 @@ public class LiveSequential implements Runnable {
             LocalDateTime blockTime,
             LocalDate blockDay,
             NetworkConfig netConfig,
-            ConcurrentDownloadManagerVirtualThreadsV3 downloadManager,
+            ConcurrentDownloadManager downloadManager,
             DownloadLoopState state)
             throws Exception {
         PrefetchedBlock head = state.prefetchWindow.peekFirst();
@@ -1786,9 +1781,7 @@ public class LiveSequential implements Runnable {
 
     /** Fire parallel downloads for all files in the ordered list. */
     private static List<CompletableFuture<InMemoryFile>> fireDownloads(
-            List<ListingRecordFile> orderedFiles,
-            NetworkConfig netConfig,
-            ConcurrentDownloadManagerVirtualThreadsV3 downloadManager) {
+            List<ListingRecordFile> orderedFiles, NetworkConfig netConfig, ConcurrentDownloadManager downloadManager) {
         List<CompletableFuture<InMemoryFile>> futures = new ArrayList<>(orderedFiles.size());
         for (ListingRecordFile lr : orderedFiles) {
             String blobName = netConfig.bucketPathPrefix() + lr.path();
