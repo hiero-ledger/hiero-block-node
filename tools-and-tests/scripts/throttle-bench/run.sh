@@ -155,7 +155,8 @@ readonly SMALL_BULKHEAD=(
 node_gradle_pid=""
 node_container_running=""
 node_log_pid=""
-publisher_gradle_pid=""
+publisher_pid=""
+simulator_built=""
 scraper_pid=""
 sampler_pid=""
 consumer_pids=()
@@ -341,8 +342,12 @@ start_publisher() {
         log "bursts of ${BURST_LENGTH_BLOCKS} blocks at ${BURST_EVENTS_PER_BLOCK} events per block from block" \
             "${BURST_START_BLOCK}, every ${BURST_PERIOD_BLOCKS} blocks (0: once)"
     fi
+    build_simulator "${run_dir}"
     (
-        cd "${REPO_ROOT}"
+        # The installed simulator, as runPublisherClient runs it, but without Gradle, whose every start fetches the
+        # consensus node protos from GitHub.
+        export BLOCK_STREAM_SIMULATOR_MODE=PUBLISHER_CLIENT
+        export PROMETHEUS_ENDPOINT_ENABLED=false
         export GRPC_PORT="${NODE_PORT}"
         export GENERATOR_MIN_EVENTS_PER_BLOCK="${EVENTS_PER_BLOCK}"
         export GENERATOR_MAX_EVENTS_PER_BLOCK="${EVENTS_PER_BLOCK}"
@@ -357,16 +362,16 @@ start_publisher() {
         export BLOCK_STREAM_MILLISECONDS_PER_BLOCK="${MILLIS_PER_BLOCK}"
         # The default stops the stream after 100,000 items, a few blocks at this size.
         export BLOCK_STREAM_MAX_BLOCK_ITEMS_TO_STREAM=2000000000
-        exec ./gradlew :simulator:runPublisherClient --console=plain
+        exec "${SIMULATOR}"
     ) >"${run_dir}/publisher.log" 2>&1 &
-    publisher_gradle_pid=$!
+    publisher_pid=$!
 }
 
 stop_publisher() {
     log "stopping the publisher"
-    # The simulator's own metrics port identifies its JVM.
-    stop_listener 16008 "${publisher_gradle_pid}"
-    publisher_gradle_pid=""
+    kill -TERM "${publisher_pid}" 2>/dev/null || true
+    wait "${publisher_pid}" 2>/dev/null || true
+    publisher_pid=""
 }
 
 run_storm() {
@@ -444,11 +449,20 @@ run_local_config() {
     stop_node
 }
 
+# Builds the simulator the publisher and the consumers run from, once per run of this script. The build fetches the
+# consensus node protos from GitHub, so a dropped connection gets two more tries.
 build_simulator() {
-    local run_dir="$1"
-    log "building the simulator for the consumers"
-    (cd "${REPO_ROOT}" && ./gradlew :simulator:installDist --console=plain) >"${run_dir}/simulator-build.log" 2>&1 ||
-        die "simulator build failed, see ${run_dir}/simulator-build.log"
+    local run_dir="$1" attempt
+    [[ -z "${simulator_built}" ]] || return 0
+    for attempt in 1 2 3; do
+        log "building the simulator (attempt ${attempt})"
+        if (cd "${REPO_ROOT}" && ./gradlew :simulator:installDist --console=plain) \
+            >"${run_dir}/simulator-build.log" 2>&1; then
+            simulator_built=true
+            return 0
+        fi
+    done
+    die "simulator build failed, see ${run_dir}/simulator-build.log"
 }
 
 # Starts `count` simulator consumers, each a live subscription from the newest block.
@@ -583,7 +597,7 @@ check_removed_setting_warning() {
 cleanup() {
     stop_consumers
     stop_scraper
-    [[ -z "${publisher_gradle_pid}" ]] || stop_publisher
+    [[ -z "${publisher_pid}" ]] || stop_publisher
     [[ -z "${node_gradle_pid}" && -z "${node_container_running}" ]] || stop_node
 }
 
