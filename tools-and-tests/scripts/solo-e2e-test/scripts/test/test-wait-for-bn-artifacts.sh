@@ -3,7 +3,7 @@
 #
 # Fixture-based unit tests for wait-for-bn-artifacts.sh.
 #
-# Runs without network: overrides probe_chart_values, probe_maven_jar and sleep with stubs
+# Runs without network: overrides probe_chart_values, probe_chart_default_profile, probe_maven_jar and sleep with stubs
 # driven by the variables below.
 # Exit 0 on all-pass, 1 on any failure.
 
@@ -19,6 +19,7 @@ trap 'rm -rf "${STATE_DIR}"' EXIT
 
 CHART_PRESENT=true
 PLUGIN_NAMES="backfill,block-access-service"
+PROFILE_NAMES=""      # lfh profile list served when values.yaml has no names entry (null default)
 MISSING_JARS=""       # space-separated jar names the Maven probe reports missing
 MISSING_ONCE=false    # when true, MISSING_JARS are missing only on the first chart probe
 
@@ -29,6 +30,10 @@ function probe_chart_values {
   # An empty PLUGIN_NAMES stands for a chart whose names entry the sed pattern cannot read.
   [[ -z "${PLUGIN_NAMES}" ]] || printf '  names: "%s"\n' "${PLUGIN_NAMES}"
   printf '  mavenImage: "maven"\n'
+}
+
+function probe_chart_default_profile {
+  [[ -z "${PROFILE_NAMES}" ]] || printf 'plugins:\n  names: "%s"\n' "${PROFILE_NAMES}"
 }
 
 function probe_maven_jar {
@@ -46,6 +51,7 @@ function sleep { :; }
 function reset_stubs {
   CHART_PRESENT=true
   PLUGIN_NAMES="backfill,block-access-service"
+  PROFILE_NAMES=""
   MISSING_JARS=""
   MISSING_ONCE=false
   : > "${STATE_DIR}/chart-probes"
@@ -125,6 +131,20 @@ out=$(wait_for_bn_artifacts v0.41.0-rc1 0 0 2> /dev/null) || rc=1
 expect_rc "unreadable names returns 1" 1 "${rc}"
 expect_contains "unreadable names is reported" "${out}" "plugins.names in chart"
 expect_rc "no jar is probed" 0 "$(wc -l < "${STATE_DIR}/jar-probes")"
+
+echo "[8] Null plugins.names default is read from the lfh profile file"
+reset_stubs
+PLUGIN_NAMES=""
+PROFILE_NAMES="backfill,block-access-service"
+rc=0
+wait_for_bn_artifacts v0.41.0-rc1 0 0 2> /dev/null || rc=1
+expect_rc "null default resolves via profile" 0 "${rc}"
+expect_rc "profile jars are probed" 2 "$(wc -l < "${STATE_DIR}/jar-probes")"
+MISSING_JARS="backfill"
+rc=0
+out=$(wait_for_bn_artifacts v0.41.0-rc1 0 0 2> /dev/null) || rc=1
+expect_rc "missing profile jar returns 1" 1 "${rc}"
+expect_contains "missing profile jar is reported" "${out}" "org.hiero.block-node:backfill:0.41.0-rc1"
 
 echo
 echo "RESULT: ${passed} passed, ${failed} failed"
