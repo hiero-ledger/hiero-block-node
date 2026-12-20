@@ -2,6 +2,8 @@
 
 This document describes what changes between [record streams](./glossary.md#record-stream) and [block streams](./glossary.md#block-stream) from a Mirror Node operator's perspective, so an operator can assess migration impact and plan their upgrade. The companion document for the consensus-side cutover narrative - phase sequence, [Wrapped Record Block (WRB)](./glossary.md#wrb-wrapped-record-block) construction, [Jumpstart Data](./glossary.md#jumpstart-data), error handling - is [Cutover-Process.md](./Cutover-Process.md). For the configuration steps to subscribe a Mirror Node to a Block Node, see [Connecting a Mirror Node to a Block Node](./operations/connecting-a-mirror-node-to-a-block-node.md).
 
+For the cutover dates, the minimum Mirror Node version, and the Mirror Node settings an operator needs, see the Mirror Node [cutover guide](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/docs/cutover.md). That guide is maintained by the Mirror Node team and is the source of truth for those details.
+
 ---
 
 ## Why record streams are being replaced
@@ -22,7 +24,7 @@ The shift is in the source. A Mirror Node ingests the same logical content - tra
 | Encoding           | Record file (`.rcd`) + sidecar + signature files | `BlockItem` messages in a single stream                                                                                                                                    |
 | Verification       | Per-node RSA signatures, majority verification   | Single TSS aggregated signature per block, verified against the network's Ledger ID (the TSS library checks WRAPS against what it embeds, the same for all Hiero networks) |
 | Source discovery   | Operator-configured cloud-bucket source          | On-chain registry per [HIP-1137](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1137.md) or operator-supplied list                          |
-| Trigger for switch | Manual reconfiguration                           | Automatic per [HAPI version](./glossary.md#hapi-version) (Mirror Node v0.155+)                                                                                             |
+| Trigger for switch | Manual reconfiguration                           | Automatic per [HAPI version](./glossary.md#hapi-version), on a Mirror Node at or above the minimum version in the cutover guide linked above                               |
 
 For configuration steps and the property table, see [Connecting a Mirror Node to a Block Node](./operations/connecting-a-mirror-node-to-a-block-node.md). For the operator-visible behaviour of a Block Node subscription, see [Mirror Node Integration](./mirror-node-integration.md).
 
@@ -30,7 +32,7 @@ For configuration steps and the property table, see [Connecting a Mirror Node to
 
 ## Data equivalence
 
-The Mirror Node importer composes `BlockItem` messages back into the same transaction-and-result shape it consumed from record files. The mapping below traces the importer's `BlockStreamReaderImpl` and `BlockFileTransformer` for the current `hiero-mirror-node@fb39e329b8`.
+The Mirror Node importer composes `BlockItem` messages back into the same transaction-and-result shape it consumed from record files. The mapping below traces the importer's `BlockStreamReaderImpl` and `BlockFileTransformer` as of `hiero-mirror-node@fb39e329b8`.
 
 |        Record stream artifact         |                        Block stream item(s)                        |                                                                                                                                                                                                                                                                          Notes                                                                                                                                                                                                                                                                           |
 |---------------------------------------|--------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -60,7 +62,7 @@ Items present in the block stream that had no record-stream counterpart:
 
 ## Cutover sequence
 
-[HIP-1193](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1193.md) defines the cutover in phases rather than at fixed release numbers. The phases below follow the HIP's specification. The HAPI-version trigger that the Mirror Node uses to detect the boundary is `0.76.0` by default in `hiero-mirror-node@fb39e329b8` - operators should not change this without coordination with the network.
+[HIP-1193](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1193.md) defines the cutover in phases rather than at fixed release numbers. The phases below follow the HIP's specification. The Mirror Node detects the boundary itself from the network's HAPI version; operators should not change the trigger version without coordination with the network.
 
 ### Preparation phase
 
@@ -69,7 +71,7 @@ This is the release on the consensus network before the cutover boundary. Two th
 - **Ledger ID generation.** Consensus nodes perform the TSS ceremony specified in [HIP-1398](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1398.md) and externalize the Ledger ID via a synthetic
   `LedgerIdPublicationTransaction` (defined in [HIP-1200](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1200.md)). The Ledger ID identifies the network's chain of trust and is what consumers use to
   verify the network's TSS signature on every subsequent block.
-- **Mirror Node v0.155+ ships the auto-detect logic.** Operators on earlier versions must upgrade in order for automatic switching to occur.
+- **Mirror Node upgrade.** Operators upgrade to at least the minimum version in the Mirror Node [cutover guide](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/docs/cutover.md); an older Mirror Node stops ingesting new data at cutover.
 
 The block stream is not yet produced during this phase; the Mirror Node continues ingesting from cloud storage.
 
@@ -84,13 +86,11 @@ The boundary is a single network-update event, described in [HIP-1193](https://g
 5. The first block of the block stream is produced. It binds the root hash of the final-record WRB as its previous-block hash (carried via the `BlockProof`'s signed merkle linkage), providing cryptographic continuity across the format change.
 6. Consensus nodes stop producing record, event, and signature streams and start pushing block streams to configured Block Nodes.
 
-From the Mirror Node side: the importer's cutover service polls for block-stream data once the network's HAPI version reaches the configured threshold (`cutover.hapiVersion` default `0.76.0`). When block-stream data appears, the Mirror Node automatically switches its source from cloud storage to Block Node subscription.
+From the Mirror Node side: the importer's cutover service polls for block-stream data once the network's HAPI version reaches the configured threshold (`cutover.hapiVersion`). When block-stream data appears, the Mirror Node automatically switches from record files to the block stream, read from Block Nodes, with cloud storage as a fallback.
 
 ### Post-cutover
 
-The network produces only the block stream. Mirror Nodes consume it from Block Nodes via gRPC. The legacy record-stream cloud buckets are no longer written to. The Mirror Node continues to operate without further operator intervention.
-
-> Note, an operator is not expected to set `cutover.enabled`, `cutover.firstStage.*`, or any other cutover property on a stock Mirror Node v0.155+ deployment. The defaults are correct for the network the Mirror Node is connected to.
+The network produces only the block stream. Mirror Nodes consume it from Block Nodes via gRPC. The legacy record-stream cloud buckets are no longer written to. The Mirror Node keeps ingesting through the cutover without operator intervention; for the setting to persist once the cutover completes, see the Mirror Node [cutover guide](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/docs/cutover.md).
 
 ---
 

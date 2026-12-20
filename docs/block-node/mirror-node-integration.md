@@ -48,7 +48,7 @@ Over the wire the pattern is: `block_items + end_of_block` repeated per block, f
 |             Code             | Value |                                                       Meaning                                                       |
 |------------------------------|-------|---------------------------------------------------------------------------------------------------------------------|
 | `UNKNOWN`                    | `0`   | Reserved sentinel; the server MUST NOT return this. If observed, treat as a server-side defect.                     |
-| `SUCCESS`                    | `1`   | Stream ended normally; all requested blocks were sent or the connection lifetime limit was reached.                 |
+| `SUCCESS`                    | `1`   | Stream ended normally; all requested blocks were sent, or the session reached the idle session limit.               |
 | `INVALID_REQUEST`            | `2`   | Defined for the protocol; the subscriber implementation does not return it.                                         |
 | `ERROR`                      | `3`   | Block Node encountered an internal error and cannot continue. Client MAY retry.                                     |
 | `INVALID_START_BLOCK_NUMBER` | `4`   | `start_block_number` is negative or outside the allowed range (including beyond the future-window).                 |
@@ -57,7 +57,7 @@ Over the wire the pattern is: `block_items + end_of_block` repeated per block, f
 
 ## Connecting to multiple Block Nodes
 
-A Mirror Node should be configured to subscribe to more than one Block Node. The Mirror Node holds the full list as a configured array under `hiero.mirror.importer.block.nodes[]` and chooses which node to use according to a scheduler strategy - by default, `PRIORITY_THEN_LATENCY`. Each entry carries a `priority` (lower is higher priority) and a list of `endpoints`, each with a `host`, a `port`, the Block Node APIs it serves (`apis`), and an optional `requiresTls` flag.
+A Mirror Node should be configured to subscribe to more than one Block Node. The Mirror Node discovers Tier 1 Block Nodes registered on-chain automatically, adds any Block Nodes listed under `hiero.mirror.importer.block.nodes[]`, and chooses which node to use according to a scheduler strategy - by default, `PRIORITY_THEN_LATENCY`. Each entry carries a `priority` (lower is higher priority) and a list of `endpoints`, each with a `host`, a `port`, the Block Node APIs it serves (`apis`), and an optional `requiresTls` flag.
 
 The selection rules at a glance:
 
@@ -82,7 +82,7 @@ If a Mirror Node falls behind the live stream, the Block Node silently switches 
 
 ### Reconnection is the client's responsibility
 
-The Block Node closes the gRPC stream when (a) a finite requested range is fully served, (b) the connection reaches the connection lifetime limit configured for that Block Node, (c) an internal error or runtime exception is raised, or (d) the client disconnects. In every case other than (d), the Mirror Node must implement reconnection logic, typically with exponential backoff and a fresh [`serverStatus`](./glossary.md#serverstatus) check before each retry. The Mirror Node's importer ships with this logic built in and tunes it through the `block.stream.*` properties. See the [Connecting a Mirror Node to a Block Node](./operations/connecting-a-mirror-node-to-a-block-node.md#step-4-handle-disconnects-and-gaps) guide for the operator-facing details.
+The Block Node closes the gRPC stream when (a) a finite requested range is fully served, (b) the session sends nothing for the idle session limit configured for that Block Node (`subscriber.idleSessionTimeoutSeconds`, about 30 minutes by default), (c) an internal error or runtime exception is raised, or (d) the client disconnects. In every case other than (d), the Mirror Node must implement reconnection logic, typically with exponential backoff and a fresh [`serverStatus`](./glossary.md#serverstatus) check before each retry. The Mirror Node's importer ships with this logic built in and tunes it through the `block.stream.*` properties. See the [Connecting a Mirror Node to a Block Node](./operations/connecting-a-mirror-node-to-a-block-node.md#step-4-handle-disconnects-and-gaps) guide for the operator-facing details.
 
 ## Further reading
 
