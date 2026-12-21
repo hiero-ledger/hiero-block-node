@@ -224,6 +224,24 @@ jobs:
           expect_fail "cannot be shared by 2 replicas" --set replicaCount=2
           expect_fail 'pv.type must be one of hostPath, local, got "nfs"' --set blockNode.persistence.live.pv.type=nfs
 
+      - name: Verify replicaCount render
+        if: steps.render-needed.outputs.needed == 'true'
+        run: |
+          expect_replicas() {
+            local expected=$1
+            shift
+            local got
+            got=$(helm template replicas-render-test charts/block-node-server \
+              --show-only templates/statefulset.yaml "$@" | sed -n 's/^  replicas: //p')
+            if [[ "$got" != "$expected" ]]; then
+              echo "::error::expected replicas: $expected for '$*', got: '$got'"
+              exit 1
+            fi
+          }
+          expect_replicas 1
+          expect_replicas 0 --set replicaCount=0
+          expect_replicas 2 --set replicaCount=2
+
   plugins-profile-render-test:
     timeout-minutes: 10
     name: Plugins Profile Selector Render Test
