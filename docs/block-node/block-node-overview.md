@@ -124,4 +124,5 @@ Block Node operators are responsible for:
 
 - [Deploy with Solo Provisioner](./operations/solo-weaver-single-node-k8s-deployment.md) — step-by-step instructions for deploying a single Block Node instance on a cloud VM using Solo Provisioner (recommended).
 - [Deploy on Bare Metal (Kubernetes)](./operations/single-node-k8s-deployment.md) — instructions for deploying the Block Node Server Helm chart in a single-node Kubernetes environment.
+- [Setting Up Block Nodes in a Network](./operations/setting-up-block-nodes-in-a-network.md) - connect several Block Nodes to the Consensus Nodes and the Mirror Node of a private network, with failover and backfill between Block Nodes.
 - [Load Testing with Solo and NLG](./operations/load-testing-a-deployed-block-node-using-solo-and-nlg.md) — validate Block Node capacity with production-scale load before connecting to the live network.
