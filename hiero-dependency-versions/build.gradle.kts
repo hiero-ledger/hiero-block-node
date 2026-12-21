@@ -5,7 +5,7 @@ dependencies {
 }
 
 dependencies.constraints {
-    val daggerVersion = "2.60.1"
+    val daggerVersion = "2.61"
     val grpcIoVersion = "1.85.1"
     val hederaCryptographyVersion = "3.29.1"
     val helidonVersion = "4.5.6"
