@@ -318,7 +318,7 @@ Chart-managed or existing PVC name; empty when the StatefulSet should use a volu
 {{- fail (printf "%s.pv.nodeAffinity is required when pv.type is local" $path) -}}
 {{- end -}}
 {{- $modes := default (list "ReadWriteOnce") $cfg.pv.accessModes -}}
-{{- $replicas := int (default 1 .root.Values.replicaCount) -}}
+{{- $replicas := int .root.Values.replicaCount -}}
 {{- if and (gt $replicas 1) (or (has "ReadWriteOnce" $modes) (has "ReadWriteOncePod" $modes)) -}}
 {{- fail (printf "%s.pv.accessModes %v cannot be shared by %d replicas" $path $modes $replicas) -}}
 {{- end -}}
