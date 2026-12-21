@@ -16,7 +16,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   internal-links:
@@ -115,6 +114,9 @@ jobs:
     name: External links — full scan (advisory)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: hl-bn-lin-md
+    permissions:
+      contents: read
+      issues: write
     continue-on-error: true
     steps:
       - name: Harden the runner

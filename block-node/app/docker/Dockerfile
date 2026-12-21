@@ -10,7 +10,7 @@ ARG SOURCE_DATE_EPOCH="0"
 # Setup Builder Image
 #
 ########################################################################################################################
-FROM eclipse-temurin:25.0.5.1_2-jre-ubi10-minimal AS base-image
+FROM eclipse-temurin:25.0.5.1_2-jre-ubi10-minimal@sha256:f0805a891c26729551234c2e14ee72875bbb43219667d05835b70ab1cb598dad AS base-image
 # Define Build Arguments
 ARG SOURCE_DATE_EPOCH
 ARG UID=2000
@@ -120,7 +120,7 @@ COPY --from=catalog --chown=2000:2000 . app-${VERSION}/plugin-catalog/
 # no "|| sleep 30d" so a bad BN_PLUGINS crash-loops
 ENTRYPOINT ["/bin/bash", "-c", "${BN_WORKDIR}/app-${VERSION}/bin/app"]
 
-FROM busybox:1.37 AS plugins
+FROM busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028 AS plugins
 ARG VERSION
 ARG PLUGINS
 ENV PLUGIN_CATALOG_DIR=/plugin-catalog
