@@ -116,6 +116,9 @@ public final class LiveStreamPublisherManager implements StreamPublisherManager 
     private volatile ScheduledFuture<Boolean> publisherUnavailabilityTimeoutFuture;
     /// nanoTime of the last penalty-count reset (tumbling window).
     private long lastPenaltyResetNanos;
+    /// True when the previous flow-control refresh applied an aggregate pause. Only touched by
+    /// the refresh task. The next refresh lifts the pause instead of counting the cleared budgets.
+    private boolean aggregatePauseApplied;
     /// Scheduled handle for the flow-control refresh task. Visible for testing.
     volatile ScheduledFuture<?> flowControlRefreshFuture;
     /// The refresh body run by the scheduled task. Visible for testing, so tests can inject failures.
@@ -1406,6 +1409,28 @@ public final class LiveStreamPublisherManager implements StreamPublisherManager 
             lastPenaltyResetNanos = nowNanos;
         }
 
+        // 1b. Lift an aggregate pause applied on the previous interval. The budgets it cleared
+        //     to 0 were withheld, not consumed, so counting them in step 2 would see every
+        //     handler as fully used and re-apply the pause forever once there are at least
+        //     totalBudget / perHandlerBudget handlers. Refill once and skip streak updates.
+        if (aggregatePauseApplied) {
+            aggregatePauseApplied = false;
+            for (final Map.Entry<Long, PublisherHandler> entry : handlers.entrySet()) {
+                final PublisherHandler handler = entry.getValue();
+                final HandlerFlowState state = handlerFlowState.get(entry.getKey());
+                final long currentBudget = handler.getMessageBudget();
+                if (state == null || currentBudget == Long.MIN_VALUE) {
+                    continue;
+                }
+                if (state.isPenalized(nowNanos)) {
+                    handler.setMessageBudget(currentBudget, MESSAGE_BUDGET_PENALTY_FLAG_VALUE);
+                } else {
+                    handler.setMessageBudget(currentBudget, perHandlerBudget);
+                }
+            }
+            return;
+        }
+
         // 2. Single pass: snapshot budget values and compute aggregate consumed.
         //    Snapshot so that the aggregate check and per-handler decisions use
         //    a consistent view (budget values can only decrease between reads).
@@ -1430,6 +1455,7 @@ public final class LiveStreamPublisherManager implements StreamPublisherManager 
                     handler.clearMessageBudget();
                 }
             }
+            aggregatePauseApplied = true;
             metrics.flowControlAggregatePauses().increment();
             LOGGER.log(
                     DEBUG,

@@ -4,6 +4,7 @@ package org.hiero.block.node.stream.publisher;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.swirlds.config.api.Configuration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -206,6 +207,81 @@ class LiveStreamPublisherManagerFlowControlTest {
             }
 
             assertThat(managerMetrics.flowControlPenaltiesApplied().get()).isZero();
+        }
+    }
+
+    // =========================================================================
+    // Aggregate pause release tests
+    // =========================================================================
+
+    /// Tests that an aggregate pause lasts one interval, even when enough handlers are
+    /// connected that their cleared budgets alone add up to the aggregate limit.
+    @Nested
+    @DisplayName("Aggregate Pause Release Tests")
+    class AggregatePauseReleaseTests {
+
+        private static final int HANDLER_COUNT = 10;
+        private static final long PER_HANDLER_BUDGET = 100L;
+
+        private TestThreadPoolManager<BlockingExecutor, ScheduledBlockingExecutor> threadPoolManager;
+        private List<PublisherHandler> handlers;
+        private MetricsHolder managerMetrics;
+
+        @BeforeEach
+        void setup() {
+            // Default budgets: 10 handlers x 100 messages reach the 1000 aggregate limit.
+            final Map<String, String> overrides = Map.of(
+                    "producer.perHandlerMessageBudget", String.valueOf(PER_HANDLER_BUDGET),
+                    "producer.totalMessageBudgetPerInterval", "1000",
+                    "producer.consecutiveFullBudgetIntervalsForPenalty", "10");
+            final Configuration config = TestStreamPublisherManager.createTestConfiguration(overrides);
+            threadPoolManager = new TestThreadPoolManager<>(
+                    new BlockingExecutor(new LinkedBlockingQueue<>()),
+                    new ScheduledBlockingExecutor(new LinkedBlockingQueue<>()));
+            final SimpleInMemoryHistoricalBlockFacility historicalBlockFacility =
+                    new SimpleInMemoryHistoricalBlockFacility();
+            final TestBlockMessagingFacility messagingFacility = new TestBlockMessagingFacility();
+            final BlockNodeContext context =
+                    generateContext(config, historicalBlockFacility, threadPoolManager, messagingFacility);
+            historicalBlockFacility.init(context, null);
+            final MetricRegistry registry = MetricRegistry.builder().build();
+            managerMetrics = MetricsHolder.createMetrics(registry);
+            final PublisherHandler.MetricsHolder handlerMetrics =
+                    PublisherHandler.MetricsHolder.createMetrics(registry);
+            final LiveStreamPublisherManager manager =
+                    new LiveStreamPublisherManager(context, managerMetrics, List.of());
+            handlers = new ArrayList<>();
+            for (int i = 0; i < HANDLER_COUNT; i++) {
+                handlers.add(
+                        manager.addHandler(new TestResponsePipeline<PublishStreamResponse>(), handlerMetrics, null));
+            }
+        }
+
+        @Test
+        @DisplayName(
+                "aggregatePauseLiftsOnNextInterval - all handler budgets are refilled one interval after the pause")
+        void aggregatePauseLiftsOnNextInterval() {
+            // Every handler uses its whole budget in one interval: 10 x 100 = 1000.
+            handlers.forEach(PublisherHandler::clearMessageBudget);
+
+            threadPoolManager.scheduledExecutor().executeSerially();
+            assertThat(managerMetrics.flowControlAggregatePauses().get()).isEqualTo(1L);
+            assertThat(handlers)
+                    .allSatisfy(h -> assertThat(h.getMessageBudget()).isZero());
+
+            // No messages are sent while paused. The next interval must lift the pause.
+            threadPoolManager.scheduledExecutor().executeSerially();
+            assertThat(handlers)
+                    .allSatisfy(h -> assertThat(h.getMessageBudget()).isEqualTo(PER_HANDLER_BUDGET));
+
+            // And it must stay lifted while the handlers stay idle.
+            for (int i = 0; i < 5; i++) {
+                threadPoolManager.scheduledExecutor().executeSerially();
+            }
+            assertThat(managerMetrics.flowControlAggregatePauses().get()).isEqualTo(1L);
+            assertThat(managerMetrics.flowControlPenaltiesApplied().get()).isZero();
+            assertThat(handlers)
+                    .allSatisfy(h -> assertThat(h.getMessageBudget()).isEqualTo(PER_HANDLER_BUDGET));
         }
     }
 
