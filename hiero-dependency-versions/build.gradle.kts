@@ -8,7 +8,7 @@ dependencies.constraints {
     val daggerVersion = "2.60.1"
     val grpcIoVersion = "1.85.1"
     val hederaCryptographyVersion = "3.29.1"
-    val helidonVersion = "4.5.6"
+    val helidonVersion = "4.5.8"
     val pbjVersion = pluginVersions.version("com.hedera.pbj.pbj-compiler")
     val protobufVersion = "4.35.1"
     val hederaVersion = "0.80.0-alpha.4"
