@@ -81,7 +81,7 @@ jobs:
           egress-policy: audit
 
       - name: Setup Node, Java, checkout code and harden runner
-        uses: PandasWhoCode/initialize-github-job@74303607c68fe88ff9b7bfc05c40ca948fa04b13 # v1.5.0
+        uses: PandasWhoCode/initialize-github-job@b6de8114bbf2e8b2e6d8b01841152793a9a60b0f # v2.0.1
         with:
           checkout: "true"
           checkout-token: "${{ secrets.GITHUB_TOKEN }}"
