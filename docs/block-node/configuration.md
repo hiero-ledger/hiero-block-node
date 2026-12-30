@@ -275,6 +275,8 @@ for the JSON schema.
 | FILES_HISTORIC_BLOCK_RETENTION_THRESHOLD           | Number of zips to retain. 0 means keep indefinitely.                                                            |                                   0 |
 | FILES_HISTORIC_MAX_FILES_PER_DIR                   | Max files per directory, as a number of digits, to avoid filesystem issues.                                     |                                   3 |
 | FILES_HISTORIC_STAGED_BLOCK_NOTIFICATIONS_ENABLED  | Send a Persisted Notification for every block as soon as it is staged, instead of once per completed zip batch. |                               false |
+| FILES_HISTORIC_CACHED_ZIP_ACCESSOR_ENABLED         | Share a small cache of open zip archives across block reads instead of reopening the archive for every block.   |                               false |
+| FILES_HISTORIC_MAX_CACHED_ZIP_ARCHIVES             | Maximum archives cached, in use or idle. Set to about the number of concurrent readers plus one.                |                                   4 |
 
 > **Retention arithmetic:** Effective blocks retained = `FILES_HISTORIC_BLOCK_RETENTION_THRESHOLD` × 10^`FILES_HISTORIC_POWERS_OF_TEN_PER_ZIP_FILE_CONTENTS`.
 > Example: `FILES_HISTORIC_BLOCK_RETENTION_THRESHOLD=5` with `FILES_HISTORIC_POWERS_OF_TEN_PER_ZIP_FILE_CONTENTS=4` retains 50,000 blocks.

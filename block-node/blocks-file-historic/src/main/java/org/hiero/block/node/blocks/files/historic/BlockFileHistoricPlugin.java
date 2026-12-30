@@ -73,6 +73,16 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Verif
     public static final MetricKey<ObservableGauge> METRIC_FILES_HISTORIC_TOTAL_BYTES_STORED = MetricKey.of(
                     "files_historic_total_bytes_stored", ObservableGauge.class)
             .addCategory(METRICS_CATEGORY);
+    /** Metric key for the number of reads served from a cached zip archive */
+    public static final MetricKey<LongCounter> METRIC_FILES_HISTORIC_ZIP_CACHE_HITS =
+            MetricKey.of("files_historic_zip_cache_hits", LongCounter.class).addCategory(METRICS_CATEGORY);
+    /** Metric key for the number of reads that opened a zip archive for the cache */
+    public static final MetricKey<LongCounter> METRIC_FILES_HISTORIC_ZIP_CACHE_MISSES =
+            MetricKey.of("files_historic_zip_cache_misses", LongCounter.class).addCategory(METRICS_CATEGORY);
+    /** Metric key for the number of zip filesystems the cache holds open */
+    public static final MetricKey<ObservableGauge> METRIC_FILES_HISTORIC_ZIP_CACHE_OPEN_HANDLES = MetricKey.of(
+                    "files_historic_zip_cache_open_handles", ObservableGauge.class)
+            .addCategory(METRICS_CATEGORY);
 
     /** A message logged when gaps are encountered while archiving */
     private static final String GAP_FOUND_MESSAGE =
@@ -107,13 +117,8 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Verif
     private Path linksRootPath;
     /** Path where we create zip files before moving them to the links root path */
     private Path zipWorkRootPath;
-    // Metrics
-    /** Counter for blocks written to the historic tier */
-    private LongCounter.Measurement blocksWrittenCounter;
-    /** Counter for blocks read from the historic tier */
-    private LongCounter.Measurement blocksReadCounter;
-    /** Counter for failed zip deletions from the historic tier */
-    private LongCounter.Measurement zipsDeletedFailedCounter;
+    /** The counters of this plugin */
+    private MetricsHolder metrics;
 
     // ==== BlockProviderPlugin Methods ================================================================================
 
@@ -154,7 +159,12 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Verif
             zipMoveExecutorService = context.threadPoolManager().createSingleThreadExecutor("FilesHistoricZipMove");
             renameOldFormatArchives(config.rootPath());
             deleteStrayAccessorLinks(config.rootPath());
-            zipBlockArchive = new ZipBlockArchive(context, config);
+            zipBlockArchive = new ZipBlockArchive(
+                    context, config, metrics.zipCacheHitsCounter(), metrics.zipCacheMissesCounter());
+            context.metricRegistry()
+                    .register(ObservableGauge.builder(METRIC_FILES_HISTORIC_ZIP_CACHE_OPEN_HANDLES)
+                            .setDescription("Zip filesystems the files.historic archive cache holds open"))
+                    .observe(zipBlockArchive::openHandleCount);
             // get the first and last block numbers from the zipBlockArchive
             final long firstZippedBlock = zipBlockArchive.minStoredBlockNumber();
             final long latestZippedBlock = zipBlockArchive.maxStoredBlockNumber();
@@ -290,18 +300,7 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Verif
      * Initialize metrics for this plugin.
      */
     private void initMetrics(MetricRegistry metricRegistry) {
-        blocksWrittenCounter = metricRegistry
-                .register(LongCounter.builder(METRIC_FILES_HISTORIC_BLOCKS_WRITTEN)
-                        .setDescription("Blocks written to files.historic provider"))
-                .getOrCreateNotLabeled();
-        blocksReadCounter = metricRegistry
-                .register(LongCounter.builder(METRIC_FILES_HISTORIC_BLOCKS_READ)
-                        .setDescription("Blocks read from files.historic provider"))
-                .getOrCreateNotLabeled();
-        zipsDeletedFailedCounter = metricRegistry
-                .register(LongCounter.builder(METRIC_FILES_HISTORIC_ZIPS_DELETED_FAILED)
-                        .setDescription("Zips failed deletion from files.historic provider"))
-                .getOrCreateNotLabeled();
+        metrics = MetricsHolder.createMetrics(metricRegistry);
 
         metricRegistry
                 .register(ObservableGauge.builder(METRIC_FILES_HISTORIC_BLOCKS_STORED)
@@ -322,6 +321,16 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Verif
     }
 
     /**
+     * On plugin stop, close any zip archive filesystems cached by {@link ZipBlockArchive}.
+     */
+    @Override
+    public void stop() {
+        if (zipBlockArchive != null) {
+            zipBlockArchive.close();
+        }
+    }
+
+    /**
      * {@inheritDoc}
      */
     @Override
@@ -339,7 +348,7 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Verif
             return null;
         }
         // Increment the blocks read counter
-        blocksReadCounter.increment();
+        metrics.blocksReadCounter().increment();
         return zipBlockArchive.blockAccessor(blockNumber);
     }
 
@@ -541,6 +550,7 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Verif
                             // what we should decrement the total bytes stored by
                             final long zipFileSize = Files.size(zipToDelete);
                             Files.delete(zipToDelete);
+                            zipBlockArchive.evictArchive(zipToDelete);
                             totalBytesStored.addAndGet(-zipFileSize);
                             availableBlocks.remove(
                                     minBlockNumberStored, minBlockNumberStored + numberOfBlocksPerZipFile - 1);
@@ -557,13 +567,13 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Verif
                         } catch (final IOException e) {
                             // TODO(2235) Report plugin unhealthy if minimal block cannot be deleted
                             LOGGER.log(INFO, "Failed to delete zip file: %s".formatted(zipToDelete), e);
-                            zipsDeletedFailedCounter.increment();
+                            metrics.zipsDeletedFailedCounter().increment();
                         }
                     }
                 } catch (final IOException e) {
                     // TODO(2235) Report plugin unhealthy if minimal block cannot be determined
                     LOGGER.log(INFO, "Failed to determine minimal block to delete.", e);
-                    zipsDeletedFailedCounter.increment();
+                    metrics.zipsDeletedFailedCounter().increment();
                     break;
                 }
                 excess--;
@@ -589,6 +599,53 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Verif
             inProgressZipRanges.add(batchRange);
             // move the batch of blocks to a zip file (submit a task)
             zipMoveExecutorService.submit(new BatchToZipFileMover(batchRange, this));
+        }
+    }
+
+    /**
+     * The counters of this plugin.
+     *
+     * @param blocksWrittenCounter blocks written to the historic tier
+     * @param blocksReadCounter blocks read from the historic tier
+     * @param zipsDeletedFailedCounter failed zip deletions from the historic tier
+     * @param zipCacheHitsCounter reads served from a cached zip archive
+     * @param zipCacheMissesCounter reads that opened a zip archive for the cache
+     */
+    record MetricsHolder(
+            LongCounter.Measurement blocksWrittenCounter,
+            LongCounter.Measurement blocksReadCounter,
+            LongCounter.Measurement zipsDeletedFailedCounter,
+            LongCounter.Measurement zipCacheHitsCounter,
+            LongCounter.Measurement zipCacheMissesCounter) {
+
+        /**
+         * Registers the counters and returns a holder for them.
+         *
+         * @param metricRegistry the registry to register the counters with
+         * @return a new holder with all counters registered
+         */
+        static MetricsHolder createMetrics(@NonNull final MetricRegistry metricRegistry) {
+            return new MetricsHolder(
+                    metricRegistry
+                            .register(LongCounter.builder(METRIC_FILES_HISTORIC_BLOCKS_WRITTEN)
+                                    .setDescription("Blocks written to files.historic provider"))
+                            .getOrCreateNotLabeled(),
+                    metricRegistry
+                            .register(LongCounter.builder(METRIC_FILES_HISTORIC_BLOCKS_READ)
+                                    .setDescription("Blocks read from files.historic provider"))
+                            .getOrCreateNotLabeled(),
+                    metricRegistry
+                            .register(LongCounter.builder(METRIC_FILES_HISTORIC_ZIPS_DELETED_FAILED)
+                                    .setDescription("Zips failed deletion from files.historic provider"))
+                            .getOrCreateNotLabeled(),
+                    metricRegistry
+                            .register(LongCounter.builder(METRIC_FILES_HISTORIC_ZIP_CACHE_HITS)
+                                    .setDescription("Reads served from a cached handle without opening the archive"))
+                            .getOrCreateNotLabeled(),
+                    metricRegistry
+                            .register(LongCounter.builder(METRIC_FILES_HISTORIC_ZIP_CACHE_MISSES)
+                                    .setDescription("Reads that opened the archive for the cache"))
+                            .getOrCreateNotLabeled());
         }
     }
 
@@ -644,13 +701,15 @@ public final class BlockFileHistoricPlugin implements BlockProviderPlugin, Verif
                     // move the file from the work zip area to the data area by creating a hard link
                     // and then deleting the source file
                     Files.createLink(firstBlockPath.zipFilePath(), zipWorkPath);
+                    // a zip already at this path was replaced above; drop any cached filesystem still reading it
+                    plugin.zipBlockArchive.evictArchive(firstBlockPath.zipFilePath());
                     Files.deleteIfExists(zipWorkPath);
 
                     // Metrics updates
                     // Update total bytes stored with the new zip file size
                     plugin.totalBytesStored.addAndGet(zipFileSize);
                     // Increment the blocks written counter
-                    plugin.blocksWrittenCounter.increment(plugin.numberOfBlocksPerZipFile);
+                    plugin.metrics.blocksWrittenCounter().increment(plugin.numberOfBlocksPerZipFile);
                     // -----------------------------------------------
                     // @todo Remove, make staging file accessor handle this, if reasonable
                     for (long blockNumber = batchFirstBlockNumber; blockNumber <= batchLastBlockNumber; blockNumber++) {

@@ -29,6 +29,13 @@ import org.hiero.block.node.base.Loggable;
  * that by default only a single Persisted Notification is sent per successfully archived zip batch, matching the
  * plugin's legacy behavior. Note: a staged block is not retrievable via {@code block(long)} until its batch is
  * zipped.
+ * @param cachedZipAccessorEnabled whether block reads share a small cache of open zip archives
+ * ({@link CachedZipBlockAccessor}). Off by default: each read then opens the archive itself through a temporary
+ * hard link ({@link ZipBlockAccessor}).
+ * @param maxCachedZipArchives the maximum number of zip archives to keep open when
+ * {@link #cachedZipAccessorEnabled} is set. The bound counts every cached archive, in use or idle. Archives in use
+ * are never evicted, so the cache can exceed the bound while they are being read. Set this to about the number of
+ * concurrent readers plus one: a reader usually has one archive in use, and two around an archive boundary.
  */
 @ConfigData("files.historic")
 public record FilesHistoricConfig(
@@ -38,6 +45,8 @@ public record FilesHistoricConfig(
         @Loggable @ConfigProperty(defaultValue = "4") @Min(1) @Max(6) int powersOfTenPerZipFileContents,
         @Loggable @ConfigProperty(defaultValue = "0") @Min(0) long blockRetentionThreshold,
         @Loggable @ConfigProperty(defaultValue = "3") @Min(1) int maxFilesPerDir,
-        @Loggable @ConfigProperty(defaultValue = "false") boolean stagedBlockNotificationsEnabled) {
+        @Loggable @ConfigProperty(defaultValue = "false") boolean stagedBlockNotificationsEnabled,
+        @Loggable @ConfigProperty(defaultValue = "false") boolean cachedZipAccessorEnabled,
+        @Loggable @ConfigProperty(defaultValue = "4") @Min(1) int maxCachedZipArchives) {
         // spotless:on
 }

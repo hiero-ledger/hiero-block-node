@@ -232,13 +232,16 @@ Activity and utilization of the recent on‑disk tier.
 **Plugin:** `block-providers/files.historic [block-node-blocks-file-historic]`
 Activity and utilization of the historic on‑disk tier.
 
-|  Type   |                 Name                 |              Description              |
-|---------|--------------------------------------|---------------------------------------|
-| Counter | `files_historic_blocks_written`      | Blocks written to historic tier       |
-| Counter | `files_historic_blocks_read`         | Blocks read from historic tier        |
-| Gauge   | `files_historic_blocks_stored`       | Blocks stored in historic tier        |
-| Gauge   | `files_historic_total_bytes_stored`  | Bytes stored in historic tier         |
-| Counter | `files_historic_zips_deleted_failed` | Zips failed deletion in historic tier |
+|  Type   |                  Name                   |                                          Description                                          |
+|---------|-----------------------------------------|-----------------------------------------------------------------------------------------------|
+| Counter | `files_historic_blocks_written`         | Blocks written to historic tier                                                               |
+| Counter | `files_historic_blocks_read`            | Blocks read from historic tier                                                                |
+| Gauge   | `files_historic_blocks_stored`          | Blocks stored in historic tier                                                                |
+| Gauge   | `files_historic_total_bytes_stored`     | Bytes stored in historic tier                                                                 |
+| Counter | `files_historic_zips_deleted_failed`    | Zips failed deletion in historic tier                                                         |
+| Counter | `files_historic_zip_cache_hits`         | Reads served from a cached handle without opening the archive.                                |
+| Counter | `files_historic_zip_cache_misses`       | Reads that opened the archive, once per read however many times it retried.                   |
+| Gauge   | `files_historic_zip_cache_open_handles` | Zip filesystems the cache holds open, including retired handles that readers are still using. |
 
 ---
 

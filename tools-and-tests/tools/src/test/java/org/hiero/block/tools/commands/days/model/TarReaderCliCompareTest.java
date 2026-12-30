@@ -88,11 +88,11 @@ public class TarReaderCliCompareTest {
         Process proc = pb.start();
 
         TreeMap<String, Long> cliMap = new TreeMap<>();
-        // pattern to parse tar -tvf output lines, like:
+        // pattern to parse tar -tvf output lines from BSD tar (macOS) and GNU tar (Linux), like:
         // -rw-r--r--  0 0      0         438 Oct  8 16:19 2019-09-13T23_59_56.056644Z/node_0.0.7.rcd_sig
-        // -rw-r--r--  0 0      0         438 Oct  8 16:19 2019-09-13T23_59_56.056644Z/node_0.0.8.rcd_sig
-        // -rw-r--r--  0 0      0         438 Oct  8 16:19 2019-09-13T23_59_56.056644Z/node_0.0.9.rcd_sig
-        Pattern p = Pattern.compile("^(\\S+)\\s+\\S+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+\\S+\\s+\\d+\\s+\\S+\\s+(.+)$");
+        // -rw-r--r-- 0/0             438 2025-10-09 02:19 2019-09-13T23_59_56.056644Z/node_0.0.7.rcd_sig
+        Pattern p = Pattern.compile("^(\\S+)\\s+(?:\\S+/\\S+|\\S+\\s+\\S+\\s+\\S+)\\s+(\\d+)"
+                + "\\s+(?:\\d{4}-\\d\\d-\\d\\d\\s+\\S+|\\S+\\s+\\d+\\s+\\S+)\\s+(.+)$");
         try (BufferedReader br =
                 new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
             String line;

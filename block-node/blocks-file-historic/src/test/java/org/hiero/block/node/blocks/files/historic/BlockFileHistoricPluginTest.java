@@ -19,14 +19,17 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -53,7 +56,13 @@ import org.hiero.block.node.spi.blockmessaging.VerifiedBlockEvent;
 import org.hiero.block.node.spi.historicalblocks.BlockAccessor;
 import org.hiero.block.node.spi.historicalblocks.BlockRangeSet;
 import org.hiero.block.node.spi.historicalblocks.HistoricalBlockFacility;
+import org.hiero.metrics.core.LongMeasurementSnapshot;
+import org.hiero.metrics.core.MeasurementSnapshot;
+import org.hiero.metrics.core.MetricKey;
 import org.hiero.metrics.core.MetricRegistry;
+import org.hiero.metrics.core.MetricRegistrySnapshot;
+import org.hiero.metrics.core.MetricSnapshot;
+import org.hiero.metrics.core.MetricsExporter;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -85,7 +94,7 @@ class BlockFileHistoricPluginTest {
         // use 10 blocks per zip, assuming that the first zip file will contain
         // for example blocks 0-9, the second zip file will contain blocks 10-19
         // also we will not use compression, and we will use the jUnit temp dir
-        testConfig = new FilesHistoricConfig(dataRoot, CompressionType.NONE, 1, 10L, 3, false);
+        testConfig = new FilesHistoricConfig(dataRoot, CompressionType.NONE, 1, 10L, 3, false, false, 8);
         // build the plugin using the test environment
         toTest = new BlockFileHistoricPlugin();
         // initialize an in memory historical block facility to use for testing
@@ -108,12 +117,18 @@ class BlockFileHistoricPluginTest {
         final Entry<String, String> stagedBlockNotificationsEnabled = Map.entry(
                 "files.historic.stagedBlockNotificationsEnabled",
                 String.valueOf(testConfig.stagedBlockNotificationsEnabled()));
+        final Entry<String, String> cachedZipAccessorEnabled = Map.entry(
+                "files.historic.cachedZipAccessorEnabled", String.valueOf(testConfig.cachedZipAccessorEnabled()));
+        final Entry<String, String> maxCachedZipArchives =
+                Map.entry("files.historic.maxCachedZipArchives", String.valueOf(testConfig.maxCachedZipArchives()));
         return Map.ofEntries(
                 rootPath,
                 compression,
                 powersOfTenPerZipFileContents,
                 blockRetentionThreshold,
-                stagedBlockNotificationsEnabled);
+                stagedBlockNotificationsEnabled,
+                cachedZipAccessorEnabled,
+                maxCachedZipArchives);
     }
 
     /**
@@ -156,6 +171,16 @@ class BlockFileHistoricPluginTest {
                         .hasSize(3)
                         .containsExactlyInAnyOrder(zipWorkRoot, linksRoot, stagingRoot);
             }
+        }
+
+        /**
+         * This test aims to assert that {@link BlockFileHistoricPlugin#stop()} is safe to call even when the
+         * plugin was never started (so its {@code zipBlockArchive} field is still {@code null}).
+         */
+        @Test
+        @DisplayName("stop() is a no-op when the plugin was never started")
+        void testStopBeforeStartDoesNotThrow() {
+            assertThatNoException().isThrownBy(new BlockFileHistoricPlugin()::stop);
         }
     }
 
@@ -351,12 +376,18 @@ class BlockFileHistoricPluginTest {
             final Entry<String, String> stagedBlockNotificationsEnabled = Map.entry(
                     "files.historic.stagedBlockNotificationsEnabled",
                     String.valueOf(testConfig.stagedBlockNotificationsEnabled()));
+            final Entry<String, String> cachedZipAccessorEnabled = Map.entry(
+                    "files.historic.cachedZipAccessorEnabled", String.valueOf(testConfig.cachedZipAccessorEnabled()));
+            final Entry<String, String> maxCachedZipArchives =
+                    Map.entry("files.historic.maxCachedZipArchives", String.valueOf(testConfig.maxCachedZipArchives()));
             return Map.ofEntries(
                     rootPath,
                     compression,
                     powersOfTenPerZipFileContents,
                     blockRetentionThreshold,
-                    stagedBlockNotificationsEnabled);
+                    stagedBlockNotificationsEnabled,
+                    cachedZipAccessorEnabled,
+                    maxCachedZipArchives);
         }
 
         /**
@@ -1011,7 +1042,7 @@ class BlockFileHistoricPluginTest {
         @Test
         @DisplayName("Test happy path zip successful notification sent per staged block when enabled")
         void testZipRangeHappyPathNotificationSentPerStagedBlock() throws IOException {
-            testConfig = new FilesHistoricConfig(dataRoot, CompressionType.NONE, 1, 10L, 3, true);
+            testConfig = new FilesHistoricConfig(dataRoot, CompressionType.NONE, 1, 10L, 3, true, false, 8);
             start(toTest, testHistoricalBlockFacility, getConfigOverrides());
             // generate first 10 blocks from numbers 0-9 and add them to the
             // test historical block facility
@@ -1431,7 +1462,7 @@ class BlockFileHistoricPluginTest {
         @DisplayName("Test retention policy threshold disabled")
         void testRetentionPolicyThresholdDisabled() throws IOException {
             // change the retention policy to be disabled
-            testConfig = new FilesHistoricConfig(dataRoot, CompressionType.NONE, 1, 0L, 3, false);
+            testConfig = new FilesHistoricConfig(dataRoot, CompressionType.NONE, 1, 0L, 3, false, false, 8);
             // override the config in the plugin
             start(toTest, testHistoricalBlockFacility, getConfigOverrides());
             // generate first 150 blocks from numbers 0-149 and add them to the
@@ -1532,6 +1563,57 @@ class BlockFileHistoricPluginTest {
         }
 
         /**
+         * This test verifies that a plugin whose configuration does not mention the archive cache serves reads
+         * through {@link ZipBlockAccessor}.
+         */
+        @Test
+        @DisplayName("Test the archive cache is off when it is not configured")
+        void testArchiveCacheIsOffByDefault() {
+            final Map<String, String> overrides = new HashMap<>(getConfigOverrides());
+            overrides.remove("files.historic.cachedZipAccessorEnabled");
+            start(toTest, testHistoricalBlockFacility, overrides);
+            sendVerifiedBlockRange(0, 10);
+            pluginExecutor.executeSerially();
+
+            try (final BlockAccessor accessor = toTest.block(0)) {
+                assertThat(accessor).isInstanceOf(ZipBlockAccessor.class);
+            }
+        }
+
+        /**
+         * This test verifies that when the retention policy deletes an archive while a reader still holds an
+         * accessor for one of its blocks, that reader can finish reading the block, and the block is no longer
+         * served to later readers.
+         */
+        @Test
+        @DisplayName("Test retention deletes an archive while a block accessor is still open")
+        void testRetentionDeletesArchiveWithOpenAccessor() {
+            // serve reads through the archive cache, which is off by default
+            testConfig = new FilesHistoricConfig(dataRoot, CompressionType.NONE, 1, 10L, 3, false, true, 8);
+            start(toTest, testHistoricalBlockFacility, getConfigOverrides());
+            // fill the retention threshold exactly: blocks 0-99 in 10 archives
+            final BlockUnparsed expectedBlock =
+                    TestBlockBuilder.generateBlockWithNumber(0).blockUnparsed();
+            sendVerifiedBlockRange(0, 100);
+            pluginExecutor.executeSerially();
+            final Path firstArchive = BlockPath.computeBlockPath(testConfig, 0).zipFilePath();
+            assertThat(firstArchive).exists();
+
+            try (final BlockAccessor openAccessor = toTest.block(0)) {
+                assertThat(openAccessor).isInstanceOf(CachedZipBlockAccessor.class);
+
+                // push over the threshold, so retention deletes the archive holding blocks 0-9
+                sendVerifiedBlockRange(100, 110);
+                pluginExecutor.executeSerially();
+                assertThat(firstArchive).doesNotExist();
+                assertThat(toTest.block(0)).isNull();
+
+                // the accessor opened before the delete still reads the block
+                assertThat(openAccessor.blockUnparsed()).isEqualTo(expectedBlock);
+            }
+        }
+
+        /**
          * This test verifies that the retention policy correctly handles pre-existing archived
          * blocks that were created before plugin startup, combined with newly added blocks.
          */
@@ -1584,7 +1666,7 @@ class BlockFileHistoricPluginTest {
             // Configure plugin with allowZippingMultipleTimes = true (last parameter).
             // This special configuration allows the same batch to be re-archived when
             // duplicate notifications arrive, unlike the default idempotent behavior.
-            testConfig = new FilesHistoricConfig(dataRoot, CompressionType.NONE, 1, 10L, 3, false);
+            testConfig = new FilesHistoricConfig(dataRoot, CompressionType.NONE, 1, 10L, 3, false, false, 8);
             start(toTest, testHistoricalBlockFacility, getConfigOverrides());
 
             // Send the first set of block verification notifications (blocks 0-9).
@@ -1716,6 +1798,34 @@ class BlockFileHistoricPluginTest {
         }
     }
 
+    /** Reads the current value of a metric, which for an observable gauge is only possible through a snapshot. */
+    private static final class SnapshotReadingMetricsExporter implements MetricsExporter {
+        private Supplier<MetricRegistrySnapshot> snapshotSupplier;
+
+        @Override
+        public void setSnapshotSupplier(final Supplier<MetricRegistrySnapshot> snapshotSupplier) {
+            this.snapshotSupplier = snapshotSupplier;
+        }
+
+        /** Returns the value of the metric, or -1 if it is not registered. */
+        private long getMetricValue(final MetricKey<?> metricKey) {
+            long value = -1;
+            for (final MetricSnapshot metric : snapshotSupplier.get()) {
+                if (metric.name().equals(metricKey.name())) {
+                    for (final MeasurementSnapshot measurement : metric) {
+                        if (measurement instanceof LongMeasurementSnapshot longMeasurement) {
+                            value = longMeasurement.get();
+                        }
+                    }
+                }
+            }
+            return value;
+        }
+
+        @Override
+        public void close() {}
+    }
+
     /**
      * Regression tests.
      */
@@ -1746,19 +1856,25 @@ class BlockFileHistoricPluginTest {
             final Entry<String, String> stagedBlockNotificationsEnabled = Map.entry(
                     "files.historic.stagedBlockNotificationsEnabled",
                     String.valueOf(config.stagedBlockNotificationsEnabled()));
+            final Entry<String, String> cachedZipAccessorEnabled = Map.entry(
+                    "files.historic.cachedZipAccessorEnabled", String.valueOf(config.cachedZipAccessorEnabled()));
+            final Entry<String, String> maxCachedZipArchives =
+                    Map.entry("files.historic.maxCachedZipArchives", String.valueOf(config.maxCachedZipArchives()));
             return Map.ofEntries(
                     rootPath,
                     compression,
                     powersOfTenPerZipFileContents,
                     blockRetentionThreshold,
-                    stagedBlockNotificationsEnabled);
+                    stagedBlockNotificationsEnabled,
+                    cachedZipAccessorEnabled,
+                    maxCachedZipArchives);
         }
 
         @Test
         @DisplayName("init moves corrupted zip file without shutting down")
         void initMovesCorruptedZipWithoutShutdown() throws IOException {
             final Path corruptedRoot = dataRoot.resolve("corrupted-zip-root");
-            testConfig = new FilesHistoricConfig(corruptedRoot, CompressionType.NONE, 1, 10L, 3, false);
+            testConfig = new FilesHistoricConfig(corruptedRoot, CompressionType.NONE, 1, 10L, 3, false, false, 8);
 
             final BlockPath corruptedZipLocation = BlockPath.computeBlockPath(testConfig, 0L);
             Files.createDirectories(corruptedZipLocation.dirPath());
@@ -1786,7 +1902,7 @@ class BlockFileHistoricPluginTest {
         @DisplayName("restart keeps gaps between archived zip files in available blocks")
         void restartKeepsGapsBetweenArchivedZips() throws IOException {
             final Path gapRoot = dataRoot.resolve("gap-root");
-            testConfig = new FilesHistoricConfig(gapRoot, CompressionType.NONE, 1, 0L, 3, false);
+            testConfig = new FilesHistoricConfig(gapRoot, CompressionType.NONE, 1, 0L, 3, false, false, 8);
             final BlockFileHistoricPlugin firstPlugin = new BlockFileHistoricPlugin();
             start(firstPlugin, regressionHistoricalBlockFacility, buildConfigOverrides(testConfig));
             sendVerifiedBlocks(0, 9);
@@ -1808,7 +1924,7 @@ class BlockFileHistoricPluginTest {
         @DisplayName("restart reports exact edges for partly filled edge zip files")
         void restartReportsExactEdgesForPartialEdgeZips() throws IOException {
             final Path partialEdgeRoot = dataRoot.resolve("partial-edge-root");
-            testConfig = new FilesHistoricConfig(partialEdgeRoot, CompressionType.NONE, 1, 0L, 3, false);
+            testConfig = new FilesHistoricConfig(partialEdgeRoot, CompressionType.NONE, 1, 0L, 3, false, false, 8);
             writeZipWithBlocks(3, 9);
             writeZipWithBlocks(30, 34);
 
@@ -1817,6 +1933,129 @@ class BlockFileHistoricPluginTest {
 
             assertThat(pluginUnderTest.availableBlocks().streamRanges().toList())
                     .containsExactly(new BlockRange(3L, 9L), new BlockRange(30L, 34L));
+        }
+
+        /** With the archive cache on, its metrics follow the reads, and stopping the plugin closes every archive. */
+        @Test
+        @DisplayName("archive cache metrics follow the reads when the cache is enabled")
+        void archiveCacheMetricsFollowReads() throws IOException {
+            final Path cacheRoot = dataRoot.resolve("cache-enabled-root");
+            testConfig = new FilesHistoricConfig(cacheRoot, CompressionType.NONE, 1, 0L, 3, false, true, 8);
+            writeZipWithBlocks(0, 9);
+            final SnapshotReadingMetricsExporter exporter = new SnapshotReadingMetricsExporter();
+            final BlockFileHistoricPlugin pluginUnderTest = initWithExporter(exporter);
+
+            try (final BlockAccessor first = pluginUnderTest.block(0);
+                    final BlockAccessor second = pluginUnderTest.block(1);
+                    final BlockAccessor third = pluginUnderTest.block(2)) {
+                assertThat(first).isInstanceOf(CachedZipBlockAccessor.class);
+                assertThat(second).isInstanceOf(CachedZipBlockAccessor.class);
+                assertThat(third).isInstanceOf(CachedZipBlockAccessor.class);
+            }
+            assertArchiveCacheMetrics(exporter, 2, 1, 1);
+
+            pluginUnderTest.stop();
+            assertArchiveCacheMetrics(exporter, 2, 1, 0);
+            // a read after the stop gets no accessor and opens nothing
+            assertThat(pluginUnderTest.block(0)).isNull();
+            assertArchiveCacheMetrics(exporter, 2, 1, 0);
+        }
+
+        /**
+         * When a batch is moved to an archive that is already cached, the cached filesystem on the old file is
+         * closed by the move itself, and the next read is served from the new file.
+         */
+        @Test
+        @DisplayName("a batch move over a cached archive closes it, and reads get the new blocks")
+        void batchMoveReplacesCachedArchive() {
+            final Path replaceRoot = dataRoot.resolve("cache-replace-root");
+            testConfig = new FilesHistoricConfig(replaceRoot, CompressionType.NONE, 1, 0L, 3, false, true, 8);
+            final SnapshotReadingMetricsExporter exporter = new SnapshotReadingMetricsExporter();
+            final BlockFileHistoricPlugin pluginUnderTest = initWithExporter(exporter);
+            final BlockUnparsed oldBlock =
+                    TestBlockBuilder.generateBlockWithNumber(5).blockUnparsed();
+            final Instant newBlockTime = Instant.ofEpochSecond(1_234_567);
+            final BlockUnparsed newBlock =
+                    TestBlockBuilder.generateBlockWithNumber(5, newBlockTime).blockUnparsed();
+            assertThat(newBlock).isNotEqualTo(oldBlock);
+
+            sendVerifiedBlocks(0, 9);
+            testThreadPoolManager.executor().executeSerially();
+            try (final BlockAccessor accessor = pluginUnderTest.block(5)) {
+                assertThat(accessor).isInstanceOf(CachedZipBlockAccessor.class);
+                assertThat(accessor.blockUnparsed()).isEqualTo(oldBlock);
+            }
+            assertArchiveCacheMetrics(exporter, 0, 1, 1);
+
+            for (int i = 0; i < 10; i++) {
+                final BlockUnparsed block = TestBlockBuilder.generateBlockWithNumber(i, newBlockTime)
+                        .blockUnparsed();
+                blockMessaging.sendVerifiedBlock(new VerifiedBlockEvent(i, Bytes.EMPTY, block, BlockSource.PUBLISHER));
+            }
+            testThreadPoolManager.executor().executeSerially();
+            assertArchiveCacheMetrics(exporter, 0, 1, 0);
+
+            try (final BlockAccessor accessor = pluginUnderTest.block(5)) {
+                assertThat(accessor.blockUnparsed()).isEqualTo(newBlock);
+            }
+            assertArchiveCacheMetrics(exporter, 0, 2, 1);
+            pluginUnderTest.stop();
+        }
+
+        /** With the archive cache off, its metrics are registered and stay at zero. */
+        @Test
+        @DisplayName("archive cache metrics exist and stay at zero when the cache is disabled")
+        void archiveCacheMetricsStayAtZeroWhenDisabled() throws IOException {
+            final Path cacheRoot = dataRoot.resolve("cache-disabled-root");
+            testConfig = new FilesHistoricConfig(cacheRoot, CompressionType.NONE, 1, 0L, 3, false, false, 8);
+            writeZipWithBlocks(0, 9);
+            final SnapshotReadingMetricsExporter exporter = new SnapshotReadingMetricsExporter();
+            final BlockFileHistoricPlugin pluginUnderTest = initWithExporter(exporter);
+
+            try (final BlockAccessor accessor = pluginUnderTest.block(0)) {
+                assertThat(accessor).isInstanceOf(ZipBlockAccessor.class);
+                assertThat(accessor.blockUnparsed()).isNotNull();
+                assertArchiveCacheMetrics(exporter, 0, 0, 0);
+            }
+        }
+
+        private void assertArchiveCacheMetrics(
+                final SnapshotReadingMetricsExporter exporter,
+                final long expectedHits,
+                final long expectedMisses,
+                final long expectedOpenHandles) {
+            assertThat(exporter.getMetricValue(BlockFileHistoricPlugin.METRIC_FILES_HISTORIC_ZIP_CACHE_HITS))
+                    .as("hits")
+                    .isEqualTo(expectedHits);
+            assertThat(exporter.getMetricValue(BlockFileHistoricPlugin.METRIC_FILES_HISTORIC_ZIP_CACHE_MISSES))
+                    .as("misses")
+                    .isEqualTo(expectedMisses);
+            assertThat(exporter.getMetricValue(BlockFileHistoricPlugin.METRIC_FILES_HISTORIC_ZIP_CACHE_OPEN_HANDLES))
+                    .as("open handles")
+                    .isEqualTo(expectedOpenHandles);
+        }
+
+        /** Initializes a plugin with {@code testConfig} and a metric registry that the given exporter can read. */
+        private BlockFileHistoricPlugin initWithExporter(final SnapshotReadingMetricsExporter exporter) {
+            ConfigurationBuilder configurationBuilder =
+                    ConfigurationBuilder.create().withConfigDataType(FilesHistoricConfig.class);
+            for (final Entry<String, String> override :
+                    buildConfigOverrides(testConfig).entrySet()) {
+                configurationBuilder = configurationBuilder.withValue(override.getKey(), override.getValue());
+            }
+            final BlockNodeContext context = new BlockNodeContext(
+                    configurationBuilder.build(),
+                    MetricRegistry.builder().setMetricsExporter(exporter).build(),
+                    new TestHealthFacility(),
+                    blockMessaging,
+                    regressionHistoricalBlockFacility,
+                    this,
+                    null,
+                    testThreadPoolManager,
+                    null);
+            final BlockFileHistoricPlugin pluginUnderTest = new BlockFileHistoricPlugin();
+            pluginUnderTest.init(context, new RecordingServiceBuilder());
+            return pluginUnderTest;
         }
 
         private void writeZipWithBlocks(final long firstBlock, final long lastBlock) throws IOException {
@@ -1850,7 +2089,7 @@ class BlockFileHistoricPluginTest {
 
             // Phase 1: Start with powersOfTenPerZipFileContents = 1, which creates archives like "00.zip" (2 chars)
             FilesHistoricConfig initialConfig =
-                    new FilesHistoricConfig(mismatchRoot, CompressionType.NONE, 1, 10L, 3, false);
+                    new FilesHistoricConfig(mismatchRoot, CompressionType.NONE, 1, 10L, 3, false, false, 8);
             final BlockFileHistoricPlugin firstPlugin = new BlockFileHistoricPlugin();
             start(firstPlugin, regressionHistoricalBlockFacility, buildConfigOverrides(initialConfig));
 
@@ -1873,7 +2112,7 @@ class BlockFileHistoricPluginTest {
             // Phase 2: Restart the plugin with the same powersOfTenPerZipFileContents to make sure the
             // happy path works
 
-            testConfig = new FilesHistoricConfig(mismatchRoot, CompressionType.NONE, 1, 10L, 3, false);
+            testConfig = new FilesHistoricConfig(mismatchRoot, CompressionType.NONE, 1, 10L, 3, false, false, 8);
             final BlockFileHistoricPlugin secondPlugin = new BlockFileHistoricPlugin();
             start(secondPlugin, regressionHistoricalBlockFacility, buildConfigOverrides(testConfig));
 
@@ -1883,7 +2122,7 @@ class BlockFileHistoricPluginTest {
 
             // Phase 3: Create plugin with different powersOfTenPerZipFileContents = 3
             // This expects archives like "0000.zip" (4 chars) but will find "00.zip" (2 chars)
-            testConfig = new FilesHistoricConfig(mismatchRoot, CompressionType.NONE, 3, 10L, 3, false);
+            testConfig = new FilesHistoricConfig(mismatchRoot, CompressionType.NONE, 3, 10L, 3, false, false, 8);
             final BlockFileHistoricPlugin thirdPlugin = new BlockFileHistoricPlugin();
             start(thirdPlugin, regressionHistoricalBlockFacility, buildConfigOverrides(testConfig));
 
