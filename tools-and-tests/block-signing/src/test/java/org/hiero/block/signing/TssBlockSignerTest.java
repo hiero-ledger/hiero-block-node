@@ -129,8 +129,10 @@ class TssBlockSignerTest {
 
         /// This test aims to assert that the genesis ledger id publication the signer builds for
         /// block 0 parses as a signed transaction whose body carries the signer's ledger id and its
-        /// roster entry as a node contribution, and no history proof verification key, matching what
-        /// a consensus node publishes.
+        /// roster entry as a node contribution, and nothing else, matching what a consensus node
+        /// publishes. Re-encoding the parsed body must reproduce the signed bytes, so the signer cannot
+        /// write a field outside the schema, such as the history proof verification key (tag 2) that
+        /// the schema now reserves.
         @Test
         @DisplayName("the genesis publication carries the ledger id and roster, no verification key")
         void genesisPublicationCarriesLedgerIdAndRoster() throws ParseException {
@@ -143,7 +145,7 @@ class TssBlockSignerTest {
             final LedgerIdPublicationTransactionBody publication = body.ledgerIdPublicationOrThrow();
 
             assertThat(publication.ledgerId()).isEqualTo(tssData.ledgerId());
-            assertThat(publication.historyProofVerificationKey().length()).isZero();
+            assertThat(TransactionBody.PROTOBUF.toBytes(body)).isEqualTo(signedTransaction.bodyBytes());
             assertThat(publication.nodeContributions()).hasSize(1);
             assertThat(publication.nodeContributions().getFirst().historyProofKey())
                     .isEqualTo(

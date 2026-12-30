@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.hiero.block.tools.blocks;
 
+import static org.hiero.block.node.base.ParseHelper.standardParse;
 import static org.hiero.block.tools.blocks.model.hashing.HashingUtils.EMPTY_TREE_HASH;
 import static org.hiero.block.tools.utils.Sha256.SHA_256_HASH_SIZE;
 
@@ -34,6 +35,7 @@ import com.hedera.hapi.streams.HashAlgorithm;
 import com.hedera.hapi.streams.HashObject;
 import com.hedera.hapi.streams.RecordStreamFile;
 import com.hedera.hapi.streams.RecordStreamItem;
+import com.hedera.pbj.runtime.ParseException;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
 import com.hedera.pbj.runtime.io.stream.WritableStreamingData;
 import java.io.IOException;
@@ -460,23 +462,34 @@ public final class TestBlockFactory {
         return new Block(items);
     }
 
-    /** Returns a copy with a LedgerIdPublication transaction added, for TssEnablementValidation tests. */
-    public static Block withLedgerIdPublication(Block block, Bytes ledgerId, Bytes wrapsVerificationKey) {
+    /**
+     * Returns a copy with a LedgerIdPublication transaction added, for TssEnablementValidation tests.
+     * The publication is the one a consensus node before 0.80 wrote: it still carries the given
+     * history proof verification key as field 2, now reserved.
+     */
+    public static Block withLedgerIdPublication(Block block, Bytes ledgerId, Bytes historicVerificationKey)
+            throws ParseException {
         List<BlockItem> items = new ArrayList<>();
         for (BlockItem item : block.items()) {
             if (item.hasRecordFile()) {
                 RecordFileItem rfi = item.recordFileOrThrow();
                 RecordStreamFile rsf = rfi.recordFileContentsOrThrow();
                 List<RecordStreamItem> rsis = new ArrayList<>(rsf.recordStreamItems());
-                LedgerIdPublicationTransactionBody pubBody = LedgerIdPublicationTransactionBody.newBuilder()
-                        .ledgerId(ledgerId)
-                        .historyProofVerificationKey(wrapsVerificationKey)
-                        .nodeContributions(List.of(LedgerIdNodeContribution.newBuilder()
-                                .nodeId(0)
-                                .weight(1000)
-                                .historyProofKey(Bytes.wrap(new byte[] {0xA}))
-                                .build()))
-                        .build();
+                Bytes currentPublication = LedgerIdPublicationTransactionBody.PROTOBUF.toBytes(
+                        LedgerIdPublicationTransactionBody.newBuilder()
+                                .ledgerId(ledgerId)
+                                .nodeContributions(List.of(LedgerIdNodeContribution.newBuilder()
+                                        .nodeId(0)
+                                        .weight(1000)
+                                        .historyProofKey(Bytes.wrap(new byte[] {0xA}))
+                                        .build()))
+                                .build());
+                Bytes removedKeyField = Bytes.merge(
+                        Bytes.wrap(new byte[] {0x12, (byte) historicVerificationKey.length()}),
+                        historicVerificationKey);
+                // Field 2 is kept as an unknown field, which PBJ writes back when the block is serialized
+                LedgerIdPublicationTransactionBody pubBody = standardParse(
+                        LedgerIdPublicationTransactionBody.PROTOBUF, Bytes.merge(currentPublication, removedKeyField));
                 TransactionBody txBody = TransactionBody.newBuilder()
                         .ledgerIdPublication(pubBody)
                         .build();

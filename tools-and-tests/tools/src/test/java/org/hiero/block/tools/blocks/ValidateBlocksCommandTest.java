@@ -588,7 +588,7 @@ class ValidateBlocksCommandTest {
     @Test
     void ledgerIdPublication_writesTssBootstrapFile() throws Exception {
         Bytes ledgerId = Bytes.wrap(new byte[] {1, 2, 3, 4});
-        Bytes wrapsVerificationKey = Bytes.wrap(new byte[] {10, 20, 30});
+        Bytes historicVerificationKey = Bytes.wrap(new byte[] {10, 20, 30});
 
         // Modify the LAST block in the chain: any content change invalidates that block's own
         // signature (like withExtraHbar), and modifying a non-last block would also break the
@@ -598,7 +598,7 @@ class ValidateBlocksCommandTest {
         int lastIndex = blocks.size() - 1;
         blocks.set(
                 lastIndex,
-                TestBlockFactory.withLedgerIdPublication(blocks.get(lastIndex), ledgerId, wrapsVerificationKey));
+                TestBlockFactory.withLedgerIdPublication(blocks.get(lastIndex), ledgerId, historicVerificationKey));
         writeBlocks(blocks);
         writeAddressBook();
 

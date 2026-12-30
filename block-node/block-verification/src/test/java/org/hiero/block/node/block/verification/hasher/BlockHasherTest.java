@@ -17,6 +17,10 @@ import com.hedera.hapi.block.stream.output.BlockHeader;
 import com.hedera.hapi.node.base.BlockHashAlgorithm;
 import com.hedera.hapi.node.base.SemanticVersion;
 import com.hedera.hapi.node.base.Timestamp;
+import com.hedera.hapi.node.transaction.SignedTransaction;
+import com.hedera.hapi.node.transaction.schema.TransactionBodySchema;
+import com.hedera.hapi.node.tss.LedgerIdNodeContribution;
+import com.hedera.hapi.node.tss.LedgerIdPublicationTransactionBody;
 import com.hedera.pbj.runtime.OneOf;
 import com.hedera.pbj.runtime.ParseException;
 import com.hedera.pbj.runtime.io.buffer.Bytes;
@@ -31,6 +35,8 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
+import org.hiero.block.api.RosterEntry;
+import org.hiero.block.api.TssData;
 import org.hiero.block.common.hasher.HashAlgorithm;
 import org.hiero.block.internal.BlockItemUnparsed;
 import org.hiero.block.node.app.fixtures.TestUtils;
@@ -328,6 +334,54 @@ class BlockHasherTest {
             final HashingResult actual = hashBlockItems(items);
             assertThat(actual.rootHash().length()).isEqualTo(HashAlgorithm.SHA2_256.hashSize());
             assertThat(actual.rootHash()).isEqualTo(referenceRootHash(items));
+        }
+
+        /// This test aims to assert that a genesis block from a consensus node before 0.80, whose
+        /// ledger id publication still carries the history proof verification key as field 2
+        /// (now reserved), hashes and bootstraps the TSS data with the ledger id and roster
+        /// intact and no WRAPS verification key.
+        @Test
+        @DisplayName("get() genesis publication carrying the removed verification key bootstraps TSS data")
+        void testHistoricGenesisPublicationBootstrapsTssData() throws ParseException {
+            final Bytes ledgerId = Bytes.wrap("ledger id");
+            final LedgerIdPublicationTransactionBody publication = LedgerIdPublicationTransactionBody.newBuilder()
+                    .ledgerId(ledgerId)
+                    .nodeContributions(LedgerIdNodeContribution.newBuilder()
+                            .nodeId(3)
+                            .weight(1000)
+                            .historyProofKey(Bytes.wrap("history proof key"))
+                            .build())
+                    .build();
+            // Field 2 was history_proof_verification_key before CN 0.80
+            final Bytes historicPublication = Bytes.merge(
+                    LedgerIdPublicationTransactionBody.PROTOBUF.toBytes(publication),
+                    fieldBytes(2, Bytes.wrap("history proof verification key")));
+            final Bytes body = fieldBytes(TransactionBodySchema.LEDGER_ID_PUBLICATION.number(), historicPublication);
+            final BlockItemUnparsed signedTransaction = BlockItemUnparsed.newBuilder()
+                    .signedTransaction(SignedTransaction.PROTOBUF.toBytes(
+                            SignedTransaction.newBuilder().bodyBytes(body).build()))
+                    .build();
+            final List<BlockItemUnparsed> items = insertBeforeFooter(
+                    TestBlockBuilder.generateBlockWithNumber(0).blockUnparsed().blockItems(), signedTransaction);
+            final ConcurrentLinkedDeque<BlockItems> blockItemsDeque = new ConcurrentLinkedDeque<>();
+            final BlockHasher toTest = new BlockHasher(
+                    new AtomicBoolean(false),
+                    blockItemsDeque,
+                    metrics.hashingMetrics(),
+                    0,
+                    BlockSource.PUBLISHER,
+                    verificationDataProvider);
+            blockItemsDeque.add(new BlockItems(items, 0, true, true));
+
+            assertThat(toTest.get()).returns(0L, HashingResult::blockNumber);
+            final TssData tssData = verificationDataProvider.currentTssData();
+            assertThat(tssData).isNotNull();
+            assertThat(tssData.ledgerId()).isEqualTo(ledgerId);
+            assertThat(tssData.wrapsVerificationKey()).isEqualTo(Bytes.EMPTY);
+            assertThat(tssData.currentRosterOrThrow().rosterEntries())
+                    .singleElement()
+                    .returns(3L, RosterEntry::nodeId)
+                    .returns(1000L, RosterEntry::weight);
         }
     }
 

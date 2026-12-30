@@ -31,8 +31,7 @@ class TssEnablementRegistryTest {
     private static final Bytes HISTORY_PROOF_KEY_0 = Bytes.wrap(new byte[] {0xA, 0xB});
     private static final Bytes HISTORY_PROOF_KEY_1 = Bytes.wrap(new byte[] {0xC, 0xD});
 
-    private static LedgerIdPublicationTransactionBody createPublication(
-            Bytes ledgerId, Bytes wrapsVk, long... nodeIdWeightPairs) {
+    private static LedgerIdPublicationTransactionBody createPublication(Bytes ledgerId, long... nodeIdWeightPairs) {
         List<LedgerIdNodeContribution> contributions = new ArrayList<>();
         for (int i = 0; i < nodeIdWeightPairs.length; i += 2) {
             contributions.add(LedgerIdNodeContribution.newBuilder()
@@ -43,7 +42,6 @@ class TssEnablementRegistryTest {
         }
         return LedgerIdPublicationTransactionBody.newBuilder()
                 .ledgerId(ledgerId)
-                .historyProofVerificationKey(wrapsVk)
                 .nodeContributions(contributions)
                 .build();
     }
@@ -77,7 +75,7 @@ class TssEnablementRegistryTest {
         @DisplayName("records a publication and returns description")
         void recordsPublication() {
             TssEnablementRegistry registry = new TssEnablementRegistry();
-            LedgerIdPublicationTransactionBody body = createPublication(LEDGER_ID, WRAPS_VK, 0, 1000, 1, 2000);
+            LedgerIdPublicationTransactionBody body = createPublication(LEDGER_ID, 0, 1000, 1, 2000);
             String result = registry.recordPublication(Instant.ofEpochSecond(100), 42, body);
             assertNotNull(result);
             assertTrue(result.contains("LedgerID=01020304..., roster=2 nodes"));
@@ -92,8 +90,8 @@ class TssEnablementRegistryTest {
         @DisplayName("appends multiple publications")
         void appendsMultiple() {
             TssEnablementRegistry registry = new TssEnablementRegistry();
-            registry.recordPublication(Instant.ofEpochSecond(100), 10, createPublication(LEDGER_ID, WRAPS_VK, 0, 1000));
-            registry.recordPublication(Instant.ofEpochSecond(200), 20, createPublication(LEDGER_ID, WRAPS_VK, 0, 2000));
+            registry.recordPublication(Instant.ofEpochSecond(100), 10, createPublication(LEDGER_ID, 0, 1000));
+            registry.recordPublication(Instant.ofEpochSecond(200), 20, createPublication(LEDGER_ID, 0, 2000));
             assertEquals(2, registry.getPublicationCount());
         }
     }
@@ -106,8 +104,8 @@ class TssEnablementRegistryTest {
         @DisplayName("returns the most recent publication")
         void returnsMostRecent() {
             TssEnablementRegistry registry = new TssEnablementRegistry();
-            registry.recordPublication(Instant.ofEpochSecond(100), 10, createPublication(LEDGER_ID, WRAPS_VK, 0, 1000));
-            registry.recordPublication(Instant.ofEpochSecond(200), 20, createPublication(LEDGER_ID, WRAPS_VK, 0, 2000));
+            registry.recordPublication(Instant.ofEpochSecond(100), 10, createPublication(LEDGER_ID, 0, 1000));
+            registry.recordPublication(Instant.ofEpochSecond(200), 20, createPublication(LEDGER_ID, 0, 2000));
             DatedTssPublication latest = registry.getLatestPublication();
             assertNotNull(latest);
             assertEquals(20, latest.blockNumber());
@@ -136,11 +134,45 @@ class TssEnablementRegistryTest {
             assertEquals(42, tssData.validFromBlock());
         }
 
+        /**
+         * This test aims to assert that a publication from a consensus node before 0.80, which still
+         * carries the history proof verification key as field 2 (now reserved), parses with the
+         * standard parse settings and converts to TssData with the ledger id and roster intact and
+         * no WRAPS verification key.
+         */
+        @Test
+        @DisplayName("records a historic publication that carries the removed verification key")
+        void recordsHistoricPublicationWithRemovedKey() throws Exception {
+            final Bytes ledgerIdOnly =
+                    LedgerIdPublicationTransactionBody.PROTOBUF.toBytes(LedgerIdPublicationTransactionBody.newBuilder()
+                            .ledgerId(LEDGER_ID)
+                            .build());
+            final Bytes removedKeyField = Bytes.merge(
+                    Bytes.wrap(new byte[] {0x12, (byte) WRAPS_VK.length()}), WRAPS_VK); // field 2, length-delimited
+            final Bytes contributionsOnly =
+                    LedgerIdPublicationTransactionBody.PROTOBUF.toBytes(createPublication(Bytes.EMPTY, 0, 1000));
+            final LedgerIdPublicationTransactionBody historic = standardParse(
+                    LedgerIdPublicationTransactionBody.PROTOBUF,
+                    Bytes.merge(Bytes.merge(ledgerIdOnly, removedKeyField), contributionsOnly));
+
+            TssEnablementRegistry registry = new TssEnablementRegistry();
+            registry.recordPublication(Instant.ofEpochSecond(100), 42, historic);
+
+            TssData tssData = registry.getLatestTssData();
+            assertNotNull(tssData);
+            assertEquals(LEDGER_ID, tssData.ledgerId());
+            assertEquals(Bytes.EMPTY, tssData.wrapsVerificationKey());
+            assertEquals(1, tssData.currentRosterOrThrow().rosterEntries().size());
+            assertEquals(
+                    1000,
+                    tssData.currentRosterOrThrow().rosterEntries().getFirst().weight());
+        }
+
         @Test
         @DisplayName("getLatestTssData converts correctly to TssData format")
         void convertsTssDataCorrectly() {
             TssEnablementRegistry registry = new TssEnablementRegistry();
-            LedgerIdPublicationTransactionBody original = createPublication(LEDGER_ID, WRAPS_VK, 0, 1000, 1, 2000);
+            LedgerIdPublicationTransactionBody original = createPublication(LEDGER_ID, 0, 1000, 1, 2000);
             registry.recordPublication(Instant.ofEpochSecond(100), 42, original);
 
             TssData tssData = registry.getLatestTssData();
@@ -168,10 +200,8 @@ class TssEnablementRegistryTest {
         @DisplayName("save and reload preserves data")
         void saveAndReloadPreservesData(@TempDir Path tempDir) {
             TssEnablementRegistry registry = new TssEnablementRegistry();
-            registry.recordPublication(
-                    Instant.ofEpochSecond(100), 10, createPublication(LEDGER_ID, WRAPS_VK, 0, 1000, 1, 2000));
-            registry.recordPublication(
-                    Instant.ofEpochSecond(200), 20, createPublication(LEDGER_ID, WRAPS_VK, 0, 3000, 1, 4000));
+            registry.recordPublication(Instant.ofEpochSecond(100), 10, createPublication(LEDGER_ID, 0, 1000, 1, 2000));
+            registry.recordPublication(Instant.ofEpochSecond(200), 20, createPublication(LEDGER_ID, 0, 3000, 1, 4000));
 
             Path file = tempDir.resolve("tssPublicationHistory.json");
             registry.saveToJsonFile(file);
@@ -189,12 +219,12 @@ class TssEnablementRegistryTest {
         @DisplayName("reloadFromFile replaces existing data")
         void reloadReplacesData(@TempDir Path tempDir) {
             TssEnablementRegistry original = new TssEnablementRegistry();
-            original.recordPublication(Instant.ofEpochSecond(100), 10, createPublication(LEDGER_ID, WRAPS_VK, 0, 1000));
+            original.recordPublication(Instant.ofEpochSecond(100), 10, createPublication(LEDGER_ID, 0, 1000));
             Path file = tempDir.resolve("tssPublicationHistory.json");
             original.saveToJsonFile(file);
 
             TssEnablementRegistry registry = new TssEnablementRegistry();
-            registry.recordPublication(Instant.ofEpochSecond(50), 5, createPublication(LEDGER_ID, WRAPS_VK, 0, 500));
+            registry.recordPublication(Instant.ofEpochSecond(50), 5, createPublication(LEDGER_ID, 0, 500));
             assertEquals(1, registry.getPublicationCount());
 
             registry.reloadFromFile(file);
@@ -211,7 +241,7 @@ class TssEnablementRegistryTest {
         @DisplayName("writes parseable TssData protobuf binary")
         void writesParseableProtobuf(@TempDir Path tempDir) throws Exception {
             TssEnablementRegistry registry = new TssEnablementRegistry();
-            LedgerIdPublicationTransactionBody original = createPublication(LEDGER_ID, WRAPS_VK, 0, 1000, 1, 2000);
+            LedgerIdPublicationTransactionBody original = createPublication(LEDGER_ID, 0, 1000, 1, 2000);
             registry.recordPublication(Instant.ofEpochSecond(100), 42, original);
 
             Path binFile = tempDir.resolve("tss-enablement.bin");
@@ -243,7 +273,7 @@ class TssEnablementRegistryTest {
         @DisplayName("writes parseable TssData JSON")
         void writesParseableJson(@TempDir Path tempDir) throws Exception {
             TssEnablementRegistry registry = new TssEnablementRegistry();
-            LedgerIdPublicationTransactionBody original = createPublication(LEDGER_ID, WRAPS_VK, 0, 1000, 1, 2000);
+            LedgerIdPublicationTransactionBody original = createPublication(LEDGER_ID, 0, 1000, 1, 2000);
             registry.recordPublication(Instant.ofEpochSecond(100), 42, original);
 
             Path jsonFile = tempDir.resolve("tss-bootstrap-roster.json");
