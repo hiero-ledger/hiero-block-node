@@ -46,8 +46,9 @@ so consecutive reads from the same archive reuse one open filesystem.
 * **Idle handle**: A handle with a reference count of zero. Only idle handles are closed by eviction.
 * **Claimed handle**: A handle whose reference count has been set to `-1` by the thread that is about to close
   it. No reference can be taken from a claimed handle.
-* **Retired handle**: A handle removed from the cache because its archive was deleted or replaced. It is
-  closed as soon as it becomes idle and is never handed to a new reader.
+* **Retired handle**: A handle removed from the cache because its archive was deleted or replaced, or because
+  its file channel was closed by an interrupt. It is closed as soon as it becomes idle and is never handed to a
+  new reader.
 
 ## Background
 
@@ -266,11 +267,27 @@ The default bound of 4 keeps both costs small compared with the rest of the node
 
 ### Concurrent reads from one handle
 
-The JDK zip filesystem is safe for concurrent readers. Readers of the same handle share one file channel,
+The JDK zip filesystem is safe for concurrent readers as long as none of them is interrupted during a read;
+see [Interrupted readers](#interrupted-readers). Readers of the same handle share one file channel,
 and the JDK serializes the positioned reads on that channel, so concurrent readers of one archive take
 turns on each read call. Each read call is short (one entry's bytes, read in buffers), so this costs far
 less than opening the archive per block, which is also serialized today. Readers of different archives do
 not contend at all.
+
+### Interrupted readers
+
+The JDK closes a file channel when a thread is interrupted while reading from it, or starts a read with its
+interrupt flag set. All readers of a handle share that channel, so one interrupted reader makes the handle
+unusable for all of them. The zip filesystem does not notice: `isOpen()` still returns `true`, and only the
+next read fails.
+
+The interrupted reader gets a `ClosedByInterruptException`, and any later read through the same handle gets
+its parent type, `ClosedChannelException`. A reader that gets either one, while looking up the entry or while
+reading it, retires the handle the way `evict(path)` does. The next `acquire(path)` then opens the archive
+again, and the unusable filesystem is closed when its last reader releases it.
+
+The failed read itself is not retried. It is reported as an unavailable block, and so are reads by other
+readers that already hold the handle or acquire it before it is retired.
 
 ## Design decisions
 
@@ -383,7 +400,7 @@ stateDiagram-v2
     [*] --> InUse: acquire misses, opens the archive
     Idle --> InUse: acquire hits, fileKey matches
     InUse --> Idle: last reader releases
-    InUse --> Retired: evict(path), or a reader finds a different fileKey
+    InUse --> Retired: evict(path), or a reader finds a different fileKey or a closed channel
     Idle --> Closed: LRU eviction or evict(path)
     Retired --> Closed: last reader releases
     InUse --> Closed: plugin stop
@@ -531,6 +548,10 @@ cost the same whatever the archive size.
 
 * **Shared filesystem behaviour under load.** A long-lived zip filesystem shared by many readers is new to
   the block node. The fallback flag (decision 6) covers this.
+* **An interrupted reader affects other readers of the same archive.** Reads that share its handle at that
+  moment fail and are reported as unavailable blocks, where with `ZipBlockAccessor` only the interrupted read
+  fails. Later reads are not affected, because the handle is retired on the first failure. See
+  [Interrupted readers](#interrupted-readers).
 * **A read that starts just before a delete or replace.** It is served from the old archive, which was
   valid when the read started. See [Deleted or replaced archives](#deleted-or-replaced-archives).
 * **Platforms without a file key.** Where `fileKey()` returns `null`, only `evict(path)` protects against
