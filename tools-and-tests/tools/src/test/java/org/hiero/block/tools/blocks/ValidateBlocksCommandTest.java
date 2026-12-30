@@ -588,6 +588,7 @@ class ValidateBlocksCommandTest {
     @Test
     void ledgerIdPublication_writesTssBootstrapFile() throws Exception {
         Bytes ledgerId = Bytes.wrap(new byte[] {1, 2, 3, 4});
+        Bytes historicVerificationKey = Bytes.wrap(new byte[] {10, 20, 30});
 
         // Modify the LAST block in the chain: any content change invalidates that block's own
         // signature (like withExtraHbar), and modifying a non-last block would also break the
@@ -595,7 +596,9 @@ class ValidateBlocksCommandTest {
         // only --skip-signatures is needed to get a clean VALIDATION PASSED alongside detection.
         List<Block> blocks = TestBlockFactory.createValidChain(5);
         int lastIndex = blocks.size() - 1;
-        blocks.set(lastIndex, TestBlockFactory.withLedgerIdPublication(blocks.get(lastIndex), ledgerId));
+        blocks.set(
+                lastIndex,
+                TestBlockFactory.withLedgerIdPublication(blocks.get(lastIndex), ledgerId, historicVerificationKey));
         writeBlocks(blocks);
         writeAddressBook();
 
@@ -613,9 +616,7 @@ class ValidateBlocksCommandTest {
         TssData parsed = standardParse(TssData.PROTOBUF, Bytes.wrap(Files.readAllBytes(binPath)));
         assertEquals(ledgerId, parsed.ledgerId());
         assertEquals(
-                Bytes.EMPTY,
-                parsed.wrapsVerificationKey(),
-                "a ledger id publication carries no WRAPS verification key");
+                Bytes.EMPTY, parsed.wrapsVerificationKey(), "the publication key is no longer carried into TssData");
     }
 
     @Test
