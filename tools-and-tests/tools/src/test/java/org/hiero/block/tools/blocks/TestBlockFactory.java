@@ -461,7 +461,7 @@ public final class TestBlockFactory {
     }
 
     /** Returns a copy with a LedgerIdPublication transaction added, for TssEnablementValidation tests. */
-    public static Block withLedgerIdPublication(Block block, Bytes ledgerId, Bytes wrapsVerificationKey) {
+    public static Block withLedgerIdPublication(Block block, Bytes ledgerId) {
         List<BlockItem> items = new ArrayList<>();
         for (BlockItem item : block.items()) {
             if (item.hasRecordFile()) {
@@ -470,7 +470,6 @@ public final class TestBlockFactory {
                 List<RecordStreamItem> rsis = new ArrayList<>(rsf.recordStreamItems());
                 LedgerIdPublicationTransactionBody pubBody = LedgerIdPublicationTransactionBody.newBuilder()
                         .ledgerId(ledgerId)
-                        .historyProofVerificationKey(wrapsVerificationKey)
                         .nodeContributions(List.of(LedgerIdNodeContribution.newBuilder()
                                 .nodeId(0)
                                 .weight(1000)

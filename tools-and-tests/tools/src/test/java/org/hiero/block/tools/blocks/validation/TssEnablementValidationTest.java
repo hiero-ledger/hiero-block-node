@@ -40,7 +40,6 @@ class TssEnablementValidationTest {
             Timestamp.newBuilder().seconds(1000).nanos(0).build();
     private static final byte[] DUMMY_HASH = new byte[48];
     private static final Bytes LEDGER_ID = Bytes.wrap(new byte[] {1, 2, 3, 4});
-    private static final Bytes WRAPS_VK = Bytes.wrap(new byte[] {10, 20, 30});
 
     private static BlockUnparsed toUnparsed(Block block) {
         try {
@@ -103,7 +102,6 @@ class TssEnablementValidationTest {
 
             LedgerIdPublicationTransactionBody pubBody = LedgerIdPublicationTransactionBody.newBuilder()
                     .ledgerId(LEDGER_ID)
-                    .historyProofVerificationKey(WRAPS_VK)
                     .nodeContributions(List.of(
                             LedgerIdNodeContribution.newBuilder()
                                     .nodeId(0)
@@ -146,7 +144,6 @@ class TssEnablementValidationTest {
 
             LedgerIdPublicationTransactionBody pubBody = LedgerIdPublicationTransactionBody.newBuilder()
                     .ledgerId(LEDGER_ID)
-                    .historyProofVerificationKey(WRAPS_VK)
                     .nodeContributions(List.of(LedgerIdNodeContribution.newBuilder()
                             .nodeId(0)
                             .weight(5000)
